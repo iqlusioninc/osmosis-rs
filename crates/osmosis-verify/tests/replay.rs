@@ -1,7 +1,7 @@
 //! Compare Rust execution with separate pre- and post-state proofs.
 
 use anyhow::{Context as _, Result, ensure};
-use osmosis_app::{Store as _, replay};
+use osmosis_app::{Store as _, bank, replay};
 use osmosis_verify::chain::{Config, Follower, Time, Verified};
 use osmosis_verify::source::Source;
 use osmosis_verify::state::State;
@@ -214,6 +214,12 @@ fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()>
     let recipient = hex::decode("02142584d335c1e3504aff2ef6c3dc9709e92d5d97e3756f736d6f")?;
     assert_eq!(parent.get("bank", &recipient)?, None);
     assert_eq!(after.get("bank", &recipient)?, Some(b"20000000".to_vec()));
+    let owner = "osmo1ykzdxdwpudgy4lew7mpae9cfayk4m9lrzz3kqc";
+    assert!(bank::balance(&parent, owner, "uosmo")?.is_zero());
+    assert_eq!(
+        bank::balance(&after, owner, "uosmo")?.to_string(),
+        "20000000"
+    );
     let sender = hex::decode("01356415b489447d891852c156807be982b5388452")?;
     let before = parent.get("acc", &sender)?.context("sender account")?;
     let updated = after
@@ -222,6 +228,16 @@ fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()>
     let pubkey = b"/cosmos.crypto.secp256k1.PubKey";
     assert!(!before.windows(pubkey.len()).any(|w| w == pubkey));
     assert!(updated.windows(pubkey.len()).any(|w| w == pubkey));
+
+    let path = format!(
+        "/abci_query?path=%22/store/bank/key%22&data=0x{}&height=79255336&prove=true",
+        hex::encode(recipient)
+    );
+    let mut bad = rpc;
+    let ops = &mut bad.0[&path]["response"]["proofOps"]["ops"];
+    assert!(ops.is_array());
+    *ops = Value::Null;
+    assert!(bank::balance(&State::new(&bad, &block), owner, "uosmo").is_err());
     Ok(())
 }
 

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use clap::{Parser, Subcommand};
-use osmosis_app::{fees, pools};
+use osmosis_app::{bank, fees, pools};
 use osmosis_state::{Local, View};
 use osmosis_verify::CHAIN_ID;
 use osmosis_verify::chain::{Config, Follower, Verified, now};
@@ -66,6 +66,15 @@ enum Command {
     },
     /// Rebuild the app hash from all v33 store roots.
     Stores,
+    /// Read one account or contract balance at the verified state height.
+    Balance {
+        /// Lowercase osmo address.
+        #[arg(long)]
+        address: String,
+        /// Base denomination, for example uosmo.
+        #[arg(long)]
+        denom: String,
+    },
     /// Read a pool and the number of allocated pool IDs.
     Pool {
         /// Positive Osmosis pool ID.
@@ -307,6 +316,11 @@ fn query(state: &impl View, command: Command, mut result: Value) -> Result<()> {
                 stores[name] = json!(hex::encode_upper(root));
             }
             result["stores"] = stores;
+        }
+        Command::Balance { address, denom } => {
+            let amount = bank::balance(state, &address, &denom)?;
+            result["address"] = json!(address);
+            result["balance"] = json!({"denom":denom, "amount":amount.to_string()});
         }
         Command::Pool { id } => {
             result["pool_count"] = json!(pools::count(state)?);

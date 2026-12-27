@@ -67,6 +67,7 @@ osmo() {
 
 osmo follow --blocks 2
 osmo stores
+osmo balance --address osmo1ykzdxdwpudgy4lew7mpae9cfayk4m9lrzz3kqc --denom uosmo
 osmo pool --id 1
 osmo pool --id 833
 osmo pool --id 1136
@@ -80,6 +81,8 @@ using the app hash in header H + 1. Invalid proofs stop the read.
 
 - `stores` verifies each store root and recomputes the multistore commitment.
   The store list is specific to [v33](https://github.com/osmosis-labs/osmosis/blob/v33.0.0/app/keepers/keepers.go).
+- `balance` returns a decimal string in base units for an account or
+  contract. The RPC path requires a proof even for a missing balance.
 - `pool` returns the number of allocated IDs and selected fields from Balancer,
   Stableswap, or concentrated liquidity pools. Weights reflect stored state
   before any time adjustment. CosmWasm pools expose only their route and ID.
