@@ -303,8 +303,10 @@ decoding, adjacent header and block verification, result checks and
 state proofs. Osmosis supplies its chain ID and trust settings. [celestia-rs](https://github.com/celestiaorg/celestia-rs) supplies
 CometBFT types, light verification and SDK integer and decimal arithmetic.
 Osmosis pins a single upstream Celestia revision for application state,
-arithmetic and verification. The workspace patch keeps Gaia's verifier
-on that same revision without pulling in the Hub application registry.
+arithmetic and verification. Client and packet keys come from the
+standalone [IBC helpers](https://github.com/celestiaorg/celestia-rs/pull/1183).
+The workspace patch keeps those helpers and Gaia's verifier on the same
+generated types without pulling in the Hub application registry.
 
 The offline checkpoints matched both `rpc.osmosis.zone` and
 `osmosis-rpc.publicnode.com` at capture.

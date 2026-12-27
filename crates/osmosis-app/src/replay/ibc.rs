@@ -3,7 +3,9 @@
 //! consensus state. Only the normal forward update path is supported.
 
 use anyhow::{Context as _, Result, anyhow, ensure};
+use celestia_proto::ibc::core::client::v1::Height;
 use ctypes::{Fraction, Header, SignedHeader, Time, ValidatorSet, proto::types as tm};
+use ibc_types::{height, host, tendermint as tm_store};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 use prost_types::{Duration, Timestamp};
@@ -14,7 +16,6 @@ pub(super) const UPDATE: &str = "/ibc.core.client.v1.MsgUpdateClient";
 const HEADER: &str = "/ibc.lightclients.tendermint.v1.Header";
 const CLIENT: &str = "/ibc.lightclients.tendermint.v1.ClientState";
 const CONSENSUS: &str = "/ibc.lightclients.tendermint.v1.ConsensusState";
-const INDEX: &[u8] = b"iterateConsensusStates";
 const STORE: &str = "ibc";
 
 #[derive(Clone, Message)]
@@ -25,14 +26,6 @@ struct Update {
     message: Any,
     #[prost(string, tag = "3")]
     signer: String,
-}
-
-#[derive(Clone, Copy, PartialEq, Message)]
-struct Height {
-    #[prost(uint64, tag = "1")]
-    revision: u64,
-    #[prost(uint64, tag = "2")]
-    number: u64,
 }
 
 #[derive(Clone, Message)]
@@ -123,9 +116,9 @@ impl Consensus {
 }
 
 fn verify(client: &Client, prior: &Consensus, update: &ClientHeader, now: Time) -> Result<Header> {
-    ensure!(client.frozen == Height::default(), "frozen IBC client");
+    ensure!(height::is_zero(&client.frozen), "frozen IBC client");
     ensure!(
-        update.trusted_height == client.latest && client.latest.number > 0,
+        update.trusted_height == client.latest && client.latest.revision_height > 0,
         "only updates from the latest trusted height are supported"
     );
     let validators = ValidatorSet::from_proto(&update.trusted_validators)
@@ -136,7 +129,7 @@ fn verify(client: &Client, prior: &Consensus, update: &ClientHeader, now: Time) 
     );
     let trusted = SignedHeader {
         header: Some(Header {
-            height: i64::try_from(client.latest.number)?,
+            height: i64::try_from(client.latest.revision_height)?,
             chain_id: client.chain_id.clone(),
             time: prior.block_time()?,
             next_validators_hash: prior.next_validators_hash.clone(),
@@ -185,39 +178,30 @@ struct Keys {
     index: Vec<u8>,
 }
 
-impl Height {
-    fn suffix(&self) -> Vec<u8> {
-        format!("consensusStates/{}-{}", self.revision, self.number).into_bytes()
-    }
-
-    fn keys(&self, prefix: &[u8]) -> Keys {
-        let state = [prefix, &self.suffix()].concat();
-        Keys {
-            time: [state.as_slice(), b"/processedTime"].concat(),
-            height: [state.as_slice(), b"/processedHeight"].concat(),
-            index: [
-                prefix,
-                INDEX,
-                &self.revision.to_be_bytes(),
-                &self.number.to_be_bytes(),
-            ]
-            .concat(),
-            state,
-        }
+fn keys(client_id: &str, height: &Height) -> Keys {
+    let key = |suffix: Vec<u8>| tm_store::client_key(client_id, &suffix);
+    Keys {
+        state: host::full_consensus_state_key(client_id, height),
+        time: key(tm_store::processed_time_key(height)),
+        height: key(tm_store::processed_height_key(height)),
+        index: key(tm_store::iteration_key(height)),
     }
 }
 
 fn prune(
     store: &impl OrderedStore,
     changes: &mut Changes,
-    prefix: &[u8],
+    client_id: &str,
     now: Time,
     period: i64,
 ) -> Result<()> {
     // ibc-go prunes at most the oldest entry on a successful update.
     // The bare prefix is not a stored key. Its immediate right neighbor
     // proves which entry is first, including when reading over RPC.
-    let start = [prefix, INDEX].concat();
+    let start = tm_store::client_key(
+        client_id,
+        tm_store::KEY_ITERATE_CONSENSUS_STATE_PREFIX.as_bytes(),
+    );
     let first = store
         .neighbors(STORE, &start)?
         .right
@@ -228,14 +212,14 @@ fn prune(
         .context("empty consensus state index")?;
     ensure!(raw.len() == 16, "invalid consensus state index");
     let oldest = Height {
-        revision: u64::from_be_bytes(raw[..8].try_into()?),
-        number: u64::from_be_bytes(raw[8..].try_into()?),
+        revision_number: u64::from_be_bytes(raw[..8].try_into()?),
+        revision_height: u64::from_be_bytes(raw[8..].try_into()?),
     };
     ensure!(
-        first.value == oldest.suffix(),
+        first.value == tm_store::consensus_state_key(&oldest),
         "consensus index value mismatch"
     );
-    let keys = oldest.keys(prefix);
+    let keys = keys(client_id, &oldest);
     let prior = Consensus::load(store, &keys.state)?;
     if prior.block_time()?.unix_nanos() + i128::from(period) <= now.unix_nanos() {
         for key in [keys.state, keys.time, keys.height, keys.index] {
@@ -266,23 +250,25 @@ pub(super) fn apply(
         id.parse::<u64>()?.to_string() == id,
         "noncanonical IBC client ID"
     );
-    let prefix = format!("clients/{}/", update.id).into_bytes();
-    let client_key = [prefix.as_slice(), b"clientState"].concat();
+    let client_key = host::full_client_state_key(&update.id);
     let mut wrapper: Any = decode(&read(store, STORE, &client_key)?)?;
     ensure!(wrapper.type_url == CLIENT, "wrong client state type");
     let mut client: Client = decode(&wrapper.value)?;
-    let latest = Consensus::load(store, &client.latest.keys(&prefix).state)?;
+    let latest = Consensus::load(
+        store,
+        &host::full_consensus_state_key(&update.id, &client.latest),
+    )?;
     let packet = ClientHeader::decode(update.message.value.as_slice())?;
     let header = verify(&client, &latest, &packet, host.time)?;
     let height = Height {
-        revision: client.latest.revision,
-        number: u64::try_from(header.height)?,
+        revision_number: client.latest.revision_number,
+        revision_height: u64::try_from(header.height)?,
     };
     ensure!(
-        height.number > client.latest.number,
+        height::gt(&height, &client.latest),
         "non-advancing IBC update"
     );
-    let keys = height.keys(&prefix);
+    let keys = keys(&update.id, &height);
     ensure!(
         store.get(STORE, &keys.state)?.is_none(),
         "consensus state already present"
@@ -290,7 +276,7 @@ pub(super) fn apply(
     prune(
         store,
         changes,
-        &prefix,
+        &update.id,
         host.time,
         nanos(&client.trusting_period)?,
     )?;
@@ -318,7 +304,7 @@ pub(super) fn apply(
         keys.height,
         format!("1-{}", host.height).into_bytes(),
     );
-    changes.set(STORE, keys.index, height.suffix());
+    changes.set(STORE, keys.index, tm_store::consensus_state_key(&height));
     Ok(Vec::new())
 }
 
@@ -344,15 +330,15 @@ mod tests {
             .is_err()
         );
         let a = Height {
-            revision: 0,
-            number: 1000,
+            revision_number: 0,
+            revision_height: 1000,
         };
         let b = Height {
-            revision: 1,
-            number: 1,
+            revision_number: 1,
+            revision_height: 1,
         };
-        assert!(a.keys(b"p").index < b.keys(b"p").index);
-        assert_eq!(b.keys(b"p").state, b"pconsensusStates/1-1");
+        assert!(keys("test", &a).index < keys("test", &b).index);
+        assert_eq!(keys("test", &b).state, b"clients/test/consensusStates/1-1");
         Ok(())
     }
 }
