@@ -84,7 +84,7 @@ fn gamm(bytes: &[u8], id: u64) -> Result<Fields> {
     }
 }
 
-fn routed(store: &impl Store, id: u64) -> Result<Fields> {
+fn route_type(store: &impl Store, id: u64) -> Result<i32> {
     // Both keys here use decimal ASCII IDs, unlike GAMM's binary key.
     let bytes = store
         .get("poolmanager", format!("\x02{id}").as_bytes())?
@@ -95,14 +95,31 @@ fn routed(store: &impl Store, id: u64) -> Result<Fields> {
         route.pool_id == 0 || route.pool_id == id,
         "route ID mismatch"
     );
-    match route.pool_type {
+    Ok(route.pool_type)
+}
+
+pub(crate) fn concentrated(store: &impl Store, id: u64) -> Result<Concentrated> {
+    ensure!(
+        route_type(store, id)? == 2,
+        "pool {id} is not a concentrated liquidity pool"
+    );
+    concentrated_record(store, id)
+}
+
+fn concentrated_record(store: &impl Store, id: u64) -> Result<Concentrated> {
+    let bytes = store
+        .get("concentratedliquidity", format!("\x03{id}").as_bytes())?
+        .context("missing concentrated liquidity pool")?;
+    let pool = Concentrated::decode(bytes.as_slice())?;
+    ensure!(pool.id == id, "concentrated pool ID mismatch");
+    Ok(pool)
+}
+
+fn routed(store: &impl Store, id: u64) -> Result<Fields> {
+    match route_type(store, id)? {
         0 | 1 => bail!("pool {id} has a GAMM route but no GAMM record"),
         2 => {
-            let bytes = store
-                .get("concentratedliquidity", format!("\x03{id}").as_bytes())?
-                .context("missing concentrated liquidity pool")?;
-            let mut pool = Concentrated::decode(bytes.as_slice())?;
-            ensure!(pool.id == id, "concentrated pool ID mismatch");
+            let mut pool = concentrated_record(store, id)?;
             pool.current_tick_liquidity = decimal(&pool.current_tick_liquidity, 18)?;
             pool.current_sqrt_price = decimal(&pool.current_sqrt_price, 36)?;
             pool.spread_factor = decimal(&pool.spread_factor, 18)?;
@@ -214,26 +231,38 @@ struct Stableswap {
 }
 
 #[derive(Clone, Message, Serialize)]
-struct Concentrated {
+pub(crate) struct Concentrated {
     #[prost(string, tag = "1")]
-    address: String,
+    pub(crate) address: String,
+    #[prost(string, tag = "2")]
+    #[serde(skip)]
+    pub(crate) incentives_address: String,
+    #[prost(string, tag = "3")]
+    #[serde(skip)]
+    pub(crate) spread_rewards_address: String,
     #[prost(uint64, tag = "4")]
     #[serde(skip)]
-    id: u64,
+    pub(crate) id: u64,
     #[prost(string, tag = "5")]
-    current_tick_liquidity: String,
+    pub(crate) current_tick_liquidity: String,
     #[prost(string, tag = "6")]
-    token0: String,
+    pub(crate) token0: String,
     #[prost(string, tag = "7")]
-    token1: String,
+    pub(crate) token1: String,
     #[prost(string, tag = "8")]
-    current_sqrt_price: String,
+    pub(crate) current_sqrt_price: String,
     #[prost(int64, tag = "9")]
-    current_tick: i64,
+    pub(crate) current_tick: i64,
     #[prost(uint64, tag = "10")]
-    tick_spacing: u64,
+    pub(crate) tick_spacing: u64,
+    #[prost(int64, tag = "11")]
+    #[serde(skip)]
+    pub(crate) exponent_at_price_one: i64,
     #[prost(string, tag = "12")]
-    spread_factor: String,
+    pub(crate) spread_factor: String,
+    #[prost(bytes, tag = "13")]
+    #[serde(skip)]
+    pub(crate) last_liquidity_update: Vec<u8>,
 }
 
 #[cfg(test)]

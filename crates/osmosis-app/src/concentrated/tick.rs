@@ -1,0 +1,128 @@
+//! Find the next initialized tick using a single, authenticated gap.
+
+use anyhow::{Context as _, Result, ensure};
+use num_bigint::{BigInt, BigUint};
+use osmosis_state::OrderedStore;
+use prost::Message as _;
+
+use super::{Direction, STORE};
+use crate::fees::LegacyDec;
+
+#[derive(Clone, prost::Message)]
+struct TickInfo {
+    #[prost(bytes, tag = "2")]
+    liquidity_net: Vec<u8>,
+}
+
+pub(super) struct Tick {
+    pub index: i64,
+    net: BigInt,
+}
+
+// All keys in the tick subspace have this fixed length. Appending a zero
+// places the probe after the tick itself and before its immediate successor.
+fn key(pool: u64, tick: i64) -> [u8; 18] {
+    let mut bytes = [0; 18];
+    bytes[0] = 1;
+    bytes[1..9].copy_from_slice(&pool.to_be_bytes());
+    bytes[9] = if tick < 0 { 5 } else { 6 };
+    bytes[10..].copy_from_slice(&tick.to_be_bytes());
+    bytes
+}
+
+impl Tick {
+    pub fn next(
+        store: &impl OrderedStore,
+        pool_id: u64,
+        current: i64,
+        direction: Direction,
+    ) -> Result<Self> {
+        let mut probe = key(pool_id, current).to_vec();
+        probe.push(0);
+        let gap = store.neighbors(STORE, &probe)?;
+        let neighbor = match direction {
+            Direction::Decreasing => gap.left,
+            Direction::Increasing => gap.right,
+        }
+        .context("no further initialized tick")?;
+        ensure!(
+            neighbor.key.len() == 18 && neighbor.key[..9] == probe[..9],
+            "no further initialized tick in pool {pool_id}"
+        );
+        let index = i64::from_be_bytes(neighbor.key[10..].try_into()?);
+        ensure!(neighbor.key == key(pool_id, index), "noncanonical tick key");
+        ensure!(
+            (index <= current) == (direction == Direction::Decreasing),
+            "invalid neighboring tick"
+        );
+        let record = TickInfo::decode(neighbor.value.as_slice())?;
+        ensure!(
+            !record.liquidity_net.is_empty() && record.liquidity_net.len() <= 97,
+            "invalid tick liquidity"
+        );
+        let net = LegacyDec::unmarshal(&record.liquidity_net)?;
+        ensure!(
+            net.marshal() == record.liquidity_net,
+            "noncanonical tick liquidity"
+        );
+        Ok(Self {
+            index,
+            net: net.as_scaled().clone(),
+        })
+    }
+
+    pub fn cross(self, current: &BigUint, direction: Direction) -> Result<(i64, BigUint)> {
+        let current = BigInt::from(current.clone());
+        // At a boundary, liquidity is active on [lower, upper).
+        let (tick, liquidity) = match direction {
+            Direction::Decreasing => (
+                self.index.checked_sub(1).context("tick underflow")?,
+                current - self.net,
+            ),
+            Direction::Increasing => (self.index, current + self.net),
+        };
+        LegacyDec::from_bigint_with_prec(&liquidity, 18)?;
+        Ok((
+            tick,
+            liquidity
+                .to_biguint()
+                .context("negative liquidity after crossing")?,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_tick_keys_sort_across_zero() {
+        for tick in [-108_000_000, -100, -1, 0, 1, 341_999_999] {
+            let mut probe = key(1092, tick).to_vec();
+            probe.push(0);
+            assert!(key(1092, tick).as_slice() < probe.as_slice());
+            assert!(probe.as_slice() < key(1092, tick + 1).as_slice());
+        }
+    }
+
+    #[test]
+    fn crossing_a_boundary_and_back_restores_liquidity() -> Result<()> {
+        let before = BigUint::from(800u64);
+        let tick = || Tick {
+            index: 100,
+            net: BigInt::from(-200),
+        };
+        let (index, liquidity) = tick().cross(&before, Direction::Increasing)?;
+        assert_eq!(index, 100);
+        assert_eq!(liquidity, BigUint::from(600u64));
+        let (index, liquidity) = tick().cross(&liquidity, Direction::Decreasing)?;
+        assert_eq!(index, 99);
+        assert_eq!(liquidity, before);
+        assert!(
+            tick()
+                .cross(&BigUint::from(100u64), Direction::Increasing)
+                .is_err()
+        );
+        Ok(())
+    }
+}
