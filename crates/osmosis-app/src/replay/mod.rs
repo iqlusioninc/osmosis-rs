@@ -5,6 +5,8 @@
 
 pub(crate) mod balances;
 mod begin;
+#[cfg(feature = "wasm")]
+mod contracts;
 mod ibc;
 mod rewards;
 mod send;
@@ -66,6 +68,29 @@ pub fn execute(
     block: &Block,
     previous: &ctypes::ValidatorSet,
 ) -> Result<Transition> {
+    execute_inner(store, block, previous, None)
+}
+
+/// Replay a block with code read from the verified state directory.
+/// Unrecognized calls and unsupported submessages fail the whole candidate.
+#[cfg(feature = "wasm")]
+pub fn execute_with_contracts(
+    store: &impl OrderedStore,
+    block: &Block,
+    previous: &ctypes::ValidatorSet,
+    dir: &std::path::Path,
+) -> Result<Transition> {
+    execute_inner(store, block, previous, Some(dir))
+}
+
+fn execute_inner(
+    store: &impl OrderedStore,
+    block: &Block,
+    previous: &ctypes::ValidatorSet,
+    dir: Option<&std::path::Path>,
+) -> Result<Transition> {
+    #[cfg(not(feature = "wasm"))]
+    ensure!(dir.is_none(), "contract execution requires wasm support");
     ensure!(block.header.chain_id == "osmosis-1", "expected osmosis-1");
     ensure!(block.header.height > 1, "cannot replay genesis");
     ensure!(
@@ -80,6 +105,10 @@ pub fn execute(
     begin::apply(store, block, &mut changes)?;
     rewards::allocate(store, &mut changes, block.header.height, previous)?;
     changes.extend(record_votes(store, block, previous)?);
+    #[cfg(feature = "wasm")]
+    let mut vm = dir
+        .map(|path| crate::wasm::Runtime::new(path, &block.header))
+        .transpose()?;
     let mut receipts = Vec::new();
     let mut touched = std::collections::BTreeMap::new();
     for (index, raw) in block.data.txs.iter().enumerate() {
@@ -104,6 +133,16 @@ pub fn execute(
                         &tx,
                         &message.value,
                         &mut writes,
+                    )?,
+                    #[cfg(feature = "wasm")]
+                    tx::amino::EXECUTE => contracts::apply(
+                        &parent,
+                        &mut writes,
+                        vm.as_mut()
+                            .context("contract execution needs a local code directory")?,
+                        u32::try_from(index)?,
+                        &tx.sender,
+                        &message.value,
                     )?,
                     ibc::UPDATE => ibc::apply(
                         &parent,

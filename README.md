@@ -260,8 +260,15 @@ account sequences and signatures, charges the transaction and taker fees,
 updates balances, pool state, spread rewards, tracked volume and TWAP, and
 applies a subset of the begin-block writes.
 
-Validator changes, arbitrage, contract execution
-and many other transitions are outside this subset. An unsupported block
+With the optional `wasm` feature, local replay can execute existing contracts
+and nested bank sends, contract calls and one-hop exact-input swaps through
+a zero-fee CosmWasm pool. For legacy Amino signatures, the inline message
+must use integers that survive Go's JSON number conversion. The test at
+79,255,003 checks a recorded signature and a modified payload. Reply
+handlers, per-message gas limits, new contracts and account creation are
+unsupported. Each block is limited to 32 calls and eight distinct binaries.
+
+Validator changes, arbitrage and many other transitions are outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
 response bytes and gas wanted with authenticated transaction results. It
 does not compute gas used or validate every rule for transaction admission.

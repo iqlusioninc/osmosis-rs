@@ -7,6 +7,48 @@ use serde_json::{Value, json};
 use super::{Body, Fee};
 use crate::replay::{Coin, amount, decode, rewards::withdraw::WITHDRAW, swaps};
 
+#[cfg(feature = "wasm")]
+pub(in crate::replay) const EXECUTE: &str = "/cosmwasm.wasm.v1.MsgExecuteContract";
+
+#[cfg(feature = "wasm")]
+#[derive(Clone, prost::Message)]
+pub(in crate::replay) struct Execute {
+    #[prost(string, tag = "1")]
+    pub(in crate::replay) sender: String,
+    #[prost(string, tag = "2")]
+    pub(in crate::replay) contract: String,
+    #[prost(bytes, tag = "3")]
+    pub(in crate::replay) msg: Vec<u8>,
+    #[prost(message, repeated, tag = "5")]
+    pub(in crate::replay) funds: Vec<Coin>,
+}
+
+// x/tx v0.13.7 uses Go's JSON decoder, which passes numbers through
+// float64. Support integer literals only when the decimal string is
+// preserved by that round trip. Amounts are normally strings.
+#[cfg(feature = "wasm")]
+fn validate_numbers(value: &Value) -> Result<()> {
+    let mut stack = vec![value];
+    while let Some(node) = stack.pop() {
+        match node {
+            Value::Number(n) => {
+                anyhow::ensure!(
+                    n.is_u64() || n.is_i64(),
+                    "fractional contract number unsupported"
+                );
+                anyhow::ensure!(
+                    n.as_f64().is_some_and(|v| v.to_string() == n.to_string()),
+                    "lossy contract number"
+                );
+            }
+            Value::Array(values) => stack.extend(values),
+            Value::Object(fields) => stack.extend(fields.values()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn coins(input: &[Coin]) -> Result<Vec<Value>> {
     input
         .iter()
@@ -29,6 +71,21 @@ pub(super) fn sign_bytes(
     let mut messages = Vec::with_capacity(body.messages.len());
     for entry in &body.messages {
         let value = match entry.type_url.as_str() {
+            #[cfg(feature = "wasm")]
+            EXECUTE => {
+                let exec: Execute = decode(&entry.value)?;
+                let inline: Value = serde_json::from_slice(&exec.msg)?;
+                validate_numbers(&inline)?;
+                json!({
+                    "type":"wasm/MsgExecuteContract",
+                    "value":{
+                        "contract":exec.contract,
+                        "funds":coins(&exec.funds)?,
+                        "msg":inline,
+                        "sender":exec.sender,
+                    }
+                })
+            }
             WITHDRAW => {
                 let msg: MsgWithdrawDelegatorReward = decode(&entry.value)?;
                 // The Amino name uses Delegation, the proto uses Delegator.
@@ -79,20 +136,23 @@ mod tests {
     use osmosis_state::{Changes, Store};
     use prost::Message as _;
 
-    // The signed Osmosis transaction from block 79,255,089 is unchanged.
-    // Only its account and fee balance are modeled to exercise signing.
-    const SENDER: &str = "osmo1cwuuh4e2p29j5300xlmnrt755hm07k5puw7x09";
+    // Keep the signed mainnet transactions intact. Only their account
+    // metadata and fee balances are modeled in these unit tests.
+    struct Before {
+        sender: &'static str,
+        number: u64,
+        sequence: u64,
+    }
 
-    struct Before;
     impl Store for Before {
         fn get(&self, name: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
-            let address = balances::address(SENDER)?;
+            let address = balances::address(self.sender)?;
             if name == "acc" && key == [&[1][..], &address].concat() {
                 let account = Account {
-                    address: SENDER.into(),
+                    address: self.sender.into(),
                     public_key: None,
-                    number: 4_715_963,
-                    sequence: 500,
+                    number: self.number,
+                    sequence: self.sequence,
                 };
                 let envelope = Any {
                     type_url: BASE_ACCOUNT.into(),
@@ -109,6 +169,11 @@ mod tests {
 
     #[test]
     fn signs_the_route_memo_timeout_and_amino_name() -> Result<()> {
+        let before = Before {
+            sender: "osmo1cwuuh4e2p29j5300xlmnrt755hm07k5puw7x09",
+            number: 4_715_963,
+            sequence: 500,
+        };
         let bytes =
             hex::decode(include_str!("../../../tests/fixtures/legacy-79255089.hex").trim())?;
         let header = Header {
@@ -116,15 +181,15 @@ mod tests {
             chain_id: "osmosis-1".into(),
             ..Default::default()
         };
-        let tx = authenticate(&Before, &header, &bytes, 1, &mut Changes::default())?;
-        assert_eq!(tx.sender, SENDER);
+        let tx = authenticate(&before, &header, &bytes, 1, &mut Changes::default())?;
+        assert_eq!(tx.sender, before.sender);
         assert_eq!(tx.gas_wanted, 809390);
         let mut raw: Raw = decode(&bytes)?;
         let body: Body = decode(&raw.body)?;
         let mut reject = |bad: Body| -> Result<()> {
             raw.body = bad.encode_to_vec();
             let mut writes = Changes::default();
-            let result = authenticate(&Before, &header, &raw.encode_to_vec(), 1, &mut writes);
+            let result = authenticate(&before, &header, &raw.encode_to_vec(), 1, &mut writes);
             assert!(
                 result.is_err_and(|e| e.to_string().contains("invalid legacy Amino signature"))
             );
@@ -140,5 +205,48 @@ mod tests {
         let mut changed = body;
         changed.messages[0].type_url = swaps::GAMM_EXACT_IN.into();
         reject(changed)
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn inline_json_rejects_numbers_changed_by_go_normalization() -> Result<()> {
+        validate_numbers(&json!({"n":[1,1798466402152643800_u64]}))?;
+        assert!(validate_numbers(&json!({"n":[9007199254740993_u64]})).is_err());
+        assert!(validate_numbers(&json!(1.5)).is_err());
+        Ok(())
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn signed_mainnet_execution_binds_the_inline_message() -> Result<()> {
+        let before = Before {
+            sender: "osmo18am0a8g26yc536w68znrmaamy5aczkyh0p9txm",
+            number: 168589,
+            sequence: 198,
+        };
+        let bytes =
+            hex::decode(include_str!("../../../tests/fixtures/legacy-79255003.hex").trim())?;
+        let header = Header {
+            height: 79_255_003,
+            chain_id: "osmosis-1".into(),
+            ..Default::default()
+        };
+        let tx = authenticate(&before, &header, &bytes, 1, &mut Changes::default())?;
+        assert_eq!(tx.sender, before.sender);
+        assert_eq!(tx.gas_wanted, 525393);
+
+        let mut raw: Raw = decode(&bytes)?;
+        let mut body: Body = decode(&raw.body)?;
+        let mut exec: Execute = decode(&body.messages[0].value)?;
+        exec.msg = br#"{"different":{}}"#.to_vec();
+        body.messages[0].value = exec.encode_to_vec();
+        raw.body = body.encode_to_vec();
+        let mut writes = Changes::default();
+        let invalid = authenticate(&before, &header, &raw.encode_to_vec(), 1, &mut writes);
+        assert!(
+            invalid.is_err_and(|err| err.to_string().contains("invalid legacy Amino signature"))
+        );
+        assert_eq!(writes.iter().count(), 0);
+        Ok(())
     }
 }

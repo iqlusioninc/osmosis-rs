@@ -1,0 +1,235 @@
+//! Replay successful contract calls, bank sends and one-hop contract pool
+//! swaps. All writes remain in the candidate until its app hash is checked.
+
+use anyhow::{Context as _, Result, bail, ensure};
+use cosmwasm_std::{Addr, BankMsg, Coin as Funds, CosmosMsg, MessageInfo, ReplyOn};
+use osmosis_state::{Changes, OrderedStore};
+use prost::Message;
+use serde_json::json;
+
+use super::{Coin, amount, balances, decode, read, swaps, tx};
+use crate::wasm::Runtime;
+use crate::{fees, pools};
+
+const MAX_DEPTH: usize = 8;
+const MAX_MESSAGES: usize = 64;
+const MAX_FUNDS: usize = 32;
+
+struct Dispatch<'a, 'code, S> {
+    store: &'a S,
+    changes: &'a mut Changes,
+    vm: &'a mut Runtime<'code>,
+    index: u32,
+    remaining: usize,
+}
+
+#[derive(Clone, Message)]
+struct Pool {
+    #[prost(string, tag = "1")]
+    address: String,
+    #[prost(uint64, tag = "2")]
+    pool_id: u64,
+    #[prost(uint64, tag = "3")]
+    code_id: u64,
+    #[prost(bytes, tag = "4")]
+    instantiate_msg: Vec<u8>,
+}
+
+fn funds(coin: &Coin) -> Result<Funds> {
+    let amount = amount(&coin.amount)?.to_string().parse::<u128>()?;
+    Ok(Funds::new(amount, &coin.denom))
+}
+
+pub(super) fn apply(
+    store: &impl OrderedStore,
+    changes: &mut Changes,
+    vm: &mut Runtime<'_>,
+    index: u32,
+    sender: &str,
+    message: &[u8],
+) -> Result<Vec<u8>> {
+    let exec: tx::amino::Execute = decode(message)?;
+    ensure!(exec.sender == sender, "contract signer mismatch");
+    ensure!(exec.funds.len() <= MAX_FUNDS, "too many attached coins");
+    let funds = exec.funds.iter().map(funds).collect::<Result<Vec<_>>>()?;
+    let mut dispatcher = Dispatch {
+        store,
+        changes,
+        vm,
+        index,
+        remaining: MAX_MESSAGES,
+    };
+    let data = dispatcher.execute(sender, &exec.contract, funds, &exec.msg, 0)?;
+    // MsgExecuteContractResponse contains just the optional bytes in field 1.
+    Ok(data.encode_to_vec())
+}
+
+impl<S: OrderedStore> Dispatch<'_, '_, S> {
+    fn send(&mut self, from: &str, to: &str, funds: &[Funds]) -> Result<()> {
+        ensure!((1..=MAX_FUNDS).contains(&funds.len()), "invalid coin count");
+        let from = balances::address(from)?;
+        let to = balances::address(to)?;
+        tx::existing_recipient(&self.changes.overlay(self.store), &to)?;
+        let mut previous = "";
+        for coin in funds {
+            fees::validate_denom(&coin.denom)?;
+            ensure!(
+                coin.denom.as_str() > previous,
+                "duplicate or unordered denomination"
+            );
+            ensure!(!coin.amount.is_zero(), "zero transfer");
+            let value = amount(coin.amount.to_string().as_bytes())?;
+            balances::transfer(self.store, self.changes, &from, &to, &coin.denom, &value)?;
+            previous = &coin.denom;
+        }
+        Ok(())
+    }
+
+    fn execute(
+        &mut self,
+        sender: &str,
+        contract: &str,
+        funds: Vec<Funds>,
+        msg: &[u8],
+        depth: usize,
+    ) -> Result<Vec<u8>> {
+        let _: serde_json::Value = serde_json::from_slice(msg).context("invalid contract JSON")?;
+        if !funds.is_empty() {
+            self.send(sender, contract, &funds)?;
+        }
+        self.call(
+            contract,
+            Some(MessageInfo {
+                sender: Addr::unchecked(sender),
+                funds,
+            }),
+            msg,
+            depth,
+        )
+    }
+
+    fn call(
+        &mut self,
+        contract: &str,
+        info: Option<MessageInfo>,
+        msg: &[u8],
+        depth: usize,
+    ) -> Result<Vec<u8>> {
+        ensure!(
+            depth <= MAX_DEPTH,
+            "contract call depth exceeds replay limit"
+        );
+        let (writes, response) = self.vm.dispatch(
+            &self.changes.overlay(self.store),
+            self.index,
+            contract,
+            info,
+            msg,
+        )?;
+        self.changes.extend(writes);
+        self.remaining = self
+            .remaining
+            .checked_sub(response.messages.len())
+            .context("too many contract messages")?;
+        for sub in response.messages {
+            ensure!(
+                matches!(sub.reply_on, ReplyOn::Never) && sub.gas_limit.is_none(),
+                "contract replies or gas caps unsupported"
+            );
+            self.message(contract, sub.msg, depth + 1)?;
+        }
+        Ok(response.data.map_or_else(Vec::new, |data| data.to_vec()))
+    }
+
+    // Deployed v33 contracts also use the Stargate name for Any.
+    #[allow(deprecated, reason = "Osmosis v33 adapters use the Stargate encoding")]
+    fn message(&mut self, sender: &str, message: CosmosMsg, depth: usize) -> Result<()> {
+        match message {
+            CosmosMsg::Bank(BankMsg::Send { to_address, amount }) => {
+                self.send(sender, &to_address, &amount)
+            }
+            CosmosMsg::Wasm(cosmwasm_std::WasmMsg::Execute {
+                contract_addr,
+                msg,
+                funds,
+            }) => {
+                self.execute(sender, &contract_addr, funds, &msg, depth)?;
+                Ok(())
+            }
+            CosmosMsg::Any(any) => self.swap(sender, &any.type_url, &any.value, depth),
+            CosmosMsg::Stargate { type_url, value } => self.swap(sender, &type_url, &value, depth),
+            _ => bail!("unsupported contract submessage"),
+        }
+    }
+
+    fn check_pool(&mut self, id: u64, token_in: &str, token_out: &str) -> Result<Pool> {
+        let state = self.changes.overlay(self.store);
+        ensure!(
+            pools::route_type(&state, id)? == 3,
+            "expected a CosmWasm pool"
+        );
+        let key = [&[1][..], &id.to_be_bytes()].concat();
+        let pool: Pool = decode(&read(&state, "cosmwasmpool", &key)?)?;
+        ensure!(
+            pool.pool_id == id && pool.code_id > 0,
+            "inconsistent CosmWasm pool"
+        );
+        let query = |vm: &mut Runtime<'_>, msg: &[u8]| -> Result<serde_json::Value> {
+            let result = vm.query(&state, self.index, &pool.address, msg)?;
+            Ok(serde_json::from_slice(&result)?)
+        };
+        ensure!(
+            query(self.vm, br#"{"is_active":{}}"#)?["is_active"] == true,
+            "inactive CosmWasm pool"
+        );
+        ensure!(
+            query(self.vm, br#"{"get_swap_fee":{}}"#)?["swap_fee"] == "0",
+            "contract spread factor unsupported"
+        );
+        ensure!(
+            fees::trading_pair_fee(&state, token_in, token_out)?.is_zero(),
+            "nonzero contract pool taker fee unsupported"
+        );
+        Ok(pool)
+    }
+
+    fn swap(&mut self, sender: &str, url: &str, msg: &[u8], depth: usize) -> Result<()> {
+        ensure!(
+            matches!(url, swaps::EXACT_IN | swaps::GAMM_EXACT_IN),
+            "unsupported contract message {url}"
+        );
+        let (id, input, output, minimum) = swaps::contract_trade(msg, sender)?;
+        let pool = self.check_pool(id, &input.denom, &output)?;
+        let token = funds(&input)?;
+        self.send(sender, &pool.address, std::slice::from_ref(&token))?;
+        let payload = serde_json::to_vec(&json!({
+            "swap_exact_amount_in":{
+                "sender":sender,"token_in":token,"token_out_denom":output,
+                "token_out_min_amount":minimum.to_string(),"swap_fee":"0.000000000000000000"
+            }
+        }))?;
+        let result = self.call(&pool.address, None, &payload, depth)?;
+        let result: serde_json::Value = serde_json::from_slice(&result)?;
+        let received = amount(
+            result["token_out_amount"]
+                .as_str()
+                .context("missing output amount")?
+                .as_bytes(),
+        )?;
+        ensure!(
+            received >= minimum && !received.is_zero(),
+            "insufficient CosmWasm swap output"
+        );
+        let mut delta = Changes::default();
+        swaps::update_volume(
+            &self.changes.overlay(self.store),
+            &mut delta,
+            id,
+            None,
+            &input.denom,
+            &amount(&input.amount)?,
+        )?;
+        self.changes.extend(delta);
+        Ok(())
+    }
+}
