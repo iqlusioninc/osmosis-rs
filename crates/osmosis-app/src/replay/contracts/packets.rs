@@ -197,11 +197,13 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             self.changes.extend(writes);
         }
         let mut issued = Changes::default();
-        let state = self.changes.overlay(self.store);
-        let owner = tx::receive_account(&state, &mut issued, &data.receiver)?;
-        let module = bank::module(transfer::PORT_ID);
-        bank::mint(&state, &mut issued, &module, &denom, &value)?;
-        bank::transfer(&state, &mut issued, &module, &owner, &denom, &value)?;
+        {
+            let state = self.changes.overlay(self.store);
+            let owner = tx::receive_account(&state, &mut issued, &data.receiver)?;
+            let module = bank::module(transfer::PORT_ID);
+            bank::mint(&state, &mut issued, &module, &denom, &value)?;
+            bank::transfer(&state, &mut issued, &module, &owner, &denom, &value)?;
+        }
         self.changes.extend(issued);
         let result = self.execute(&data.receiver, &hook.contract, vec![funds], &msg, 0)?;
         ensure!(
@@ -235,3 +237,6 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         .encode_to_vec())
     }
 }
+
+#[cfg(test)]
+mod tests;
