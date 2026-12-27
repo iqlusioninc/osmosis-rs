@@ -16,7 +16,7 @@ use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 use sdk::dec_coins::{DecCoin, DecCoins};
 
-use super::{amount, balances, decode, read};
+use super::{balances, decode, read};
 
 const STORE: &str = "distribution";
 const REWARD_INTERVAL: i64 = 50;
@@ -51,7 +51,7 @@ fn collect(store: &impl OrderedStore, changes: &mut Changes) -> Result<DecCoins>
         ensure!(fees.0.len() < MAX_FEE_DENOMS, "too many fee tokens");
         let denom = std::str::from_utf8(suffix)?;
         crate::fees::validate_denom(denom)?;
-        let value = amount(&leaf.value)?;
+        let value = balances::stored_amount(&leaf.value)?;
         ensure!(!value.is_zero(), "zero fee collector balance");
         balances::transfer(store, changes, &collector, &distribution, denom, &value)?;
         fees.0

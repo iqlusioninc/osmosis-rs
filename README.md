@@ -37,7 +37,9 @@ route that uses every native model.
 The replay tests use parent state proofs to compute writes for blocks
 79,255,002, 79,255,337, 79,256,001 and 79,256,002. The bank transfer sets
 the sender’s key for the first time and credits a previously empty uosmo
-balance. The tests check transaction responses,
+balance. Transfers, reward distribution and contract queries read both
+SDK integer balances and legacy protobuf coins. Transfers write the
+current integer format. The tests check transaction responses,
 new nonempty values and deletions against the next signed commitment.
 Empty bank index entries are checked against their corresponding balance
 keys because ICS-23 membership verification requires a nonempty value.

@@ -5,7 +5,7 @@ use bech32::{FromBase32 as _, Variant};
 use osmosis_state::{Changes, Store};
 use sha2::{Digest as _, Sha256};
 
-use super::{Int, amount};
+use super::{Coin, Int, amount, decode};
 
 pub(crate) fn address(s: &str) -> Result<Vec<u8>> {
     ensure!(
@@ -41,6 +41,23 @@ fn key(owner: &[u8], denom: &str) -> Result<Vec<u8>> {
     Ok([&prefix[..], owner, denom.as_bytes()].concat())
 }
 
+/// The v33 SDK's BalanceValueCodec also reads pre-migration Coin
+/// values. The denomination comes from the key in either encoding.
+/// Keep this fallback local to stored balances, never transaction amounts.
+pub(crate) fn stored_amount(raw: &[u8]) -> Result<Int> {
+    if raw.first() != Some(&0x0a) {
+        return amount(raw);
+    }
+    // Two length-delimited fields, a 128-byte denom and a 256-bit amount.
+    ensure!(raw.len() <= 3 + 128 + 2 + 78, "oversized bank coin");
+    let coin: Coin = decode(raw)?;
+    ensure!(
+        (3..=128).contains(&coin.denom.len()),
+        "invalid bank coin denomination"
+    );
+    amount(&coin.amount)
+}
+
 pub(super) fn transfer(
     store: &impl Store,
     changes: &mut Changes,
@@ -60,7 +77,7 @@ pub(super) fn transfer(
         let Some(raw) = changes.get(store, "bank", key)? else {
             return Ok(Int::zero());
         };
-        amount(&raw)
+        stored_amount(&raw)
     };
     let left = balance(&debit)?.checked_sub(value)?;
     ensure!(!left.is_negative(), "insufficient balance");
@@ -93,4 +110,46 @@ fn write(
         changes.set("bank", owner_key, Vec::new());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Empty;
+
+    impl Store for Empty {
+        fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn transfers_read_both_formats_and_write_plain_amounts() -> Result<()> {
+        let from = [7; 20];
+        let to = [8; 20];
+        let debit = key(&from, "uosmo")?;
+        let credit = key(&to, "uosmo")?;
+        let mut changes = Changes::default();
+        changes.set("bank", debit.clone(), b"\x0a\x04coin\x12\x041000".to_vec());
+        changes.set("bank", credit.clone(), b"47".to_vec());
+        transfer(&Empty, &mut changes, &from, &to, "uosmo", &amount(b"12")?)?;
+        assert_eq!(changes.get(&Empty, "bank", &debit)?, Some(b"988".to_vec()));
+        assert_eq!(changes.get(&Empty, "bank", &credit)?, Some(b"59".to_vec()));
+        for owner in [from, to] {
+            let index = [&b"\x03uosmo\x00\x14"[..], &owner].concat();
+            assert_eq!(changes.get(&Empty, "bank", &index)?, Some(vec![]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fallback_only_accepts_complete_coins_with_canonical_amounts() {
+        assert!(amount(b"\x0a\x04coin\x12\x041000").is_err());
+        assert!(stored_amount(b"\x0a\x04coin\x12\x04100").is_err());
+        assert!(stored_amount(b"\x0a\x04coin\x12\x0201").is_err());
+        assert!(stored_amount(b"\x0a\x04coin\x12\x02-1").is_err());
+        assert!(stored_amount(&[0x0a; 212]).is_err());
+        assert!(stored_amount(&[&b"\x0a\x04coin\x12\x4e"[..], &[b'9'; 78]].concat()).is_err());
+    }
 }

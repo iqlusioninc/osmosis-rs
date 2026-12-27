@@ -8,7 +8,7 @@ use cosmwasm_std::{
 use osmosis_state::{Changes, OrderedStore};
 use serde_json::json;
 
-use crate::replay::balances::address;
+use crate::replay::balances::{address, stored_amount};
 
 const MAX_OPERATIONS: usize = 32_768;
 const MAX_HOST_BYTES: usize = 32 << 20;
@@ -171,7 +171,7 @@ impl<'a> Host<'a> {
                     .base
                     .get("bank", &key)?
                     .unwrap_or_else(|| b"0".to_vec());
-                json!({"amount":{"denom":denom,"amount":token_amount(&raw)?}})
+                json!({"amount":{"denom":denom,"amount":stored_amount(&raw)?.to_string()}})
             }
             QueryRequest::Bank(BankQuery::AllBalances { address: owner }) => {
                 let prefix = bank_prefix(&owner)?;
@@ -192,7 +192,9 @@ impl<'a> Host<'a> {
                         "invalid bank iterator"
                     );
                     let denom = std::str::from_utf8(&row.key[prefix.len()..])?;
-                    balances.push(json!({"denom":denom,"amount":token_amount(&row.value)?}));
+                    balances.push(
+                        json!({"denom":denom,"amount":stored_amount(&row.value)?.to_string()}),
+                    );
                     key = row.key;
                     key.push(0);
                 }
@@ -212,12 +214,4 @@ impl<'a> Host<'a> {
 fn bank_prefix(owner: &str) -> Result<Vec<u8>> {
     let bytes = address(owner)?;
     Ok([&[2, u8::try_from(bytes.len())?][..], &bytes].concat())
-}
-
-fn token_amount(raw: &[u8]) -> Result<String> {
-    ensure!(
-        (1..=78).contains(&raw.len()) && raw.iter().all(u8::is_ascii_digit),
-        "invalid bank amount"
-    );
-    Ok(std::str::from_utf8(raw)?.to_owned())
 }
