@@ -12,7 +12,7 @@ use ibc_types::{height, host, packet};
 use osmosis_state::{Changes, Store};
 
 use super::transfer::{HOOKS, PORT, active_client, endpoint};
-use super::{Consensus, STORE, decode, read};
+use super::{Consensus, STORE, read};
 
 pub(in crate::replay) const RECV: &str = "/ibc.core.channel.v1.MsgRecvPacket";
 pub(in crate::replay) const ACK: &str = "/ibc.core.channel.v1.MsgAcknowledgement";
@@ -107,10 +107,11 @@ fn verify(
         "invalid proof height"
     );
     let state = Consensus::load(store, &host::full_consensus_state_key(id, proof_height))?;
-    let root: Vec<u8> = decode(&state.root)?;
+    // Consensus decodes the MerkleRoot message into the hash itself.
+    ensure!(state.root.len() == 32, "wrong IBC consensus root length");
     verify_ibc_membership(
         &client.specs,
-        &root,
+        &state.root,
         &prefix.key_prefix,
         &key,
         &commitment,

@@ -260,10 +260,10 @@ For IBC, replay supports Tendermint client updates from the latest stored
 consensus height to a higher one. It verifies the remote signed header and
 validator sets, records the new consensus state and host metadata, and
 prunes at most one expired consensus state. Offline examples cover clients
-for Gitopia, Lumera and XRPL EVM. Packet handling, misbehaviour and client
-upgrades are outside this subset.
+for Gitopia, Lumera and XRPL EVM. The Wasm feature adds the packet paths
+described below. Misbehaviour and client upgrades are outside this subset.
 
-Replay supports empty blocks and up to 64 successful
+Replay supports empty blocks and up to 64
 single-signer transactions of at most 128 KiB each. Each transaction must
 use secp256k1 signing, native fees and up to eight ordered messages.
 Replay supports direct signatures and legacy Amino signatures for
@@ -289,6 +289,12 @@ account sequences and signatures, charges the transaction and taker fees,
 updates balances, pool state, spread rewards, tracked volume and TWAP, and
 applies a subset of the begin-block writes.
 
+At 79,255,119 a legacy GAMM exact-input transaction misses its signed
+minimum. For that specific failure in a single-message transaction, replay
+keeps the fee, account and sequence updates, drops the swap writes and
+checks code 1, gas wanted and the empty response against the signed results.
+Other execution failures stop replay.
+
 With the optional `wasm` feature, local replay can execute existing contracts
 and nested bank sends, contract calls and exact-input swaps. Contract
 messages can use the same native routes as signed transactions, or one
@@ -300,7 +306,7 @@ Balancer trade through pools 1339 and 2477 at height 79,255,111.
 
 Contract transfers can return a single-hop ICS-20 voucher with a
 timestamp timeout and a callback to the sender. Replay checks the channel
-owners in the first 128 capability records, debits and burns the voucher,
+owners in the first 1,024 capability records, debits and burns the voucher,
 calls the configured rate limiter, and strips the local callback before
 computing the packet commitment. A test for the ATOM return at 79,255,111
 compares eight stored values or deletions with the archive. It substitutes
@@ -310,6 +316,22 @@ Gaia proof reader to verify 21 inputs and six resulting records against
 the app hashes signed at 79,255,111 and 79,255,112. On each side it checks
 the two absent bank indices against the proven balance deletions or
 absences. Empty neighboring index values preclude direct ICS-23 proofs.
+
+On an open, unordered ICS-20 channel with zero connection delay, replay
+can also receive a voucher on an existing denomination trace. It checks
+the packet commitment against the updated Tendermint client root using
+the shared SDK proof verifier, mints the voucher for the sender's local
+intermediary and runs the synchronous Wasm hook. A new intermediary
+gets a base account. The hook must return no data. Replay also supports
+successful acknowledgements for transfers with a local Wasm callback.
+It verifies the remote acknowledgement and local packet commitment
+before deleting the commitment and dispatching the callback.
+
+The packet fixtures cover a Noble receive at 79,255,119 and Injective and
+Cosmos Hub acknowledgements at 79,255,124 and 79,255,125. They use the
+updated client state and selected archive records. Full replay from
+79,255,001 through 79,255,125 reproduced the signed results and app hashes,
+including the swap and return transfer triggered by the Noble receive.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -343,7 +365,7 @@ For legacy Amino signatures, the inline message must use integers that
 survive Go's JSON number conversion. The test at
 79,255,003 checks a recorded signature and a modified payload. Only successful
 ICS-20 sends support replies. Per-message gas limits, new contracts and
-account creation are unsupported. Each block is limited to 32 calls and eight distinct binaries.
+account creation outside the intermediary path are unsupported. Each block is limited to 32 calls and eight distinct binaries.
 
 Validator changes and many other transitions are outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
@@ -408,6 +430,7 @@ python3 scripts/record_protocol.py https://rpc.osmosis.zone
 python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
+python3 scripts/record_packets.py https://rpc.osmosis.zone
 python3 scripts/record_exact_out.py https://rpc.osmosis.zone
 python3 scripts/record_rewards.py https://rpc.osmosis.zone
 python3 scripts/record_withdraw.py https://rpc.osmosis.zone
