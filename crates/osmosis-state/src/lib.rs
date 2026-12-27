@@ -35,6 +35,18 @@ pub struct Neighbors {
 
 /// Ordered reads used to find the next initialized tick in a pool.
 pub trait OrderedStore: Store {
+    /// First record in [start,end), or the last when reverse is true.
+    /// Remote point proofs do not establish an arbitrary range.
+    fn first_in_range(
+        &self,
+        _store: &str,
+        _start: &[u8],
+        _end: &[u8],
+        _reverse: bool,
+    ) -> anyhow::Result<Option<Leaf>> {
+        anyhow::bail!("range iteration requires a local database")
+    }
+
     /// Return both neighbors of an absent key. Reject a present key.
     fn neighbors(&self, store: &str, key: &[u8]) -> anyhow::Result<Neighbors>;
 }

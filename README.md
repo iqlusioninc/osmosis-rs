@@ -167,6 +167,25 @@ The default backend is redb. To create RocksDB databases, build with
 `target/release` for both restore and queries. This requires a C++ compiler
 and libclang.
 
+## Query a restored contract
+
+The VM dependency requires Rust 1.99 or newer. Build with the optional `wasm` feature and the backend used at restore.
+The following read-only query asks pool 3497 for its reserves.
+
+```sh
+cargo build --release --locked --features rocksdb,wasm
+target/release/osmosis-rs --state osmosis-state smart \
+  --contract osmo147h5x9pcj7lm0cttlaefx6sqq5vdfnmwfcqxkmjd7exqm9gc7grqhr75m0 \
+  --msg '{"get_total_pool_liquidity":{}}'
+```
+
+The VM uses the local staking history for the block height and time. It
+checks the Wasm file against the checksum in the code record before
+compiling it. The host supports contract storage, Osmosis addresses and
+bounded bank balance queries. Unsupported host queries stop execution.
+The VM has a 32 MiB memory limit. Local resource limits are independent
+of the fee a transaction would pay.
+
 ## Replay a finalized block
 
 Use a database restored at H, a trusted header at H and an RPC that retains

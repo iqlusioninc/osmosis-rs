@@ -11,7 +11,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+wasm = ["dep:cosmwasm-std", "dep:cosmwasm-vm", "dep:wasmer"]
+
 [dependencies]
+cosmwasm-std = { workspace = true, optional = true }
+cosmwasm-vm = { workspace = true, optional = true }
+wasmer = { workspace = true, optional = true }
 anyhow.workspace = true
 bech32.workspace = true
 ctypes.workspace = true
@@ -30,3 +36,7 @@ secp256k1.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wat.workspace = true

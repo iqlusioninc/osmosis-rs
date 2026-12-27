@@ -7,7 +7,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::{Int, amount};
 
-pub(super) fn address(s: &str) -> Result<Vec<u8>> {
+pub(crate) fn address(s: &str) -> Result<Vec<u8>> {
     ensure!(
         s.len() <= 90 && !s.bytes().any(|b| b.is_ascii_uppercase()),
         "expected lowercase Osmosis address"

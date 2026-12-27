@@ -313,3 +313,50 @@ fn pending_writes_invalidate_neighbor_proofs_in_the_affected_interval() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn local_scans_merge_overwrites_insertions_and_deletions_in_both_orders() -> Result<()> {
+    use osmosis_state::Changes;
+    let (stream, commit) = fixture()?;
+    let tmp = tempfile::tempdir()?;
+    let (dir, dest) = (tmp.path().join("dump"), tmp.path().join("state"));
+    dump(&dir, &stream)?;
+    restore(&dir, 2, &commit.hash, &dest)?;
+    let local = Local::open(&dest)?;
+    let lo = 10u32.to_be_bytes();
+    let hi = 14u32.to_be_bytes();
+    let key = [&lo[..], &[0]].concat();
+    let mut pending = Changes::default();
+    pending.remove("bank", lo.to_vec());
+    pending.set("bank", key.clone(), vec![8]);
+    pending.set("bank", 12u32.to_be_bytes().to_vec(), vec![9]);
+    pending.remove("bank", 13u32.to_be_bytes().to_vec());
+    let view = pending.overlay(&local);
+    let first = view
+        .first_in_range("bank", &lo, &hi, false)?
+        .context("first")?;
+    assert_eq!(first.key, key);
+    assert_eq!(first.value, vec![8]);
+    let last = view
+        .first_in_range("bank", &lo, &hi, true)?
+        .context("last")?;
+    assert_eq!(last.key, 12u32.to_be_bytes());
+    assert_eq!(last.value, vec![9]);
+    let mut more = Changes::default();
+    more.remove("bank", key);
+    let latest = more.overlay(&view);
+    assert_eq!(
+        latest
+            .first_in_range("bank", &lo, &hi, false)?
+            .context("nested")?
+            .key,
+        11u32.to_be_bytes()
+    );
+    assert_eq!(latest.first_in_range("bank", &hi, &lo, true)?, None);
+    assert_eq!(latest.first_in_range("bank", &lo, &lo, false)?, None);
+    assert_eq!(
+        latest.first_in_range("bank", &lo, &11u32.to_be_bytes(), false)?,
+        None
+    );
+    Ok(())
+}

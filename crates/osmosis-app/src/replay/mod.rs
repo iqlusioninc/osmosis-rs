@@ -3,7 +3,7 @@
 //! A computed write set is a candidate. Only the next signed app hash can
 //! authenticate it as complete. This is not an ABCI proposal validator.
 
-mod balances;
+pub(crate) mod balances;
 mod begin;
 mod ibc;
 mod send;

@@ -105,6 +105,16 @@ enum Command {
         #[arg(long)]
         exact_out: bool,
     },
+    /// Run a local read-only CosmWasm smart query.
+    #[cfg(feature = "wasm")]
+    Smart {
+        /// Osmosis contract address.
+        #[arg(long)]
+        contract: String,
+        /// Contract-specific JSON query.
+        #[arg(long)]
+        msg: String,
+    },
     /// Calculate the input-token taker fee for a non-exempt sender.
     Fee {
         /// Input token base denomination.
@@ -177,6 +187,15 @@ fn main() -> Result<()> {
             "chain_id": CHAIN_ID, "state_height": commit.version,
             "app_hash": hex::encode_upper(commit.hash),
         });
+        #[cfg(feature = "wasm")]
+        if let Command::Smart { contract, msg } = &cli.command {
+            let response = osmosis_app::wasm::smart_query(&local, &path, contract, msg.as_bytes())?;
+            let mut result = result;
+            result["contract"] = json!(contract);
+            result["response"] = serde_json::from_slice(&response)?;
+            println!("{result}");
+            return Ok(());
+        }
         return query(&local, cli.command, result);
     }
     let endpoint = cli.rpc.as_deref().unwrap_or("https://rpc.osmosis.zone");
@@ -270,6 +289,8 @@ fn query(state: &impl View, command: Command, mut result: Value) -> Result<()> {
         Command::Follow { .. } | Command::Restore { .. } | Command::Replay { .. } => {
             anyhow::bail!("this command requires a trusted RPC checkpoint")
         }
+        #[cfg(feature = "wasm")]
+        Command::Smart { .. } => anyhow::bail!("smart queries require --state"),
         Command::Stores => {
             let roots = state.roots()?;
             let mut stores = json!({});

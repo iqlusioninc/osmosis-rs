@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use anyhow::{Result, ensure};
 use multistore::CommitId;
 
+use crate::Leaf;
 use crate::{Local, Neighbors, OrderedStore, Store};
 
 type Writes = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
@@ -31,7 +32,12 @@ impl Changes {
     }
 
     /// Read pending writes first, then the base state.
-    pub fn get(&self, base: &impl Store, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+    pub fn get(
+        &self,
+        base: &(impl Store + ?Sized),
+        store: &str,
+        key: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
         match self.0.get(store).and_then(|entries| entries.get(key)) {
             Some(value) => Ok(value.clone()),
             None => base.get(store, key),
@@ -47,7 +53,10 @@ impl Changes {
 
     /// A view that reads the latest pending values first. An ordered
     /// lookup fails if the writes could affect the authenticated gap.
-    pub fn overlay<'a, S: OrderedStore>(&'a self, parent: &'a S) -> impl OrderedStore + 'a {
+    pub fn overlay<'a, S: OrderedStore + ?Sized>(
+        &'a self,
+        parent: &'a S,
+    ) -> impl OrderedStore + 'a {
         Overlay {
             changes: self,
             parent,
@@ -145,18 +154,70 @@ impl Candidate<'_> {
     }
 }
 
-struct Overlay<'a, S> {
+struct Overlay<'a, S: ?Sized> {
     changes: &'a Changes,
     parent: &'a S,
 }
 
-impl<S: Store> Store for Overlay<'_, S> {
+impl<S: Store + ?Sized> Store for Overlay<'_, S> {
     fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
         self.changes.get(self.parent, store, key)
     }
 }
 
-impl<S: OrderedStore> OrderedStore for Overlay<'_, S> {
+impl<S: OrderedStore + ?Sized> OrderedStore for Overlay<'_, S> {
+    fn first_in_range(
+        &self,
+        store: &str,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+    ) -> Result<Option<Leaf>> {
+        let Some(writes) = self.changes.0.get(store) else {
+            return self.parent.first_in_range(store, start, end, reverse);
+        };
+        let mut start = start.to_vec();
+        let mut end = end.to_vec();
+        for _ in 0..=writes.len() {
+            if start >= end {
+                return Ok(None);
+            }
+            let base = self.parent.first_in_range(store, &start, &end, reverse)?;
+            let mut pending = writes.range(start.clone()..end.clone());
+            let Some((key, value)) = (if reverse {
+                pending.next_back()
+            } else {
+                pending.next()
+            }) else {
+                return Ok(base);
+            };
+            if base.as_ref().is_some_and(|row| {
+                if reverse {
+                    row.key > *key
+                } else {
+                    row.key < *key
+                }
+            }) {
+                return Ok(base);
+            }
+            if let Some(bytes) = value {
+                return Ok(Some(Leaf {
+                    key: key.clone(),
+                    value: bytes.clone(),
+                }));
+            }
+            // A deleted key masks its parent entry. Skip it even if the
+            // deletion did not have a matching key in the parent.
+            if reverse {
+                end.clone_from(key);
+            } else {
+                start.clone_from(key);
+                start.push(0);
+            }
+        }
+        anyhow::bail!("ordered scan failed to advance")
+    }
+
     fn neighbors(&self, store: &str, key: &[u8]) -> Result<Neighbors> {
         use std::ops::Bound::{Included, Unbounded};
 
