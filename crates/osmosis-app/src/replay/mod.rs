@@ -88,12 +88,14 @@ pub fn execute(store: &impl OrderedStore, block: &Block) -> Result<Transition> {
                 let parent = changes.overlay(store);
                 match message.type_url.as_str() {
                     send::MSG_SEND => send::apply(&parent, &tx, &message.value, &mut writes)?,
-                    swaps::EXACT_IN | swaps::GAMM_EXACT_IN => {
-                        let (response, pool) =
-                            swaps::apply(&parent, &block.header, &tx, &message.value, &mut writes)?;
-                        touched.insert(pool.id, pool);
-                        response
-                    }
+                    swaps::EXACT_IN | swaps::GAMM_EXACT_IN | swaps::SPLIT_IN => swaps::apply(
+                        &parent,
+                        &block.header,
+                        &tx,
+                        message,
+                        &mut writes,
+                        &mut touched,
+                    )?,
                     other => anyhow::bail!("unsupported message {other}"),
                 }
             };
@@ -111,14 +113,8 @@ pub fn execute(store: &impl OrderedStore, block: &Block) -> Result<Transition> {
     }
 
     // TWAP's EndBlock writes once per pool at its final price.
-    for pool in touched.into_values() {
-        twap::update(
-            store,
-            &mut changes,
-            &block.header,
-            &pool,
-            &pool.current_sqrt_price.parse()?,
-        )?;
+    for prices in touched.into_values() {
+        twap::update(store, &mut changes, &block.header, prices)?;
     }
     Ok(Transition { changes, receipts })
 }

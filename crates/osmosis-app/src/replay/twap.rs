@@ -1,4 +1,4 @@
-//! Update the recent and historical price records for a two-token CL pool.
+//! Update the recent and historical price records for a two-token pool.
 
 use anyhow::{Context as _, Result, ensure};
 use ctypes::{Header, Time};
@@ -100,22 +100,82 @@ fn accumulate(previous: &[u8], value: &LegacyDec, ms: i64) -> Result<Vec<u8>> {
         .marshal())
 }
 
+/// The price of each denomination in terms of the other, ordered by the
+/// TWAP keeper's canonical denomination pair.
+pub(super) struct Prices {
+    pub id: u64,
+    denom0: String,
+    denom1: String,
+    price0: LegacyDec,
+    price1: LegacyDec,
+}
+
+impl Prices {
+    pub(super) fn new(
+        id: u64,
+        a: &str,
+        b: &str,
+        first: LegacyDec,
+        second: LegacyDec,
+    ) -> Result<Self> {
+        ensure!(a != b, "repeated TWAP denomination");
+        ensure!(
+            first.is_positive() && second.is_positive(),
+            "zero spot price"
+        );
+        let (a, b, price0, price1) = if a < b {
+            (a, b, first, second)
+        } else {
+            (b, a, second, first)
+        };
+        Ok(Self {
+            id,
+            denom0: a.to_owned(),
+            denom1: b.to_owned(),
+            price0,
+            price1,
+        })
+    }
+
+    pub(super) fn concentrated(pool: &Concentrated) -> Result<Self> {
+        let raw = &pool.current_sqrt_price;
+        ensure!(
+            (1..=96).contains(&raw.len()) && raw.bytes().all(|d| d.is_ascii_digit()),
+            "invalid CL price"
+        );
+        let (first, second) = spots(&raw.parse()?)?;
+        Self::new(pool.id, &pool.token0, &pool.token1, first, second)
+    }
+
+    pub(super) fn osmo_spot(&self, denom: &str) -> Result<LegacyDec> {
+        if self.denom0 == "uosmo" && self.denom1 == denom {
+            return Ok(self.price0.clone());
+        }
+        ensure!(
+            self.denom1 == "uosmo" && self.denom0 == denom,
+            "volume reference pair mismatch"
+        );
+        Ok(self.price1.clone())
+    }
+}
+
 pub(super) fn update(
     store: &impl Store,
     changes: &mut Changes,
     header: &Header,
-    pool: &Concentrated,
-    sqrt: &BigUint,
+    prices: Prices,
 ) -> Result<()> {
-    let (a, b) = if pool.token0 < pool.token1 {
-        (&pool.token0, &pool.token1)
-    } else {
-        (&pool.token1, &pool.token0)
-    };
-    let recent = format!("recent_twap|{:020}|{a}|{b}", pool.id).into_bytes();
+    let Prices {
+        id,
+        denom0: a,
+        denom1: b,
+        price0,
+        price1,
+    } = prices;
+    let recent = format!("recent_twap|{id:020}|{a}|{b}").into_bytes();
     let mut record: Record = decode(&read(store, "twap", &recent)?)?;
     ensure!(
-        record.id == pool.id && record.denom0 == *a && record.denom1 == *b,
+        record.id == id && record.denom0 == a && record.denom1 == b,
         "TWAP record mismatch"
     );
     ensure!(record.height < header.height, "stale TWAP update");
@@ -128,21 +188,15 @@ pub(super) fn update(
     record.arithmetic0 = accumulate(&record.arithmetic0, &p0, delta)?;
     record.arithmetic1 = accumulate(&record.arithmetic1, &p1, delta)?;
     record.geometric = accumulate(&record.geometric, &log2(&p0)?, delta)?;
-    let (mut p0, mut p1) = spots(sqrt)?;
-    if a != &pool.token0 {
-        std::mem::swap(&mut p0, &mut p1);
-    }
-    ensure!(!p0.is_zero() && !p1.is_zero(), "invalid CL spot prices");
-    record.price0 = p0.marshal();
-    record.price1 = p1.marshal();
+    record.price0 = price0.marshal();
+    record.price1 = price1.marshal();
     record.height = header.height;
     record.time = prost_types::Timestamp {
         seconds: header.time.seconds,
         nanos: header.time.nanos,
     };
     let history = format!(
-        "historical_pool_index|{}|{a}|{b}|{}",
-        pool.id,
+        "historical_pool_index|{id}|{a}|{b}|{}",
         timestamp(header.time)?
     );
     let value = record.encode_to_vec();

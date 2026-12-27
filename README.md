@@ -44,6 +44,11 @@ keys because ICS-23 membership verification requires a nonempty value.
 Replaying on a full local database also checks the shape of all 39 IAVL
 trees and includes the empty values in the app hash.
 
+The four blocks from 79,255,658 through 79,255,661 provide another replay
+case. Each transition reads the same proven parent at 79,255,657 plus the
+preceding Rust writes. Pool 9 trades twice with a concentrated liquidity
+trade in between, followed by a split-route message on Balancer pool 3.
+
 ## Read live data
 
 Build with `cargo build --locked`. HTTPS requests use the system `curl`.
@@ -183,9 +188,17 @@ Replay currently handles some ordinary heights with stable validator sets
 and no missed votes. It supports empty blocks and up to 64 successful
 single-signer transactions of at most 128 KiB each. Each transaction must
 use direct secp256k1 signing, native fees and up to eight ordered messages.
-Supported messages are native uosmo sends between existing base accounts
-and single-hop exact-input swaps on concentrated liquidity pools with no
-tick crossing. Both the poolmanager and legacy GAMM swap names work. The implementation checks
+Supported messages include native uosmo sends between existing base accounts
+and exact-input swaps. The swap handler accepts up to eight distinct pools
+across all paths, with the following limits.
+
+- Two-token Balancer pools must have fixed weights.
+- Concentrated liquidity swaps must stay within the active tick range.
+- Split routes must finish in the same denomination. The minimum output
+  is checked on the sum of their outputs.
+
+Both the poolmanager and legacy GAMM exact-input messages work.
+The implementation checks
 account sequences and signatures, charges the transaction and taker fees,
 updates balances, pool state, spread rewards, tracked volume and TWAP, and
 applies a subset of the begin-block writes.
@@ -220,6 +233,7 @@ The offline checkpoints matched both `rpc.osmosis.zone` and
 | --- | --- |
 | 79,255,001 | `F4E4400B99D87B4A9B3821EDDEB27558AAADCBA48A5C55EFC1300B204FAB229A` |
 | 79,255,336 | `51F2AB8F1BA13CB83925EF8E3B2D07FCE0928AC6DBC159A949AC9395F5C5B9E3` |
+| 79,255,657 | `4CAEABC6E3A4FF611C8BAFB8370DEA2C51383311A203B63B76BF0E3E91409944` |
 | 79,256,000 | `D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA` |
 
 Only the offline tests use a fixed clock. The Go JSON responses are comparison
@@ -234,6 +248,7 @@ python3 scripts/record.py https://rpc.osmosis.zone https://lcd.osmosis.zone --sw
 python3 scripts/record_gamm.py https://rpc.osmosis.zone https://lcd.osmosis.zone
 python3 scripts/record_routes.py https://rpc.osmosis.zone
 python3 scripts/record_bank.py https://rpc.osmosis.zone
+python3 scripts/record_native.py https://rpc.osmosis.zone
 ```
 
 ## License

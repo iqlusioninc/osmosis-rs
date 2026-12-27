@@ -7,6 +7,8 @@ use serde::Serialize;
 
 use crate::Store;
 
+mod settlement;
+pub(crate) use settlement::update_balancer;
 mod quotes;
 mod routes;
 pub use quotes::{Estimate, GammQuote, Kind, quote};
@@ -218,6 +220,9 @@ struct Balancer {
     id: u64,
     #[prost(message, required, tag = "3")]
     pool_params: Params,
+    #[prost(string, tag = "4")]
+    #[serde(skip)]
+    future_pool_governor: String,
     #[prost(message, required, tag = "5")]
     total_shares: Coin,
     #[prost(message, repeated, tag = "6")]
@@ -317,31 +322,13 @@ pub(crate) fn balancer_spot(
     quote: &str,
     base: &str,
 ) -> Result<Option<crate::fees::LegacyDec>> {
-    use crate::fees::{Int, LegacyDec};
     let Some(record) = gamm_record(store, id)? else {
         return Ok(None);
     };
     let Fields::Balancer(pool) = record else {
         bail!("reference pool is not Balancer");
     };
-    let (q, qw) = pool.asset(quote)?;
-    let (b, bw) = pool.asset(base)?;
-    let price = q.checked_quo(&b)?.checked_mul(&bw.checked_quo(&qw)?)?;
-    ensure!(price > LegacyDec::zero(), "empty spot price");
-    // osmomath.SigFigRound uses eight decimal places with extra leading
-    // zeros below 0.1. Match its intermediate SDK banker's rounding.
-    let mut scaled = price;
-    let tenth: LegacyDec = "0.1".parse()?;
-    let mut factor = Int::from_u64(100_000_000);
-    for _ in 0..18 {
-        if scaled >= tenth {
-            break;
-        }
-        scaled = scaled.checked_mul_int64(10)?;
-        factor = factor.checked_mul_raw(10)?;
-    }
-    let rounded = scaled.checked_mul_int64(100_000_000)?.round_int()?;
-    Ok(Some(rounded.to_legacy_dec().checked_quo_int(&factor)?))
+    pool.spot(quote, base).map(Some)
 }
 
 #[cfg(test)]
