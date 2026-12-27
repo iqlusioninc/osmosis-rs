@@ -1119,15 +1119,22 @@ name = "osmosis-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bech32",
+ "ctypes",
+ "hex",
  "math",
  "num-bigint",
  "num-integer",
  "num-traits",
  "osmosis-state",
  "prost",
+ "prost-types",
  "regex",
+ "ripemd",
+ "secp256k1",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

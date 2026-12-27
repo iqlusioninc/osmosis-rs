@@ -1,0 +1,182 @@
+//! Apply a block's final key writes in SDK cache-store order.
+
+use std::collections::BTreeMap;
+
+use anyhow::{Result, ensure};
+use multistore::CommitId;
+
+use crate::{Local, Neighbors, OrderedStore, Store};
+
+type Writes = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
+
+/// Pending values for one height. The last update to a key wins.
+#[derive(Debug, Default)]
+pub struct Changes(BTreeMap<String, Writes>);
+
+impl Changes {
+    /// Set a value. An empty value and a deleted key are different.
+    pub fn set(&mut self, store: &str, key: Vec<u8>, value: Vec<u8>) {
+        self.0
+            .entry(store.to_owned())
+            .or_default()
+            .insert(key, Some(value));
+    }
+
+    /// Delete a key.
+    pub fn remove(&mut self, store: &str, key: Vec<u8>) {
+        self.0
+            .entry(store.to_owned())
+            .or_default()
+            .insert(key, None);
+    }
+
+    /// Read pending writes first, then the base state.
+    pub fn get(&self, base: &impl Store, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        match self.0.get(store).and_then(|entries| entries.get(key)) {
+            Some(value) => Ok(value.clone()),
+            None => base.get(store, key),
+        }
+    }
+
+    /// Merge a completed transaction into this block.
+    pub fn extend(&mut self, next: Changes) {
+        for (name, writes) in next.0 {
+            self.0.entry(name).or_default().extend(writes);
+        }
+    }
+
+    /// A view that reads the latest pending values first. An ordered
+    /// lookup fails if the writes could affect the authenticated gap.
+    pub fn overlay<'a, S: OrderedStore>(&'a self, parent: &'a S) -> impl OrderedStore + 'a {
+        Overlay {
+            changes: self,
+            parent,
+        }
+    }
+
+    /// The final set of changed keys, including deletions.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &[u8], Option<&[u8]>)> {
+        self.0.iter().flat_map(|(name, entries)| {
+            entries
+                .iter()
+                .map(move |(key, value)| (name.as_str(), key.as_slice(), value.as_deref()))
+        })
+    }
+}
+
+/// Uncommitted IAVL writes on a copy of the current trees. Dropping this
+/// value leaves the original store and its last commit untouched.
+pub struct Candidate<'a> {
+    parent: &'a mut Local,
+    working: Local,
+    height: i64,
+}
+
+impl Local {
+    /// Prepare one consecutive transition on a copy of the trusted local
+    /// state. Check the parent before touching any IAVL trees.
+    pub fn prepare(
+        &mut self,
+        height: i64,
+        parent_hash: &[u8],
+        changes: &Changes,
+    ) -> Result<Candidate<'_>> {
+        let current = self.commit_id()?;
+        ensure!(
+            current.version.checked_add(1) == Some(height),
+            "nonconsecutive state height {height}"
+        );
+        ensure!(
+            current.hash == parent_hash,
+            "local state differs from verified parent root"
+        );
+        let mut working = Local {
+            store: self.store.clone(),
+        };
+        for (store, key, value) in changes.iter() {
+            ensure!(!key.is_empty(), "empty store key");
+            let tree = working.store.get_store_mut(store)?.tree_mut();
+            match value {
+                Some(bytes) => {
+                    tree.set(key.to_vec(), bytes.to_vec())?;
+                }
+                None => {
+                    tree.remove(key)?;
+                }
+            }
+        }
+        Ok(Candidate {
+            parent: self,
+            working,
+            height,
+        })
+    }
+}
+
+impl Candidate<'_> {
+    /// Recompute the app hash from all working IAVL trees.
+    pub fn hash(&self) -> Result<[u8; 32]> {
+        Ok(self.working.store.working_hash()?)
+    }
+
+    /// Read the proposed next state before writing it to disk.
+    pub fn view(&self) -> &impl crate::View {
+        &self.working
+    }
+
+    /// Persist the block only after comparing its root to the one from
+    /// the next verified header.
+    pub fn commit(mut self, expected: &[u8]) -> Result<CommitId> {
+        let hash = self.hash()?;
+        ensure!(
+            hash == expected,
+            "app hash mismatch at {}: computed {}, expected {}",
+            self.height,
+            hex::encode_upper(hash),
+            hex::encode_upper(expected)
+        );
+        let id = self.working.store.commit()?;
+        ensure!(
+            id.version == self.height && id.hash == hash,
+            "unexpected local commit"
+        );
+        *self.parent = self.working;
+        Ok(id)
+    }
+}
+
+struct Overlay<'a, S> {
+    changes: &'a Changes,
+    parent: &'a S,
+}
+
+impl<S: Store> Store for Overlay<'_, S> {
+    fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.changes.get(self.parent, store, key)
+    }
+}
+
+impl<S: OrderedStore> OrderedStore for Overlay<'_, S> {
+    fn neighbors(&self, store: &str, key: &[u8]) -> Result<Neighbors> {
+        use std::ops::Bound::{Included, Unbounded};
+
+        let gap = self.parent.neighbors(store, key)?;
+        if let Some(pending) = self.changes.0.get(store) {
+            let left = gap.left.as_ref().map(|leaf| leaf.key.as_slice());
+            let right = gap.right.as_ref().map(|leaf| leaf.key.as_slice());
+            ensure!(
+                left.is_none_or(|k| k < key) && right.is_none_or(|k| k > key),
+                "invalid parent gap"
+            );
+            let closed = (
+                left.map_or(Unbounded, Included),
+                right.map_or(Unbounded, Included),
+            );
+            ensure!(
+                pending.range::<[u8], _>(closed).next().is_none(),
+                "pending writes overlap the requested gap"
+            );
+        }
+        Ok(gap)
+    }
+}

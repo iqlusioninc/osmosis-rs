@@ -12,11 +12,12 @@ use num_integer::Integer as _;
 use num_traits::{One as _, Zero as _};
 use osmosis_state::OrderedStore;
 
+use crate::fixed::DEC;
 use crate::{
     fees::{self, Int, LegacyDec},
     pools::{self, Concentrated},
 };
-use math::{Bucket, DEC, MAX_TICK, MIN_TICK, tick_at, tick_sqrt};
+use math::{Bucket, MAX_TICK, MIN_TICK, tick_at, tick_sqrt};
 use tick::Tick;
 
 const STORE: &str = "concentratedliquidity";

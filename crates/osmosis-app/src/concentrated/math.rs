@@ -4,8 +4,6 @@
 //! specified amounts, spread and returned step amounts use 10^18.
 //! The rounding points in the Go operations are significant.
 
-use std::sync::LazyLock;
-
 use anyhow::{Result, ensure};
 use num_bigint::BigUint;
 use num_integer::Integer as _;
@@ -13,8 +11,7 @@ use num_traits::Zero as _;
 
 use super::{Direction, Kind};
 
-pub(super) static DEC: LazyLock<BigUint> = LazyLock::new(|| BigUint::from(10u8).pow(18));
-static BIG: LazyLock<BigUint> = LazyLock::new(|| &*DEC * &*DEC);
+use crate::fixed::{BIG, DEC, round_even};
 
 pub(super) const MIN_TICK: i64 = -108_000_000;
 pub(super) const MAX_TICK: i64 = 342_000_000;
@@ -76,15 +73,6 @@ pub(super) fn tick_at(sqrt: &BigUint) -> Result<i64> {
         }
     }
     Ok(lo)
-}
-
-fn round_even(value: BigUint, scale: &BigUint) -> BigUint {
-    let (mut q, rem) = value.div_rem(scale);
-    let twice = rem << 1usize;
-    if &twice > scale || (&twice == scale && q.is_odd()) {
-        q += 1u8;
-    }
-    q
 }
 
 /// Input is rounded up to a whole token. Output retains 36 decimal

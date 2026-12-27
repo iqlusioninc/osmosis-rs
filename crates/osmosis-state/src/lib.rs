@@ -1,9 +1,11 @@
 //! Persistent state and state-sync snapshots for osmosis-1.
 
+mod changes;
 mod local;
 mod restore;
 mod stream;
 
+pub use changes::{Candidate, Changes};
 pub use local::Local;
 pub use restore::{Restored, restore};
 
