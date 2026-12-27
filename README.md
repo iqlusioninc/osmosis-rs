@@ -291,7 +291,10 @@ applies a subset of the begin-block writes.
 With the optional `wasm` feature, local replay can execute existing contracts
 and nested bank sends, contract calls and exact-input swaps. Contract
 messages can use the same native routes as signed transactions, or one
-zero-fee CosmWasm pool. An isolated two-hop test checks the adapter’s
+zero-fee CosmWasm pool. The pool input goes to its registered module
+account after matching the module name, address and live contract code ID.
+Ordinary transfers still require a base account.
+An isolated two-hop test checks the adapter’s
 Balancer trade through pools 1339 and 2477 at height 79,255,111.
 
 Contract transfers can return a single-hop ICS-20 voucher with a

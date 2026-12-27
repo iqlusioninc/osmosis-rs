@@ -37,6 +37,76 @@ impl OrderedStore for Parent {
     }
 }
 
+#[test]
+fn only_the_registered_pool_can_receive_the_swap_as_a_module() -> Result<()> {
+    use crate::replay::Any;
+    use celestia_proto::cosmos::auth::v1beta1::BaseAccount;
+
+    // Pool 3497 at height 79,255,002. Only the code ID is needed from
+    // ContractInfo. The module account uses the contract's own address.
+    let pool = Pool {
+        address: "osmo147h5x9pcj7lm0cttlaefx6sqq5vdfnmwfcqxkmjd7exqm9gc7grqhr75m0".into(),
+        pool_id: 3497,
+        code_id: 996,
+        ..Pool::default()
+    };
+    let address = bank::address(&pool.address)?;
+    let base = BaseAccount {
+        address: pool.address.clone(),
+        account_number: 4_684_655,
+        ..BaseAccount::default()
+    };
+    let mut module = ModuleAccount {
+        base_account: Some(base.clone()),
+        name: pool.address.clone(),
+        permissions: Vec::new(),
+    };
+    let state = |account: &ModuleAccount| {
+        let wrapper = Any {
+            type_url: "/cosmos.auth.v1beta1.ModuleAccount".into(),
+            value: account.encode_to_vec(),
+        };
+        Parent(vec![
+            (
+                "acc".into(),
+                hex::encode(cosmos_sdk_store::auth::account_key(&address)),
+                Some(hex::encode(wrapper.encode_to_vec())),
+            ),
+            (
+                "wasm".into(),
+                hex::encode([&[2][..], &address].concat()),
+                Some("08e407".into()),
+            ),
+        ])
+    };
+    let parent = state(&module);
+    assert_eq!(pool.account(&parent)?, address);
+    assert!(tx::existing_recipient(&parent, &address).is_err());
+    let other = Pool {
+        code_id: 997,
+        ..pool.clone()
+    };
+    assert!(other.account(&parent).is_err());
+
+    module.name = "fee_collector".into();
+    assert!(pool.account(&state(&module)).is_err());
+    module.name.clone_from(&pool.address);
+    module.permissions.push("minter".into());
+    assert!(pool.account(&state(&module)).is_err());
+    module.permissions.clear();
+    module.base_account = Some(BaseAccount {
+        sequence: 1,
+        ..base.clone()
+    });
+    assert!(pool.account(&state(&module)).is_err());
+    module.base_account = Some(BaseAccount {
+        address: ADAPTER.into(),
+        ..base
+    });
+    assert!(pool.account(&state(&module)).is_err());
+    Ok(())
+}
+
 fn message(minimum: &str) -> CosmosMsg {
     let swap = swaps::ExactIn {
         sender: ADAPTER.to_owned(),
