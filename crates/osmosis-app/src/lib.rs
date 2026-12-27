@@ -6,6 +6,7 @@ pub mod concentrated;
 pub mod fees;
 mod fixed;
 pub mod pools;
+pub mod protorev;
 pub mod replay;
 #[cfg(feature = "wasm")]
 pub mod wasm;

@@ -280,6 +280,26 @@ pub fn quote(
     amount: &Int,
     kind: Kind,
 ) -> Result<Quote> {
+    quote_with_fee(
+        store,
+        pool_id,
+        token_in,
+        token_out,
+        amount,
+        kind,
+        fees::TakerFee::Charge,
+    )
+}
+
+pub(crate) fn quote_with_fee(
+    store: &impl OrderedStore,
+    pool_id: u64,
+    token_in: &str,
+    token_out: &str,
+    amount: &Int,
+    kind: Kind,
+    fee: fees::TakerFee,
+) -> Result<Quote> {
     ensure!(pool_id > 0, "pool ID must be positive");
     ensure!(amount.is_positive(), "amount must be positive");
     let pool = pools::concentrated(store, pool_id)?;
@@ -290,7 +310,7 @@ pub fn quote(
     } else {
         bail!("pool {pool_id} does not trade {token_in} for {token_out}");
     };
-    let rate = fees::trading_pair_fee(store, token_in, token_out)?;
+    let rate = fee.rate(store, token_in, token_out)?;
     let input = match kind {
         Kind::ExactIn => Some(fees::exact_in(amount, &rate)?),
         Kind::ExactOut => None,

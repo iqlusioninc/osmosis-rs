@@ -69,13 +69,33 @@ pub fn quote(
     amount: &Int,
     kind: Kind,
 ) -> Result<Estimate> {
+    quote_with_fee(
+        store,
+        id,
+        token_in,
+        token_out,
+        amount,
+        kind,
+        fees::TakerFee::Charge,
+    )
+}
+
+pub(crate) fn quote_with_fee(
+    store: &impl OrderedStore,
+    id: u64,
+    token_in: &str,
+    token_out: &str,
+    amount: &Int,
+    kind: Kind,
+    fee: fees::TakerFee,
+) -> Result<Estimate> {
     ensure!(id != 0, "pool IDs start at one");
     ensure!(amount.is_positive(), "amount must be positive");
     let Some(pool) = gamm_record(store, id)? else {
-        return concentrated::quote(store, id, token_in, token_out, amount, kind)
+        return concentrated::quote_with_fee(store, id, token_in, token_out, amount, kind, fee)
             .map(Estimate::Concentrated);
     };
-    let rate = fees::trading_pair_fee(store, token_in, token_out)?;
+    let rate = fee.rate(store, token_in, token_out)?;
     match &pool {
         Fields::Balancer(p) => quote_gamm(
             &p.pool_params.swap_fee,
