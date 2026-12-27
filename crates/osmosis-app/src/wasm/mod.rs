@@ -69,12 +69,17 @@ fn block_info(store: &impl Store, height: i64) -> Result<BlockInfo> {
     })
 }
 
-fn checksum(store: &impl Store, addr: &[u8]) -> Result<[u8; 32]> {
+pub(crate) fn contract_code_id(store: &impl Store, addr: &[u8]) -> Result<u64> {
     let contract = store
         .get("wasm", &[&[2][..], addr].concat())?
         .context("contract not found")?;
     let id = Contract::decode(contract.as_slice())?.code_id;
     ensure!(id > 0, "missing contract code ID");
+    Ok(id)
+}
+
+fn checksum(store: &impl Store, addr: &[u8]) -> Result<[u8; 32]> {
+    let id = contract_code_id(store, addr)?;
     let raw = store
         .get("wasm", &[&[1][..], &id.to_be_bytes()].concat())?
         .context("missing contract code record")?;

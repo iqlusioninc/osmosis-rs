@@ -6,6 +6,7 @@ mod ibc;
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, bail, ensure};
+use celestia_proto::cosmos::auth::v1beta1::ModuleAccount;
 use cosmwasm_std::{Addr, BankMsg, Coin as Funds, CosmosMsg, MessageInfo, ReplyOn};
 use ctypes::Header;
 use osmosis_state::{Changes, OrderedStore};
@@ -40,6 +41,35 @@ struct Pool {
     code_id: u64,
     #[prost(bytes, tag = "4")]
     instantiate_msg: Vec<u8>,
+}
+
+impl Pool {
+    // poolmanager creates the account with the contract address as its
+    // module name. Only this pool transfer can target that module.
+    fn account(&self, state: &impl osmosis_state::Store) -> Result<Vec<u8>> {
+        let address = balances::address(&self.address)?;
+        let key = cosmos_sdk_store::auth::account_key(&address);
+        let wrapper: super::Any = decode(&read(state, "acc", &key)?)?;
+        ensure!(
+            wrapper.type_url == "/cosmos.auth.v1beta1.ModuleAccount",
+            "expected pool module account"
+        );
+        let module: ModuleAccount = decode(&wrapper.value)?;
+        let base = module.base_account.context("missing pool base account")?;
+        ensure!(
+            module.name == self.address
+                && base.address == self.address
+                && module.permissions.is_empty()
+                && base.pub_key.is_none()
+                && base.sequence == 0,
+            "invalid pool module account"
+        );
+        ensure!(
+            crate::wasm::contract_code_id(state, &address)? == self.code_id,
+            "pool contract code mismatch"
+        );
+        Ok(address)
+    }
 }
 
 fn funds(coin: &Coin) -> Result<Funds> {
@@ -206,7 +236,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         }
     }
 
-    fn check_pool(&mut self, id: u64, token_in: &str, token_out: &str) -> Result<Pool> {
+    fn check_pool(&mut self, id: u64, token_in: &str, token_out: &str) -> Result<(Pool, Vec<u8>)> {
         let state = self.changes.overlay(self.store);
         let key = [&[1][..], &id.to_be_bytes()].concat();
         let pool: Pool = decode(&read(&state, "cosmwasmpool", &key)?)?;
@@ -214,6 +244,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             pool.pool_id == id && pool.code_id > 0,
             "inconsistent CosmWasm pool"
         );
+        let address = pool.account(&state)?;
         let query = |vm: &mut Runtime<'_>, msg: &[u8]| -> Result<serde_json::Value> {
             let result = vm.query(&state, self.index, &pool.address, msg)?;
             Ok(serde_json::from_slice(&result)?)
@@ -230,7 +261,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             fees::trading_pair_fee(&state, token_in, token_out)?.is_zero(),
             "nonzero contract pool taker fee unsupported"
         );
-        Ok(pool)
+        Ok((pool, address))
     }
 
     fn swap(&mut self, sender: &str, url: &str, msg: &[u8], depth: usize) -> Result<()> {
@@ -256,9 +287,19 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             self.changes.extend(delta);
             return Ok(());
         };
-        let pool = self.check_pool(id, &input.denom, &output)?;
+        let (pool, address) = self.check_pool(id, &input.denom, &output)?;
         let token = funds(&input)?;
-        self.send(sender, &pool.address, std::slice::from_ref(&token))?;
+        fees::validate_denom(&token.denom)?;
+        ensure!(!token.amount.is_zero(), "zero transfer");
+        let value = amount(&input.amount)?;
+        balances::transfer(
+            self.store,
+            self.changes,
+            &balances::address(sender)?,
+            &address,
+            &input.denom,
+            &value,
+        )?;
         let payload = serde_json::to_vec(&json!({
             "swap_exact_amount_in":{
                 "sender":sender,"token_in":token,"token_out_denom":output,
@@ -284,7 +325,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             id,
             None,
             &input.denom,
-            &amount(&input.amount)?,
+            &value,
         )?;
         self.changes.extend(delta);
         Ok(())
