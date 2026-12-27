@@ -8,7 +8,7 @@ use ctypes::Header;
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
-use super::{Any, Coin, amount, balances, decode, read, twap::Prices, tx::Authenticated};
+use super::{Any, Coin, amount, balances, decode, read, twap::Prices};
 use crate::concentrated::Quote;
 use crate::fees::{Int, LegacyDec};
 use crate::pools::{self, Estimate, Hop, Kind};
@@ -26,23 +26,23 @@ pub(super) const SPLIT_OUT: &str = "/osmosis.poolmanager.v1beta1.MsgSplitRouteSw
 // SwapAmountInRoute and SwapAmountOutRoute have the same field numbers.
 // Field 2 is the output denom for exact input, the input for exact output.
 #[derive(Clone, Message)]
-struct Route {
+pub(super) struct Route {
     #[prost(uint64, tag = "1")]
-    pool_id: u64,
+    pub pool_id: u64,
     #[prost(string, tag = "2")]
-    denom: String,
+    pub denom: String,
 }
 
 #[derive(Clone, Message)]
-struct ExactIn {
+pub(super) struct ExactIn {
     #[prost(string, tag = "1")]
-    sender: String,
+    pub sender: String,
     #[prost(message, repeated, tag = "2")]
-    routes: Vec<Route>,
+    pub routes: Vec<Route>,
     #[prost(message, required, tag = "3")]
-    token_in: Coin,
+    pub token_in: Coin,
     #[prost(bytes, tag = "4")]
-    minimum_output: Vec<u8>,
+    pub minimum_output: Vec<u8>,
 }
 
 // Both message names have identical proto fields but distinct Amino tags.
@@ -159,19 +159,19 @@ impl Split {
         }
     }
 
-    fn from_message(message: &Any) -> Result<(Self, Kind)> {
-        let (trade, kind) = match message.type_url.as_str() {
-            SPLIT_IN => (decode(&message.value)?, Kind::ExactIn),
-            SPLIT_OUT => (decode(&message.value)?, Kind::ExactOut),
+    fn from_message(url: &str, bytes: &[u8]) -> Result<(Self, Kind)> {
+        let (trade, kind) = match url {
+            SPLIT_IN => (decode(bytes)?, Kind::ExactIn),
+            SPLIT_OUT => (decode(bytes)?, Kind::ExactOut),
             EXACT_IN | GAMM_EXACT_IN => {
-                let msg: ExactIn = decode(&message.value)?;
+                let msg: ExactIn = decode(bytes)?;
                 (
                     Self::single(msg.sender, msg.routes, msg.token_in, msg.minimum_output),
                     Kind::ExactIn,
                 )
             }
             EXACT_OUT | GAMM_EXACT_OUT => {
-                let msg: ExactOut = decode(&message.value)?;
+                let msg: ExactOut = decode(bytes)?;
                 (
                     Self::single(msg.sender, msg.routes, msg.token_out, msg.maximum_input),
                     Kind::ExactOut,
@@ -223,73 +223,119 @@ impl Split {
     }
 }
 
-#[cfg(feature = "wasm")]
-pub(super) fn contract_trade(bytes: &[u8], sender: &str) -> Result<(u64, Coin, String, Int)> {
-    let mut trade: ExactIn = decode(bytes)?;
-    ensure!(trade.sender == sender, "contract swap signer mismatch");
-    ensure!(trade.routes.len() == 1, "expected one CosmWasm swap route");
-    let route = trade.routes.pop().context("missing route")?;
-    let min = amount(&trade.minimum_output)?;
-    ensure!(!min.is_zero(), "expected positive minimum output");
-    Ok((route.pool_id, trade.token_in, route.denom, min))
+/// The signer of an SDK message can be the signer of a transaction
+/// or the contract which issued the message. Bind the account before
+/// reading the pool or any balances.
+pub(super) struct Trade {
+    trade: Split,
+    kind: Kind,
+    address: Vec<u8>,
 }
 
-pub(super) fn apply(
-    store: &impl OrderedStore,
-    header: &Header,
-    tx: &Authenticated,
-    message: &Any,
-    changes: &mut Changes,
-    touched: &mut BTreeMap<u64, Prices>,
-) -> Result<Vec<u8>> {
-    let (trade, kind) = Split::from_message(message)?;
-    ensure!(trade.sender == tx.sender, "swap signer mismatch");
-    let exempt: Vec<String> = serde_json::from_slice(&read(
-        store,
-        "params",
-        b"poolmanager/ReducedTakerFeeByWhitelist",
-    )?)?;
-    ensure!(
-        !exempt.contains(&tx.sender),
-        "reduced-fee sender unsupported"
-    );
-    let mut total = Int::zero();
-    for path in &trade.paths {
-        let (mut input, hops) = path.trading_order(&trade.denom, kind)?;
-        // A path never visits a pool twice. Quote all distinct reserves
-        // before performing transfers, even for a backwards calculation.
-        let quotes = pools::route(
-            &changes.overlay(store),
-            input,
-            &hops,
-            &amount(&path.specified)?,
+#[cfg(feature = "wasm")]
+pub(super) struct ContractPool {
+    pub id: u64,
+    pub input: Coin,
+    pub output: String,
+    pub minimum: Int,
+}
+
+impl Trade {
+    pub(super) fn decode(signer: &str, url: &str, bytes: &[u8]) -> Result<Self> {
+        let (trade, kind) = Split::from_message(url, bytes)?;
+        ensure!(trade.sender == signer, "swap signer mismatch");
+        let address = balances::address(signer)?;
+        Ok(Self {
+            trade,
             kind,
-        )?;
-        let result = match kind {
-            Kind::ExactIn => quotes.last().context("no last hop")?.output(),
-            Kind::ExactOut => &quotes.first().context("no first hop")?.input().gross,
-        };
-        total = total.checked_add(result)?;
-        for (hop, quote) in hops.iter().zip(&quotes) {
-            let mut step = Changes::default();
-            let prices = apply_hop(
-                &changes.overlay(store),
-                &mut step,
-                &tx.address,
-                input,
-                hop,
-                quote,
-                kind,
-            )
-            .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
-            touched.insert(hop.pool_id, prices);
-            changes.extend(step);
-            input = &hop.token_out;
-        }
+            address,
+        })
     }
-    trade.check_limit(kind, &total)?;
-    update_protorev(store, changes, header.height)?;
-    Ok(total.marshal().encode_to_vec())
+
+    // Only a single exact-in hop can be handled by the VM pool adapter.
+    // Mixed paths still fail in native quoting.
+    #[cfg(feature = "wasm")]
+    pub(super) fn contract_pool(&self, store: &impl Store) -> Result<Option<ContractPool>> {
+        let [path] = self.trade.paths.as_slice() else {
+            return Ok(None);
+        };
+        let [route] = path.pools.as_slice() else {
+            return Ok(None);
+        };
+        if self.kind != Kind::ExactIn || pools::route_type(store, route.pool_id)? != 3 {
+            return Ok(None);
+        }
+        let minimum = amount(&self.trade.limit)?;
+        ensure!(minimum.is_positive(), "expected positive minimum output");
+        Ok(Some(ContractPool {
+            id: route.pool_id,
+            input: Coin {
+                denom: self.trade.denom.clone(),
+                amount: path.specified.clone(),
+            },
+            output: route.denom.clone(),
+            minimum,
+        }))
+    }
+
+    pub(super) fn settle(
+        &self,
+        store: &impl OrderedStore,
+        header: &Header,
+        changes: &mut Changes,
+        touched: &mut BTreeMap<u64, Prices>,
+    ) -> Result<Vec<u8>> {
+        let trade = &self.trade;
+        let kind = self.kind;
+        let exempt: Vec<String> = serde_json::from_slice(&read(
+            store,
+            "params",
+            b"poolmanager/ReducedTakerFeeByWhitelist",
+        )?)?;
+        ensure!(
+            !exempt.contains(&trade.sender),
+            "reduced-fee sender unsupported"
+        );
+        let mut total = Int::zero();
+        let mut prices_by_pool = BTreeMap::new();
+        for path in &trade.paths {
+            let (mut input, hops) = path.trading_order(&trade.denom, kind)?;
+            // A path never visits a pool twice. Quote all distinct reserves
+            // before performing transfers, even for a backwards calculation.
+            let quotes = pools::route(
+                &changes.overlay(store),
+                input,
+                &hops,
+                &amount(&path.specified)?,
+                kind,
+            )?;
+            let result = match kind {
+                Kind::ExactIn => quotes.last().context("no last hop")?.output(),
+                Kind::ExactOut => &quotes.first().context("no first hop")?.input().gross,
+            };
+            total = total.checked_add(result)?;
+            for (hop, quote) in hops.iter().zip(&quotes) {
+                let mut step = Changes::default();
+                let prices = apply_hop(
+                    &changes.overlay(store),
+                    &mut step,
+                    &self.address,
+                    input,
+                    hop,
+                    quote,
+                    kind,
+                )
+                .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
+                prices_by_pool.insert(hop.pool_id, prices);
+                changes.extend(step);
+                input = &hop.token_out;
+            }
+        }
+        trade.check_limit(kind, &total)?;
+        update_protorev(store, changes, header.height)?;
+        touched.extend(prices_by_pool);
+        Ok(total.marshal().encode_to_vec())
+    }
 }
 
 fn apply_hop(

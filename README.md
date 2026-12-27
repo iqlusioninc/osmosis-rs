@@ -268,9 +268,13 @@ updates balances, pool state, spread rewards, tracked volume and TWAP, and
 applies a subset of the begin-block writes.
 
 With the optional `wasm` feature, local replay can execute existing contracts
-and nested bank sends, contract calls and one-hop exact-input swaps through
-a zero-fee CosmWasm pool. For legacy Amino signatures, the inline message
-must use integers that survive Go's JSON number conversion. The test at
+and nested bank sends, contract calls and exact-input swaps. Contract
+messages can use the same native routes as signed transactions, or one
+zero-fee CosmWasm pool. An isolated two-hop test checks the adapter’s
+Balancer trade through pools 1339 and 2477 at height 79,255,111.
+
+For legacy Amino signatures, the inline message must use integers that
+survive Go's JSON number conversion. The test at
 79,255,003 checks a recorded signature and a modified payload. Reply
 handlers, per-message gas limits, new contracts and account creation are
 unsupported. Each block is limited to 32 calls and eight distinct binaries.
@@ -327,6 +331,7 @@ python3 scripts/record_gamm.py https://rpc.osmosis.zone https://lcd.osmosis.zone
 python3 scripts/record_routes.py https://rpc.osmosis.zone
 python3 scripts/record_bank.py https://rpc.osmosis.zone
 python3 scripts/record_balancer.py https://rpc.osmosis.zone
+python3 scripts/record_contract_route.py https://rpc.osmosis.zone
 python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone

@@ -1,25 +1,30 @@
-//! Replay successful contract calls, bank sends and one-hop contract pool
+//! Replay successful contract calls, bank sends and native or contract pool
 //! swaps. All writes remain in the candidate until its app hash is checked.
+
+use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use cosmwasm_std::{Addr, BankMsg, Coin as Funds, CosmosMsg, MessageInfo, ReplyOn};
+use ctypes::Header;
 use osmosis_state::{Changes, OrderedStore};
 use prost::Message;
 use serde_json::json;
 
-use super::{Coin, amount, balances, decode, read, swaps, tx};
+use super::{Coin, amount, balances, decode, read, swaps, twap::Prices, tx};
+use crate::fees;
 use crate::wasm::Runtime;
-use crate::{fees, pools};
 
 const MAX_DEPTH: usize = 8;
 const MAX_MESSAGES: usize = 64;
 const MAX_FUNDS: usize = 32;
 
-struct Dispatch<'a, 'code, S> {
+pub(super) struct Dispatch<'a, 'code, S> {
     store: &'a S,
     changes: &'a mut Changes,
     vm: &'a mut Runtime<'code>,
     index: u32,
+    header: &'a Header,
+    touched: &'a mut BTreeMap<u64, Prices>,
     remaining: usize,
 }
 
@@ -40,31 +45,36 @@ fn funds(coin: &Coin) -> Result<Funds> {
     Ok(Funds::new(amount, &coin.denom))
 }
 
-pub(super) fn apply(
-    store: &impl OrderedStore,
-    changes: &mut Changes,
-    vm: &mut Runtime<'_>,
-    index: u32,
-    sender: &str,
-    message: &[u8],
-) -> Result<Vec<u8>> {
-    let exec: tx::amino::Execute = decode(message)?;
-    ensure!(exec.sender == sender, "contract signer mismatch");
-    ensure!(exec.funds.len() <= MAX_FUNDS, "too many attached coins");
-    let funds = exec.funds.iter().map(funds).collect::<Result<Vec<_>>>()?;
-    let mut dispatcher = Dispatch {
-        store,
-        changes,
-        vm,
-        index,
-        remaining: MAX_MESSAGES,
-    };
-    let data = dispatcher.execute(sender, &exec.contract, funds, &exec.msg, 0)?;
-    // MsgExecuteContractResponse contains just the optional bytes in field 1.
-    Ok(data.encode_to_vec())
-}
+impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
+    pub(super) fn new(
+        store: &'a S,
+        changes: &'a mut Changes,
+        vm: &'a mut Runtime<'code>,
+        index: u32,
+        header: &'a Header,
+        touched: &'a mut BTreeMap<u64, Prices>,
+    ) -> Self {
+        Self {
+            store,
+            changes,
+            vm,
+            index,
+            header,
+            touched,
+            remaining: MAX_MESSAGES,
+        }
+    }
 
-impl<S: OrderedStore> Dispatch<'_, '_, S> {
+    pub(super) fn apply(&mut self, sender: &str, message: &[u8]) -> Result<Vec<u8>> {
+        let exec: tx::amino::Execute = decode(message)?;
+        ensure!(exec.sender == sender, "contract signer mismatch");
+        ensure!(exec.funds.len() <= MAX_FUNDS, "too many attached coins");
+        let funds = exec.funds.iter().map(funds).collect::<Result<Vec<_>>>()?;
+        let data = self.execute(sender, &exec.contract, funds, &exec.msg, 0)?;
+        // MsgExecuteContractResponse contains just the optional bytes in field 1.
+        Ok(data.encode_to_vec())
+    }
+
     fn send(&mut self, from: &str, to: &str, funds: &[Funds]) -> Result<()> {
         ensure!((1..=MAX_FUNDS).contains(&funds.len()), "invalid coin count");
         let from = balances::address(from)?;
@@ -164,10 +174,6 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
 
     fn check_pool(&mut self, id: u64, token_in: &str, token_out: &str) -> Result<Pool> {
         let state = self.changes.overlay(self.store);
-        ensure!(
-            pools::route_type(&state, id)? == 3,
-            "expected a CosmWasm pool"
-        );
         let key = [&[1][..], &id.to_be_bytes()].concat();
         let pool: Pool = decode(&read(&state, "cosmwasmpool", &key)?)?;
         ensure!(
@@ -198,7 +204,24 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             matches!(url, swaps::EXACT_IN | swaps::GAMM_EXACT_IN),
             "unsupported contract message {url}"
         );
-        let (id, input, output, minimum) = swaps::contract_trade(msg, sender)?;
+        let trade = swaps::Trade::decode(sender, url, msg)?;
+        let swaps::ContractPool {
+            id,
+            input,
+            output,
+            minimum,
+        } = trade.contract_pool(&self.changes.overlay(self.store))?
+        else {
+            let mut delta = Changes::default();
+            trade.settle(
+                &self.changes.overlay(self.store),
+                self.header,
+                &mut delta,
+                self.touched,
+            )?;
+            self.changes.extend(delta);
+            return Ok(());
+        };
         let pool = self.check_pool(id, &input.denom, &output)?;
         let token = funds(&input)?;
         self.send(sender, &pool.address, std::slice::from_ref(&token))?;
@@ -233,3 +256,6 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
