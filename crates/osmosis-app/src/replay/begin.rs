@@ -1,7 +1,7 @@
 //! Per-height writes for ordinary v33 blocks with a stable validator set.
 
 use anyhow::{Context as _, Result, ensure};
-use ctypes::{BLOCK_ID_FLAG_ABSENT, Block, Header, Time};
+use ctypes::{Block, Header, Time};
 use osmosis_state::{Changes, Store};
 use prost::Message;
 
@@ -33,17 +33,6 @@ pub(super) fn apply(store: &impl Store, block: &Block, changes: &mut Changes) ->
         header.validators_hash == header.next_validators_hash,
         "validator transition unsupported"
     );
-    ensure!(
-        block
-            .last_commit
-            .as_ref()
-            .context("missing commit")?
-            .signatures
-            .iter()
-            .all(|sig| sig.block_id_flag != BLOCK_ID_FLAG_ABSENT),
-        "missed votes require slashing updates"
-    );
-
     // Distribution records the proposer on every block. The address uses
     // the BytesValue wire encoding.
     changes.set(

@@ -279,7 +279,7 @@ def main():
     if swaps:
         HEIGHT = 79_255_001
         HASH = "F4E4400B99D87B4A9B3821EDDEB27558AAADCBA48A5C55EFC1300B204FAB229A"
-    record_chain()
+    record_chain(count=3 if swaps else 2)
     if swaps:
         record_swaps()
     else:

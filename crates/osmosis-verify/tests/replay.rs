@@ -17,6 +17,15 @@ const NOW: Time = Time {
 struct Recording(Value);
 
 impl Recording {
+    fn votes(mut self, bytes: &str) -> Result<Self> {
+        let extra: serde_json::Map<String, Value> = serde_json::from_str(bytes)?;
+        self.0
+            .as_object_mut()
+            .context("expected RPC recording")?
+            .extend(extra);
+        Ok(self)
+    }
+
     fn load() -> Result<Self> {
         let mut base: Value = serde_json::from_str(include_str!("fixtures/osmosis-79255001.json"))?;
         let extra: serde_json::Map<String, Value> =
@@ -24,7 +33,7 @@ impl Recording {
         base.as_object_mut()
             .context("expected RPC recording")?
             .extend(extra);
-        Ok(Self(base))
+        Self(base).votes(include_str!("fixtures/slashing-79255001.json"))
     }
 
     fn pair(&self) -> Result<(Verified, Verified)> {
@@ -100,7 +109,7 @@ fn matches_transaction_response_and_every_proposed_write() -> Result<()> {
     let (block, next) = rpc.pair()?;
     let before = Before(&rpc, HEIGHT);
     let parent = State::new(&before, &block);
-    let transition = replay::execute(&parent, block.block())?;
+    let transition = replay::execute(&parent, block.block(), block.previous_validators())?;
     transition.check_results(next.previous_results())?;
     let mut altered = next.previous_results().to_vec();
     altered[0].data.push(0);
@@ -124,19 +133,19 @@ fn invalid_signatures_and_unsupported_blocks_fail_closed() -> Result<()> {
     let mut altered = block.block().clone();
     let last = altered.data.txs[0].0.last_mut().context("transaction")?;
     *last ^= 1;
-    let error = replay::execute(&state, &altered)
+    let error = replay::execute(&state, &altered, block.previous_validators())
         .err()
         .context("accepted bad signature")?;
     assert!(error.to_string().contains("invalid direct signature"));
     let mut multiple = block.block().clone();
     multiple.data.txs.push(block.block().data.txs[0].clone());
-    assert!(replay::execute(&state, &multiple).is_err());
+    assert!(replay::execute(&state, &multiple, block.previous_validators()).is_err());
     let mut missing = block.block().clone();
     missing.last_commit = None;
-    assert!(replay::execute(&state, &missing).is_err());
+    assert!(replay::execute(&state, &missing, block.previous_validators()).is_err());
     let mut distribution = block.block().clone();
     distribution.header.height = 79_255_050;
-    assert!(replay::execute(&state, &distribution).is_err());
+    assert!(replay::execute(&state, &distribution, block.previous_validators()).is_err());
 
     Ok(())
 }
@@ -149,7 +158,9 @@ fn two_sequential_legacy_swaps_then_an_empty_block() -> Result<()> {
     base.as_object_mut()
         .context("expected recording")?
         .extend(extra);
-    let source = Recording(base);
+    let source = Recording(base)
+        .votes(include_str!("fixtures/slashing-79256000.json"))?
+        .votes(include_str!("fixtures/slashing-79256001.json"))?;
     let hash = hex::decode("D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA")?;
     let mut follower = Follower::new(&source, 79_256_000, &hash, Config::default())?;
     let now = Time::from_unix(1_798_380_900, 0);
@@ -160,17 +171,17 @@ fn two_sequential_legacy_swaps_then_an_empty_block() -> Result<()> {
     let before = State::new(&source, &empty);
     let parent = State::new(&source, &swaps);
     assert_eq!(swaps.txs, 2);
-    let pair = replay::execute(&parent, swaps.block())?;
+    let pair = replay::execute(&parent, swaps.block(), swaps.previous_validators())?;
     pair.check_results(empty.previous_results())?;
     check_writes(&pair.changes, &before, 31, 8, 10)?;
     let mut reversed = swaps.block().clone();
     reversed.data.txs.reverse();
-    let error = replay::execute(&parent, &reversed)
+    let error = replay::execute(&parent, &reversed, swaps.previous_validators())
         .err()
         .context("transaction sequence accepted")?;
     assert!(error.to_string().contains("sequence mismatch"));
     let after = State::new(&source, &next);
-    let transition = replay::execute(&before, empty.block())?;
+    let transition = replay::execute(&before, empty.block(), empty.previous_validators())?;
     transition.check_results(next.previous_results())?;
     assert_eq!(transition.changes.iter().count(), 4);
     for (name, key, value) in transition.changes.iter() {
@@ -188,7 +199,8 @@ fn two_sequential_legacy_swaps_then_an_empty_block() -> Result<()> {
 fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()> {
     let rpc = Recording(serde_json::from_str(include_str!(
         "fixtures/bank-79255336.json"
-    ))?);
+    ))?)
+    .votes(include_str!("fixtures/slashing-79255336.json"))?;
     let hash = hex::decode("51F2AB8F1BA13CB83925EF8E3B2D07FCE0928AC6DBC159A949AC9395F5C5B9E3")?;
     let mut follower = Follower::new(&rpc, 79_255_336, &hash, Config::default())?;
     let now = Time::from_unix(1_798_380_600, 0);
@@ -196,7 +208,7 @@ fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()>
     let next = follower.advance(&rpc, now)?;
     let parent = State::new(&rpc, &block);
     let after = State::new(&rpc, &next);
-    let transition = replay::execute(&parent, block.block())?;
+    let transition = replay::execute(&parent, block.block(), block.previous_validators())?;
     transition.check_results(next.previous_results())?;
     check_writes(&transition.changes, &after, 12, 3, 6)?;
     let recipient = hex::decode("02142584d335c1e3504aff2ef6c3dc9709e92d5d97e3756f736d6f")?;
@@ -218,7 +230,8 @@ fn four_consecutive_swaps_use_one_parent_and_their_own_writes() -> Result<()> {
     const START: i64 = 79_255_657;
     let rpc = Recording(serde_json::from_str(include_str!(
         "fixtures/native-79255657.json"
-    ))?);
+    ))?)
+    .votes(include_str!("fixtures/slashing-79255657.json"))?;
     let hash = hex::decode("4CAEABC6E3A4FF611C8BAFB8370DEA2C51383311A203B63B76BF0E3E91409944")?;
     let mut follower = Follower::new(&rpc, START, &hash, Config::default())?;
     let mut blocks = Vec::new();
@@ -235,8 +248,12 @@ fn four_consecutive_swaps_use_one_parent_and_their_own_writes() -> Result<()> {
         let block = &pair[0];
         let successor = &pair[1];
         assert_eq!(block.txs, 1);
-        let result = replay::execute(&writes.overlay(&parent), block.block())
-            .with_context(|| format!("replaying {}", block.height()))?;
+        let result = replay::execute(
+            &writes.overlay(&parent),
+            block.block(),
+            block.previous_validators(),
+        )
+        .with_context(|| format!("replaying {}", block.height()))?;
         result.check_results(successor.previous_results())?;
         let observed = State::new(&rpc, successor);
         let (count, indices) = if block.height() == START + 2 {
@@ -247,5 +264,42 @@ fn four_consecutive_swaps_use_one_parent_and_their_own_writes() -> Result<()> {
         check_writes(&result.changes, &observed, count, indices, 10)?;
         writes.extend(result.changes);
     }
+    Ok(())
+}
+
+#[test]
+fn one_vote_expires_as_another_validator_misses_a_block() -> Result<()> {
+    let rpc = Recording::load()?;
+    let mut follower = Follower::new(&rpc, HEIGHT, &hex::decode(TRUSTED)?, Config::default())?;
+    let initial = follower.advance(&rpc, NOW)?;
+    let prior = Before(&rpc, HEIGHT);
+    let parent = State::new(&prior, &initial);
+    let first = replay::execute(&parent, initial.block(), initial.previous_validators())?;
+    let missed = follower.advance(&rpc, NOW)?;
+    let successor = follower.advance(&rpc, NOW)?;
+    let writes = replay::record_votes(
+        &first.changes.overlay(&parent),
+        missed.block(),
+        missed.previous_validators(),
+    )?;
+    let after = State::new(&rpc, &successor);
+    check_writes(&writes, &after, 4, 0, 1)?;
+    for (index, chunk, offset, old, new) in [(1, 47_u64, 74, 16, 0), (6, 58, 29, 0, 32)] {
+        let address = &missed.previous_validators().validators[index].address;
+        let key = [&[0x10, 20][..], address, &chunk.to_le_bytes()].concat();
+        let mut bitmap = parent
+            .get("slashing", &key)?
+            .context("missing prestate bitmap")?;
+        assert_eq!(bitmap.len(), 136);
+        assert_eq!(bitmap[offset], old);
+        bitmap[offset] = new;
+        assert_eq!(writes.get(&parent, "slashing", &key)?, Some(bitmap));
+    }
+
+    let mut wrong = missed.previous_validators().clone();
+    wrong.validators.swap(6, 7);
+    assert!(replay::record_votes(&parent, missed.block(), &wrong).is_err());
+    wrong.validators.pop();
+    assert!(replay::record_votes(&parent, missed.block(), &wrong).is_err());
     Ok(())
 }

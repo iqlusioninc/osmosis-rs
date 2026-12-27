@@ -46,6 +46,7 @@ pub struct Verified {
     pub txs: usize,
     block: Block,
     previous_results: Vec<ExecTxResult>,
+    previous_validators: ValidatorSet,
 }
 
 impl Verified {
@@ -58,6 +59,11 @@ impl Verified {
     /// this header's LastResultsHash. Only deterministic fields are covered.
     pub fn previous_results(&self) -> &[ExecTxResult] {
         &self.previous_results
+    }
+
+    /// Validators that voted on the preceding height in last-commit order.
+    pub fn previous_validators(&self) -> &ValidatorSet {
+        &self.previous_validators
     }
 
     /// Height of the signed block.
@@ -76,6 +82,7 @@ impl Verified {
 pub struct Follower {
     config: Config,
     trusted: SignedHeader,
+    trusted_validators: ValidatorSet,
     /// The last consensus hash whose params were checked.
     consensus_hash: Vec<u8>,
 }
@@ -128,6 +135,7 @@ impl Follower {
         Ok(Self {
             config,
             trusted,
+            trusted_validators: validators,
             consensus_hash: Vec::new(),
         })
     }
@@ -202,6 +210,7 @@ impl Follower {
             txs: block.data.txs.len(),
             block,
             previous_results: results,
+            previous_validators: std::mem::replace(&mut self.trusted_validators, validators),
         };
         self.trusted = next;
         Ok(verified)
