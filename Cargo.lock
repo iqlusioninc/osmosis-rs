@@ -710,16 +710,25 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-math"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=f351e1c936812e1e7e6922329acf496ceca07693#f351e1c936812e1e7e6922329acf496ceca07693"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=ce0395cee7b573ea48363dba9998b832a9bf16a9#ce0395cee7b573ea48363dba9998b832a9bf16a9"
 dependencies = [
  "num-bigint",
  "num-integer",
 ]
 
 [[package]]
+name = "cosmos-sdk-proofs"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=ce0395cee7b573ea48363dba9998b832a9bf16a9#ce0395cee7b573ea48363dba9998b832a9bf16a9"
+dependencies = [
+ "ics23",
+ "prost 0.13.5",
+]
+
+[[package]]
 name = "cosmos-sdk-slashing"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=f351e1c936812e1e7e6922329acf496ceca07693#f351e1c936812e1e7e6922329acf496ceca07693"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=ce0395cee7b573ea48363dba9998b832a9bf16a9#ce0395cee7b573ea48363dba9998b832a9bf16a9"
 dependencies = [
  "cosmos-sdk-store",
  "cosmos-sdk-version",
@@ -728,7 +737,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-store"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=f351e1c936812e1e7e6922329acf496ceca07693#f351e1c936812e1e7e6922329acf496ceca07693"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=ce0395cee7b573ea48363dba9998b832a9bf16a9#ce0395cee7b573ea48363dba9998b832a9bf16a9"
 dependencies = [
  "cosmos-sdk-version",
 ]
@@ -736,7 +745,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-types"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=f351e1c936812e1e7e6922329acf496ceca07693#f351e1c936812e1e7e6922329acf496ceca07693"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=ce0395cee7b573ea48363dba9998b832a9bf16a9#ce0395cee7b573ea48363dba9998b832a9bf16a9"
 dependencies = [
  "cosmos-sdk-version",
  "unicode-general-category",
@@ -745,7 +754,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-version"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=f351e1c936812e1e7e6922329acf496ceca07693#f351e1c936812e1e7e6922329acf496ceca07693"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=ce0395cee7b573ea48363dba9998b832a9bf16a9#ce0395cee7b573ea48363dba9998b832a9bf16a9"
 
 [[package]]
 name = "cosmwasm-core"
@@ -1510,13 +1519,13 @@ dependencies = [
 [[package]]
 name = "gaia-verify"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/gaia-rs?rev=a7a9f9c3545c30ca3a633469ce6fcacbfcbc88f1#a7a9f9c3545c30ca3a633469ce6fcacbfcbc88f1"
+source = "git+https://github.com/iqlusioninc/gaia-rs?rev=13c6c4643042a80747db583b39ca13ed818b09cd#13c6c4643042a80747db583b39ca13ed818b09cd"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
+ "cosmos-sdk-proofs",
  "ctypes",
  "hex",
- "ics23-proofs",
  "light",
  "multistore",
  "serde_json",
@@ -2166,7 +2175,7 @@ dependencies = [
 [[package]]
 name = "math"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=eb3c10712c9cbf569cd0156c24de3d81af751a5e#eb3c10712c9cbf569cd0156c24de3d81af751a5e"
+source = "git+https://github.com/zmanian/celestia-rs?rev=fab579f62c7df6fb43443de0feab6d099d33855f#fab579f62c7df6fb43443de0feab6d099d33855f"
 dependencies = [
  "cosmos-sdk-math",
  "num-bigint",
