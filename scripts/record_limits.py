@@ -21,6 +21,9 @@ def capture():
     for store, key in record_return.inputs():
         record.query(store, key)
     for store, key in record_return.writes():
+        if store == "bank" and key.startswith(b"\x03"):
+            # Empty neighboring index values cannot be proven by ICS-23.
+            continue
         record.query(store, key)
         record.query(store, key, HEIGHT + 1)
     record.query("poolmanager", b"\x021464")

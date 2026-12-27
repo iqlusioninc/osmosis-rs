@@ -63,6 +63,12 @@ impl Source for Before<'_> {
     }
 }
 
+fn balance_index(key: &[u8]) -> Vec<u8> {
+    assert_eq!(key[0], 2);
+    let (owner, denom) = key[1..].split_at(1 + usize::from(key[1]));
+    [&[3][..], denom, &[0], owner].concat()
+}
+
 fn check_writes(
     changes: &osmosis_state::Changes,
     after: &State<'_>,
@@ -91,9 +97,7 @@ fn check_writes(
             hex::encode(key)
         );
         if name == "bank" {
-            assert_eq!(key[0], 2);
-            let (owner, denom) = key[1..].split_at(1 + usize::from(key[1]));
-            balances.insert(([&[3][..], denom, &[0], owner].concat(), changed.is_some()));
+            balances.insert((balance_index(key), changed.is_some()));
         }
     }
     assert_eq!(indices, balances);
@@ -491,14 +495,30 @@ fn authenticate_the_return_transfer_fixture_on_both_sides_of_the_block() -> Resu
         let state = State::new(&rpc, header);
         let entries = fixture.get(label).context("missing transfer records")?;
         assert_eq!(entries.len(), count);
-        for (store, key, value) in entries {
+        let mut absent_indices = std::collections::BTreeSet::new();
+        let mut absent_balances = std::collections::BTreeSet::new();
+        for (store, encoded, value) in entries {
+            let key = hex::decode(encoded)?;
             let expected = value.as_ref().map(hex::decode).transpose()?;
-            assert_eq!(
-                state.get(store, &hex::decode(key)?)?,
-                expected,
-                "{label}: {store}/{key}"
-            );
+            if store == "bank" && key.first() == Some(&3) {
+                // Neighboring bank indices have empty values, which ICS-23
+                // rejects even in a proof of absence. As in check_writes,
+                // derive the expected indices from the proven balances.
+                assert!(expected.is_none());
+                absent_indices.insert(key);
+                continue;
+            }
+            let actual = state
+                .get(store, &key)
+                .with_context(|| format!("{label}: {store}/{encoded}"))?;
+            assert_eq!(actual, expected, "{label}: {store}/{encoded}");
+            if store == "bank" && key.first() == Some(&2) {
+                assert!(actual.is_none());
+                absent_balances.insert(balance_index(&key));
+            }
         }
+        assert_eq!(absent_indices.len(), 2);
+        assert_eq!(absent_indices, absent_balances);
     }
     Ok(())
 }

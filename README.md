@@ -284,9 +284,11 @@ calls the configured rate limiter, and strips the local callback before
 computing the packet commitment. A test for the ATOM return at 79,255,111
 compares eight stored values or deletions with the archive. It substitutes
 small Wasm exports to check the authorization and reply messages. This
-fixture covers one leg of the transaction. A second test verifies every
-input and expected record against the app hashes signed at 79,255,111
-and 79,255,112 using the shared Gaia proof reader.
+fixture covers one leg of the transaction. A second test uses the shared
+Gaia proof reader to verify 21 inputs and six resulting records against
+the app hashes signed at 79,255,111 and 79,255,112. On each side it checks
+the two absent bank indices against the proven balance deletions or
+absences. Empty neighboring index values preclude direct ICS-23 proofs.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
