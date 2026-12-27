@@ -282,7 +282,7 @@ pub(super) fn apply(
                 kind,
             )
             .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
-            touched.insert(prices.id, prices);
+            touched.insert(hop.pool_id, prices);
             changes.extend(step);
             input = &hop.token_out;
         }
@@ -318,14 +318,7 @@ fn apply_hop(
             let pool = pools::update_balancer(store, changes, id, input, output, result)?;
             let address = balances::address(&pool.address)?;
             balances::transfer(store, changes, sender, &address, input, net)?;
-            let prices = Prices::new(
-                id,
-                input,
-                output,
-                pool.input_per_output,
-                pool.output_per_input,
-            )?;
-            (GAMM, address, prices)
+            (GAMM, address, Prices::Balancer(pool))
         }
         Estimate::Concentrated(result) => {
             ensure!(
@@ -362,7 +355,7 @@ fn apply_hop(
         Kind::ExactIn => &quote.input().gross,
         Kind::ExactOut => net,
     };
-    update_volume(store, changes, prices.id, Some(&prices), input, volume)?;
+    update_volume(store, changes, id, Some(&prices), input, volume)?;
     Ok(prices)
 }
 

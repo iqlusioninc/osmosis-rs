@@ -212,9 +212,9 @@ struct Asset {
 }
 
 #[derive(Clone, Message, Serialize)]
-struct Balancer {
+pub(crate) struct Balancer {
     #[prost(string, tag = "1")]
-    address: String,
+    pub(crate) address: String,
     #[prost(uint64, tag = "2")]
     #[serde(skip)]
     id: u64,
@@ -286,6 +286,16 @@ pub(crate) struct Concentrated {
 }
 
 impl Balancer {
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn denoms(&self) -> impl Iterator<Item = &str> {
+        self.pool_assets
+            .iter()
+            .map(|asset| asset.token.denom.as_str())
+    }
+
     fn asset(&self, denom: &str) -> Result<(crate::fees::LegacyDec, crate::fees::LegacyDec)> {
         ensure!(
             self.pool_params.smooth_weight_change.is_none(),

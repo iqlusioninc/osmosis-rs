@@ -252,7 +252,9 @@ Supported messages include native uosmo sends between existing base accounts
 and exact-input and exact-output swaps. The swap handler accepts up to eight distinct pools
 across all paths, with the following limits.
 
-- Two-token Balancer pools must have fixed weights.
+- Balancer pools must have fixed weights and two to eight assets. The
+  four-asset pool 2477 case at 79,255,111 checks both changed reserves
+  and the six updated price pairs, including pairs outside the trade.
 - Concentrated liquidity swaps must stay within the active tick range.
 - Split routes must have the same input and output denominations. Price
   protection applies to the total output or total input, including fees.
@@ -324,6 +326,7 @@ python3 scripts/record.py https://rpc.osmosis.zone https://lcd.osmosis.zone --sw
 python3 scripts/record_gamm.py https://rpc.osmosis.zone https://lcd.osmosis.zone
 python3 scripts/record_routes.py https://rpc.osmosis.zone
 python3 scripts/record_bank.py https://rpc.osmosis.zone
+python3 scripts/record_balancer.py https://rpc.osmosis.zone
 python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
