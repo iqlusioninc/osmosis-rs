@@ -238,3 +238,30 @@ fn rejects_a_changed_neighbor_leaf() -> Result<()> {
     assert!(State::new(&rpc, &block).neighbors("gamm", &key).is_err());
     Ok(())
 }
+
+#[test]
+fn osmosis_uses_its_own_trust_interval_and_result_height() -> Result<()> {
+    const DAY_NS: i64 = 86_400_000_000_000;
+    assert_eq!(Config::default().trusting_period_ns, 7 * DAY_NS);
+    let invalid = Config {
+        trusting_period_ns: 14 * DAY_NS,
+        ..Config::default()
+    };
+    let no_rpc = Recorded(json!({}));
+    let err = Follower::new(&no_rpc, HEIGHT, &hex::decode(TRUSTED)?, invalid)
+        .err()
+        .context("accepted the Hub trust period")?;
+    assert!(err.to_string().contains("trust period"));
+
+    let mut wrong = Recorded::load()?;
+    let mut follower = wrong.start()?;
+    wrong.0["/block_results?height=79256000"]["height"] = json!("79255999");
+    let err = follower
+        .advance(&wrong, NOW)
+        .err()
+        .context("accepted wrong result height")?;
+    assert!(err.to_string().contains("results height"));
+    assert_eq!(follower.trusted_header()?.height, HEIGHT);
+    follower.advance(&Recorded::load()?, NOW)?;
+    Ok(())
+}

@@ -258,8 +258,8 @@ Only use it to reproduce blocks already finalized by the chain.
 | `osmosis-app` | Pool math, fee logic and finalized block execution |
 
 The verifier uses [gaia-rs](https://github.com/iqlusioninc/gaia-rs) for RPC
-decoding and state proofs. Its block follower adapts Gaia's chain-specific
-checks. [celestia-rs](https://github.com/celestiaorg/celestia-rs) supplies
+decoding, adjacent header and block verification, result checks and
+state proofs. Osmosis supplies its chain ID and trust settings. [celestia-rs](https://github.com/celestiaorg/celestia-rs) supplies
 CometBFT types, light verification and SDK integer and decimal arithmetic.
 Osmosis pins a single upstream Celestia revision for application state,
 arithmetic and verification. The workspace patch keeps Gaia's verifier
