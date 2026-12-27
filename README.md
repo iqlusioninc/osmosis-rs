@@ -363,6 +363,14 @@ A protocol route through pool 2932 has no initial price or tick. The
 v33 search skips this first probe without spending pool points. Missing
 state and unrecognized pricing errors still stop replay.
 
+With `wasm`, a signed `MsgExec` can dispatch up to eight exact-input
+poolmanager or GAMM swaps. Each sender must be the signer or have an
+unexpired generic grant for that signer and the exact message type. Other
+authorizations and nested executions stop replay. The transaction at
+79,255,183 spends the granter's tokens through pools 3497 and 3539. The
+outer response carries the final swap amount of 29,825,957. Full replay
+matched both the signed receipt and the next header's app hash.
+
 At 79,255,111, the swap in pool 1339 changes the optimum to 5,000,000
 uosmo in and 5,003,144 out. The route consumes 11 points. The full
 154-write transition on a local mainnet snapshot matches the app hash
@@ -448,6 +456,7 @@ python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_packets.py https://rpc.osmosis.zone
 python3 scripts/record_factory.py https://rpc.osmosis.zone
+python3 scripts/record_authz.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_exact_out.py https://rpc.osmosis.zone
 python3 scripts/record_rewards.py https://rpc.osmosis.zone
 python3 scripts/record_withdraw.py https://rpc.osmosis.zone

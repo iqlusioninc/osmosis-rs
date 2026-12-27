@@ -242,9 +242,8 @@ pub(super) struct Activity {
     pub(super) swaps: Vec<Swap>,
 }
 
-/// The signer of an SDK message can be the signer of a transaction
-/// or the contract which issued the message. Bind the account before
-/// reading the pool or any balances.
+/// Bind the sender to the transaction signer, calling contract or
+/// delegated grant before reading the pool or any balances.
 pub(super) struct Trade {
     trade: Split,
     kind: Kind,
@@ -261,14 +260,30 @@ pub(super) struct ContractPool {
 
 impl Trade {
     pub(super) fn decode(signer: &str, url: &str, bytes: &[u8]) -> Result<Self> {
+        Self::authorize(url, bytes, |sender, _| {
+            ensure!(sender == signer, "swap signer mismatch");
+            Ok(())
+        })
+    }
+
+    pub(super) fn authorize(
+        url: &str,
+        bytes: &[u8],
+        check: impl FnOnce(&str, &[u8]) -> Result<()>,
+    ) -> Result<Self> {
         let (trade, kind) = Split::from_message(url, bytes)?;
-        ensure!(trade.sender == signer, "swap signer mismatch");
-        let address = balances::address(signer)?;
+        let address = balances::address(&trade.sender)?;
+        check(&trade.sender, &address)?;
         Ok(Self {
             trade,
             kind,
             address,
         })
+    }
+
+    #[cfg(feature = "wasm")]
+    pub(super) fn sender(&self) -> &str {
+        &self.trade.sender
     }
 
     // A single path may start with a CosmWasm pool. The native router

@@ -1,6 +1,7 @@
 //! Replay successful contract calls, bank sends and native or contract pool
 //! swaps. All writes remain in the candidate until its app hash is checked.
 
+mod authz;
 mod events;
 mod factory;
 mod ibc;
@@ -17,6 +18,8 @@ use serde_json::json;
 use super::{Coin, amount, balances, decode, read, swaps, tx};
 use crate::fees;
 use crate::wasm::Runtime;
+
+pub(super) use authz::EXEC;
 
 const MAX_DEPTH: usize = 8;
 const MAX_MESSAGES: usize = 64;
@@ -272,7 +275,12 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             self.changes.extend(issued.changes);
             return Ok(());
         }
-        self.swap(sender, url, bytes, depth)
+        ensure!(
+            matches!(url, swaps::EXACT_IN | swaps::GAMM_EXACT_IN),
+            "unsupported contract message {url}"
+        );
+        let trade = swaps::Trade::decode(sender, url, bytes)?;
+        self.swap(&trade, depth).map(drop)
     }
 
     fn check_pool(&mut self, id: u64, token_in: &str, token_out: &str) -> Result<(Pool, Vec<u8>)> {
@@ -303,9 +311,9 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         Ok((pool, address))
     }
 
-    fn native(&mut self, sender: &str, trade: &swaps::Trade) -> Result<()> {
+    fn native(&mut self, sender: &str, trade: &swaps::Trade) -> Result<Vec<u8>> {
         let mut delta = Changes::default();
-        {
+        let response = {
             let state = self.changes.overlay(self.store);
             trade.settle_observed(
                 &state,
@@ -315,18 +323,14 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                     self.events
                         .native(&state, sender, input, hop, quote, prices)
                 },
-            )?;
-        }
+            )?
+        };
         self.changes.extend(delta);
-        Ok(())
+        Ok(response)
     }
 
-    fn swap(&mut self, sender: &str, url: &str, msg: &[u8], depth: usize) -> Result<()> {
-        ensure!(
-            matches!(url, swaps::EXACT_IN | swaps::GAMM_EXACT_IN),
-            "unsupported contract message {url}"
-        );
-        let trade = swaps::Trade::decode(sender, url, msg)?;
+    fn swap(&mut self, trade: &swaps::Trade, depth: usize) -> Result<Vec<u8>> {
+        let sender = trade.sender();
         let Some(swaps::ContractPool {
             id,
             input,
@@ -334,7 +338,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             minimum,
         }) = trade.contract_pool(&self.changes.overlay(self.store))?
         else {
-            return self.native(sender, &trade);
+            return self.native(sender, trade);
         };
         let (pool, address) = self.check_pool(id, &input.denom, &output)?;
         let token = funds(&input)?;
@@ -394,9 +398,9 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             &format!("{received}{output}"),
         )?;
         if let Some(native) = trade.native_remainder(&received) {
-            self.native(sender, &native)?;
+            return self.native(sender, &native);
         }
-        Ok(())
+        Ok(received.marshal().encode_to_vec())
     }
 }
 
