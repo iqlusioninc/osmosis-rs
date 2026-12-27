@@ -84,7 +84,7 @@ def main():
     query("poolmanager", b"\x04|uosmo|unknown")
     query("params", b"poolmanager/DefaultTakerFee")
 
-    stores = re.findall(r'^    "([^"]+)",$', (CRATE / "src/lib.rs").read_text(), re.M)
+    stores = re.findall(r'^    "([^"]+)",$', (ROOT / "crates/osmosis-state/src/lib.rs").read_text(), re.M)
     if len(stores) != 39:
         raise ValueError("expected the 39 v33 stores")
     for store in stores:

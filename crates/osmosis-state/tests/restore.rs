@@ -1,0 +1,241 @@
+//! Small SDK format-3 snapshots, including both Osmosis code extensions.
+
+use std::fs;
+use std::io::Write as _;
+use std::path::Path;
+
+use anyhow::{Context as _, Result};
+use flate2::Compression;
+use flate2::write::{GzEncoder, ZlibEncoder};
+use multistore::{CommitId, Store as MultiStore, StoreKind};
+use osmosis_state::{Local, OrderedStore as _, STORES_V33, Store as _, View as _, restore};
+use prost::Message as _;
+use sha2::{Digest as _, Sha256};
+use snapshots::proto::snapshot_item::Item;
+use snapshots::proto::{
+    Metadata, Snapshot, SnapshotExtensionMeta, SnapshotExtensionPayload, SnapshotItem,
+};
+
+const CONTRACT: &[u8] = b"contract bytes";
+const CLIENT: &[u8] = b"IBC client bytes";
+
+fn sha(bytes: &[u8]) -> Vec<u8> {
+    Sha256::digest(bytes).to_vec()
+}
+
+fn source() -> Result<(Vec<u8>, CommitId)> {
+    let mut store = MultiStore::new();
+    for name in STORES_V33 {
+        store.mount_store(name, StoreKind::Iavl)?;
+    }
+    let bank = store.get_store_mut("bank")?.tree_mut();
+    for i in 0u32..100 {
+        bank.set(i.to_be_bytes().to_vec(), vec![42])?;
+    }
+    store.commit()?;
+    store
+        .get_store_mut("poolmanager")?
+        .tree_mut()
+        .set(vec![1], vec![8, 7])?;
+    let clients = store.get_store_mut("08-wasm")?.tree_mut();
+    clients.set([vec![0], sha(CLIENT)].concat(), Vec::new())?;
+    let wasm = store.get_store_mut("wasm")?.tree_mut();
+    for id in [1u64, 2] {
+        let key = [&[1], &id.to_be_bytes()[..]].concat();
+        wasm.set(key, [vec![10, 32], sha(CONTRACT)].concat())?;
+    }
+    let commit = store.commit()?;
+    let mut items = Vec::new();
+    snapshots::write_items(&store, 2, &mut items)?;
+    Ok((items, commit))
+}
+
+fn extension(items: &mut Vec<u8>, name: &str, bytes: &[u8]) -> Result<()> {
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+    gzip.write_all(bytes)?;
+    for item in [
+        Item::Extension(SnapshotExtensionMeta {
+            name: name.into(),
+            format: 1,
+        }),
+        Item::ExtensionPayload(SnapshotExtensionPayload {
+            payload: gzip.finish()?,
+        }),
+    ] {
+        SnapshotItem { item: Some(item) }.encode_length_delimited(items)?;
+    }
+    Ok(())
+}
+
+fn compressed(items: &[u8]) -> Result<Vec<u8>> {
+    let mut zlib = ZlibEncoder::new(Vec::new(), Compression::new(7));
+    zlib.write_all(items)?;
+    Ok(zlib.finish()?)
+}
+
+fn dump(path: &Path, stream: &[u8]) -> Result<Snapshot> {
+    fs::create_dir(path)?;
+    let mut chunk_hashes = Vec::new();
+    for (index, chunk) in stream.chunks(93).enumerate() {
+        fs::write(path.join(index.to_string()), chunk)?;
+        chunk_hashes.push(sha(chunk));
+    }
+    assert!(chunk_hashes.len() > 1);
+    let snapshot = Snapshot {
+        height: 2,
+        format: 3,
+        chunks: u32::try_from(chunk_hashes.len())?,
+        hash: sha(stream),
+        metadata: Some(Metadata { chunk_hashes }),
+    };
+    fs::write(path.join("_snapshot"), snapshot.encode_to_vec())?;
+    Ok(snapshot)
+}
+
+fn fixture() -> Result<(Vec<u8>, CommitId)> {
+    let (mut items, commit) = source()?;
+    extension(&mut items, "wasm", CONTRACT)?;
+    extension(&mut items, "08-wasm", CLIENT)?;
+    Ok((compressed(&items)?, commit))
+}
+
+#[test]
+fn restores_and_reopens_v33_state() -> Result<()> {
+    let (mut stream, commit) = fixture()?;
+    for repeated_checksum in [false, true] {
+        if repeated_checksum {
+            stream.extend_from_within(stream.len() - 4..);
+        }
+        let tmp = tempfile::tempdir()?;
+        let (dir, dest) = (tmp.path().join("dump"), tmp.path().join("state"));
+        dump(&dir, &stream)?;
+        let restored = restore(&dir, 2, &commit.hash, &dest)?;
+        assert_eq!(restored.commit, commit);
+        assert_eq!(restored.nodes.len(), 39);
+        assert_eq!(restored.nodes["bank"], 199);
+        assert_eq!(restored.nodes["params"], 0);
+        for (name, bytes) in [("wasm", CONTRACT), ("08-wasm", CLIENT)] {
+            assert_eq!(restored.codes[name], 1);
+            assert_eq!(
+                fs::read(dest.join(name).join(hex::encode(sha(bytes))))?,
+                bytes
+            );
+        }
+        let db = Local::open(&dest)?;
+        assert_eq!(db.commit_id()?, commit);
+        assert_eq!(db.roots()?.len(), 39);
+        assert_eq!(db.get("poolmanager", &[1])?, Some(vec![8, 7]));
+        for i in 0u32..100 {
+            assert_eq!(db.get("bank", &i.to_be_bytes())?, Some(vec![42]));
+        }
+        assert_eq!(db.get("bank", &101u32.to_be_bytes())?, None);
+        let between = [&42u32.to_be_bytes()[..], &[0]].concat();
+        let neighbors = db.neighbors("bank", &between)?;
+        assert_eq!(neighbors.left.context("left")?.key, 42u32.to_be_bytes());
+        assert_eq!(neighbors.right.context("right")?.key, 43u32.to_be_bytes());
+        assert!(db.neighbors("bank", &42u32.to_be_bytes()).is_err());
+        assert!(restore(&dir, 2, &commit.hash, &dest).is_err());
+        assert_eq!(db.get("bank", &0u32.to_be_bytes())?, Some(vec![42]));
+    }
+    Ok(())
+}
+
+#[test]
+fn wrong_height_root_or_chunk_never_publishes() -> Result<()> {
+    let (stream, commit) = fixture()?;
+    let tmp = tempfile::tempdir()?;
+    let (dir, dest) = (tmp.path().join("dump"), tmp.path().join("state"));
+    let mut descriptor = dump(&dir, &stream)?;
+    assert!(restore(&dir, 1, &commit.hash, &dest).is_err());
+    assert!(restore(&dir, 2, &[0; 32], &dest).is_err());
+    descriptor.hash[0] ^= 1;
+    fs::write(dir.join("_snapshot"), descriptor.encode_to_vec())?;
+    assert!(restore(&dir, 2, &commit.hash, &dest).is_err());
+    descriptor.hash[0] ^= 1;
+    fs::write(dir.join("_snapshot"), descriptor.encode_to_vec())?;
+    let mut chunk = fs::read(dir.join("1"))?;
+    chunk[0] ^= 1;
+    fs::write(dir.join("1"), chunk)?;
+    assert!(restore(&dir, 2, &commit.hash, &dest).is_err());
+    fs::remove_file(dir.join("1"))?;
+    assert!(restore(&dir, 2, &commit.hash, &dest).is_err());
+    assert_eq!(fs::read_dir(tmp.path())?.count(), 1);
+    assert!(!dest.exists());
+    Ok(())
+}
+
+fn reject(stream: &[u8], hash: &[u8]) -> Result<String> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("dump");
+    dump(&dir, stream)?;
+    let error = restore(&dir, 2, hash, &tmp.path().join("state"))
+        .err()
+        .context("invalid snapshot accepted")?;
+    assert_eq!(fs::read_dir(tmp.path())?.count(), 1);
+    Ok(format!("{error:#}"))
+}
+
+#[test]
+fn checks_code_against_both_committed_stores() -> Result<()> {
+    let (mut items, commit) = source()?;
+    extension(&mut items, "wasm", CONTRACT)?;
+    assert!(reject(&compressed(&items)?, &commit.hash)?.contains("08-wasm code"));
+    extension(&mut items, "08-wasm", b"another client")?;
+    assert!(reject(&compressed(&items)?, &commit.hash)?.contains("08-wasm code"));
+    let (mut items, _) = source()?;
+    extension(&mut items, "08-wasm", CLIENT)?;
+    extension(&mut items, "wasm", b"another contract")?;
+    assert!(reject(&compressed(&items)?, &commit.hash)?.contains("wasm code"));
+    extension(&mut items, "other", CLIENT)?;
+    assert!(reject(&compressed(&items)?, &commit.hash)?.contains("unknown snapshot extension"));
+    Ok(())
+}
+
+#[test]
+fn incomplete_or_extra_data_even_with_new_chunk_hashes() -> Result<()> {
+    let (mut stream, commit) = fixture()?;
+    reject(&stream[..stream.len() - 1], &commit.hash)?;
+    stream.extend_from_slice(&[0, 1, 2, 3]);
+    assert!(reject(&stream, &commit.hash)?.contains("trailing checksum"));
+    stream.push(4);
+    assert!(reject(&stream, &commit.hash)?.contains("extra data"));
+    let (mut items, _) = source()?;
+    items.extend_from_slice(&[0x80; 10]);
+    assert!(reject(&compressed(&items)?, &commit.hash)?.contains("item length overflow"));
+    Ok(())
+}
+
+#[test]
+fn refuses_incomplete_or_existing_destination() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("existing");
+    fs::create_dir(&dir)?;
+    assert!(Local::open(&dir).is_err());
+    assert!(restore(tmp.path(), 2, &[0; 32], &dir).is_err());
+    assert_eq!(fs::read_dir(&dir)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn rejects_inconsistent_iavl_separator() -> Result<()> {
+    let (mut items, commit) = source()?;
+    extension(&mut items, "wasm", CONTRACT)?;
+    extension(&mut items, "08-wasm", CLIENT)?;
+    let mut bytes = items.as_slice();
+    let mut rewritten = Vec::new();
+    let mut changed = false;
+    while !bytes.is_empty() {
+        let mut msg = SnapshotItem::decode_length_delimited(&mut bytes)?;
+        if let Some(Item::Iavl(node)) = &mut msg.item
+            && node.height > 0
+            && !changed
+        {
+            node.key = vec![255; 4];
+            changed = true;
+        }
+        msg.encode_length_delimited(&mut rewritten)?;
+    }
+    assert!(changed);
+    reject(&compressed(&rewritten)?, &commit.hash)?;
+    Ok(())
+}

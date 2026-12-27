@@ -5,6 +5,10 @@ The Osmosis block follower adapts chain.rs from iqlusioninc/gaia-rs
 at 7190ed8ea742b3a3b642dac296d34b006eacf349 (Copyright 2026 iqlusion,
 Apache-2.0 OR MIT). The chain ID, trust policy and state interface differ.
 
+The snapshot reader adapts the format and tests in gaia-state at
+4931f28 (Copyright 2026 iqlusion, Apache-2.0 OR MIT). Osmosis requires
+its own store inventory, import checks and database facade.
+
 The module implementations follow the Osmosis v33.0.0 Go reference
 at https://github.com/osmosis-labs/osmosis/tree/v33.0.0 (Apache-2.0).
 The test recording contains public CometBFT replies from osmosis-1.

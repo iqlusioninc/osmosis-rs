@@ -2,7 +2,7 @@
 
 An early, read-only Rust port of [Osmosis v33.0.0](https://github.com/osmosis-labs/osmosis/tree/v33.0.0).
 It follows `osmosis-1` from a trusted header, verifies state proofs, and reads
-pool and fee data. It cannot execute blocks, sign transactions, join the P2P
+pool and fee data over RPC or from a restored database. It cannot execute blocks, sign transactions, join the P2P
 network, or run as a validator.
 
 ## Try the recorded blocks
@@ -58,19 +58,54 @@ using the app hash in header H + 1. Invalid proofs stop the read.
   The calculation assumes a non-exempt sender and excludes swap pricing,
   pool spreads and transaction fees. It does not check that a trading route exists.
 
+## Restore a snapshot and query it offline
+
+Use an unpacked Cosmos SDK format-3 snapshot for the same height as your
+trusted header. A dump contains a protobuf file named `_snapshot` and
+numbered chunks beginning at `0`. A provider's archive of a Go node home
+contains a different database format. For a stopped local Go node that
+retains height H, export the state with the matching version of osmosisd.
+
+```sh
+osmosisd snapshots export --height "$HEIGHT"
+osmosisd snapshots dump "$HEIGHT" 3 --output snapshot.tar.gz
+mkdir snapshot
+tar -xzf snapshot.tar.gz -C snapshot
+osmo restore --snapshot snapshot --output osmosis-state
+./target/debug/osmosis-rs --state osmosis-state stores
+./target/debug/osmosis-rs --state osmosis-state pool --id 1136
+```
+
+The restore command verifies the header at H + 1 over HTTPS. It streams the
+snapshot into a temporary directory beside the requested output, checks
+chunk and stream digests, imports all 39 IAVL stores and compares their app
+hash to that header. It also checks the Wasm and IBC client binaries against
+checksums in the restored state. The output path must be new. Keep enough
+disk space for both the input dump and the resulting database.
+
+Subsequent `--state` queries use a trusted local directory and make no
+network requests. Opening the database checks the root metadata. It does
+not reverify every stored byte. Protect this directory from modification.
+The default backend is redb. To create RocksDB databases, build with
+`cargo build --locked --release --features rocksdb` and use the binary in
+`target/release` for both restore and queries. This requires a C++ compiler
+and libclang.
+
 ## Crates and reference data
 
 | Crate | Responsibility |
 | --- | --- |
 | `osmosis-rs` | Command line and JSON output |
 | `osmosis-verify` | Osmosis block follower, store inventory and authenticated reads |
+| `osmosis-state` | Store names, point and neighboring reads, snapshot import and local databases |
 | `osmosis-app` | Storage keys, protobuf projections and fixed-point fee arithmetic |
 
 The verifier uses [gaia-rs](https://github.com/iqlusioninc/gaia-rs) for RPC
 decoding and state proofs. Its block follower adapts Gaia's chain-specific
 checks. [celestia-rs](https://github.com/celestiaorg/celestia-rs) supplies
 CometBFT types, light verification and SDK integer and decimal arithmetic.
-The workspace pins matching revisions.
+The verifier shares a pinned Celestia revision with Gaia. Persistent storage
+and arithmetic use a newer pinned Celestia revision.
 
 The fixture checkpoint hash is
 `D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA`.

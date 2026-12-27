@@ -1,10 +1,12 @@
 //! Inspect committed osmosis-1 data from an independently trusted checkpoint.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use clap::{Parser, Subcommand};
 use osmosis_app::{fees, pools};
+use osmosis_state::{Local, View};
 use osmosis_verify::CHAIN_ID;
 use osmosis_verify::chain::{Config, Follower, Verified, now};
 use osmosis_verify::source::Rpc;
@@ -14,15 +16,18 @@ use serde_json::{Value, json};
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
+    /// Read from a restored local database without contacting a server.
+    #[arg(long, conflicts_with_all = ["trust_hash", "trust_height", "rpc"])]
+    state: Option<PathBuf>,
     /// HTTPS URL of a CometBFT RPC server with historical state.
-    #[arg(long, default_value = "https://rpc.osmosis.zone")]
-    rpc: String,
-    /// Height of a recent trusted header on osmosis-1.
-    #[arg(long, value_parser = clap::value_parser!(i64).range(1..))]
-    trust_height: i64,
-    /// Hex header hash from an independent trusted source.
     #[arg(long)]
-    trust_hash: String,
+    rpc: Option<String>,
+    /// Height of a recent trusted header on osmosis-1.
+    #[arg(long, required_unless_present = "state", value_parser = clap::value_parser!(i64).range(1..))]
+    trust_height: Option<i64>,
+    /// Hex header hash from an independent trusted source.
+    #[arg(long, required_unless_present = "state")]
+    trust_hash: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -35,9 +40,18 @@ enum Command {
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=1000))]
         blocks: u32,
     },
-    /// Rebuild the app hash from all v33 store roots at trust-height.
+    /// Import an unpacked SDK snapshot at trust-height into a new database.
+    Restore {
+        /// Directory containing _snapshot and the numbered chunk files.
+        #[arg(long)]
+        snapshot: PathBuf,
+        /// New directory for the verified IAVL database and Wasm binaries.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Rebuild the app hash from all v33 store roots.
     Stores,
-    /// Read a pool and the number of allocated pool IDs at trust-height.
+    /// Read a pool and the number of allocated pool IDs.
     Pool {
         /// Positive Osmosis pool ID.
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
@@ -86,15 +100,26 @@ fn summary(block: &Verified) -> Value {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(path) = cli.state {
+        let local = Local::open(&path)?;
+        let commit = local.commit_id()?;
+        let result = json!({
+            "chain_id": CHAIN_ID, "state_height": commit.version,
+            "app_hash": hex::encode_upper(commit.hash),
+        });
+        return query(&local, cli.command, result);
+    }
+    let endpoint = cli.rpc.as_deref().unwrap_or("https://rpc.osmosis.zone");
     ensure!(
-        cli.rpc.starts_with("https://"),
+        endpoint.starts_with("https://"),
         "expected an HTTPS RPC endpoint"
     );
+    let height = cli.trust_height.context("missing trusted height")?;
     let mut hash = [0; 32];
-    hex::decode_to_slice(&cli.trust_hash, &mut hash)
+    hex::decode_to_slice(cli.trust_hash.context("missing trusted hash")?, &mut hash)
         .context("expected a 32-byte hex header hash")?;
-    let rpc = Rpc::new(&cli.rpc, Duration::from_secs(20));
-    let mut follower = Follower::new(&rpc, cli.trust_height, &hash, Config::default())?;
+    let rpc = Rpc::new(endpoint, Duration::from_secs(20));
+    let mut follower = Follower::new(&rpc, height, &hash, Config::default())?;
     let block = follower.advance(&rpc, now())?;
     let state = State::new(&rpc, &block);
     let mut result = summary(&block);
@@ -105,7 +130,23 @@ fn main() -> Result<()> {
             for _ in 1..blocks {
                 println!("{}", summary(&follower.advance(&rpc, now())?));
             }
-            return Ok(());
+        }
+        Command::Restore { snapshot, output } => {
+            let restored =
+                osmosis_state::restore(&snapshot, state.height(), block.app_hash(), &output)?;
+            result["nodes"] = json!(restored.nodes);
+            result["codes"] = json!(restored.codes);
+            println!("{result}");
+        }
+        command => return query(&state, command, result),
+    }
+    Ok(())
+}
+
+fn query(state: &impl View, command: Command, mut result: Value) -> Result<()> {
+    match command {
+        Command::Follow { .. } | Command::Restore { .. } => {
+            anyhow::bail!("this command requires a trusted RPC checkpoint")
         }
         Command::Stores => {
             let roots = state.roots()?;
@@ -116,8 +157,8 @@ fn main() -> Result<()> {
             result["stores"] = stores;
         }
         Command::Pool { id } => {
-            result["pool_count"] = json!(pools::count(&state)?);
-            result["pool"] = serde_json::to_value(pools::pool(&state, id)?)?;
+            result["pool_count"] = json!(pools::count(state)?);
+            result["pool"] = serde_json::to_value(pools::pool(state, id)?)?;
         }
         Command::Fee {
             token_in,
@@ -125,7 +166,7 @@ fn main() -> Result<()> {
             amount,
             exact_out,
         } => {
-            let rate = fees::trading_pair_fee(&state, &token_in, &token_out)?;
+            let rate = fees::trading_pair_fee(state, &token_in, &token_out)?;
             let quote = if exact_out {
                 fees::exact_out(&amount, &rate)?
             } else {
@@ -148,6 +189,39 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_selects_one_source_of_state() -> Result<()> {
+        let parsed = Cli::try_parse_from(["osmo", "--state", "restored", "stores"])?;
+        assert!(parsed.trust_height.is_none());
+        assert!(parsed.trust_hash.is_none());
+        assert!(parsed.rpc.is_none());
+        assert!(Cli::try_parse_from(["osmo", "stores"]).is_err());
+        assert!(Cli::try_parse_from(["osmo", "--trust-height", "100", "stores"]).is_err());
+        for option in ["--rpc", "--trust-height", "--trust-hash"] {
+            assert!(
+                Cli::try_parse_from(["osmo", "--state", "restored", option, "100", "stores"])
+                    .is_err()
+            );
+        }
+        let args = [
+            "osmo",
+            "--trust-height",
+            "100",
+            "--trust-hash",
+            "abcd",
+            "restore",
+            "--snapshot",
+            "dump",
+            "--output",
+            "state",
+        ];
+        assert!(matches!(
+            Cli::try_parse_from(args)?.command,
+            Command::Restore { .. }
+        ));
+        Ok(())
+    }
 
     #[test]
     fn decimal_amounts_only() -> Result<()> {

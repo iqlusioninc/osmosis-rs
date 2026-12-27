@@ -11,7 +11,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+rocksdb = ["osmosis-state/rocksdb"]
+
 [dependencies]
+osmosis-state.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 hex.workspace = true

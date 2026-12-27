@@ -1,0 +1,88 @@
+//! Persistent state and state-sync snapshots for osmosis-1.
+
+mod local;
+mod restore;
+mod stream;
+
+pub use local::Local;
+pub use restore::{Restored, restore};
+
+/// Reads at one state height. Only a missing key returns Ok(None).
+pub trait Store {
+    /// A failed read or invalid proof must return an error.
+    fn get(&self, store: &str, key: &[u8]) -> anyhow::Result<Option<Vec<u8>>>;
+}
+
+/// A leaf in a committed IAVL tree.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Leaf {
+    /// Full store key.
+    pub key: Vec<u8>,
+    /// Stored bytes.
+    pub value: Vec<u8>,
+}
+
+/// Adjacent leaves around an absent key.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Neighbors {
+    /// Greatest key strictly below the requested key.
+    pub left: Option<Leaf>,
+    /// Least key strictly above the requested key.
+    pub right: Option<Leaf>,
+}
+
+/// Ordered reads used to find the next initialized tick in a pool.
+pub trait OrderedStore: Store {
+    /// Return both neighbors of an absent key. Reject a present key.
+    fn neighbors(&self, store: &str, key: &[u8]) -> anyhow::Result<Neighbors>;
+}
+
+/// A view of all persistent Osmosis stores at one height.
+pub trait View: OrderedStore {
+    /// Each store's committed IAVL root, keyed by store name.
+    fn roots(&self) -> anyhow::Result<std::collections::BTreeMap<String, [u8; 32]>>;
+}
+
+/// Persistent stores in v33, sorted as in the commitment tree.
+/// The spelling of packetfowardmiddleware is part of the on-chain key.
+pub const STORES_V33: [&str; 39] = [
+    "08-wasm",
+    "acc",
+    "auction",
+    "authz",
+    "bank",
+    "capability",
+    "concentratedliquidity",
+    "consensus",
+    "cosmwasmpool",
+    "distribution",
+    "downtimedetector",
+    "epochs",
+    "evidence",
+    "gamm",
+    "gov",
+    "hooks-for-ibc",
+    "ibc",
+    "icacontroller",
+    "icahost",
+    "incentives",
+    "interchainquery",
+    "lockup",
+    "mint",
+    "packetfowardmiddleware",
+    "params",
+    "poolincentives",
+    "poolmanager",
+    "protorev",
+    "slashing",
+    "smartaccount",
+    "staking",
+    "superfluid",
+    "tokenfactory",
+    "transfer",
+    "twap",
+    "txfees",
+    "upgrade",
+    "valsetpref",
+    "wasm",
+];
