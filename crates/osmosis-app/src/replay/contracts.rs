@@ -205,12 +205,12 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             "unsupported contract message {url}"
         );
         let trade = swaps::Trade::decode(sender, url, msg)?;
-        let swaps::ContractPool {
+        let Some(swaps::ContractPool {
             id,
             input,
             output,
             minimum,
-        } = trade.contract_pool(&self.changes.overlay(self.store))?
+        }) = trade.contract_pool(&self.changes.overlay(self.store))?
         else {
             let mut delta = Changes::default();
             trade.settle(
