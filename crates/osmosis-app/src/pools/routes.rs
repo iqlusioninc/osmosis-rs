@@ -54,8 +54,10 @@ pub(crate) fn route_with_fee(
     let mut seen = BTreeSet::new();
     for hop in hops {
         ensure!(hop.pool_id != 0, "pool IDs start at one");
+        // Protocol estimates probe each leg against a single state,
+        // including when a hot route returns through the same pool.
         ensure!(
-            seen.insert(hop.pool_id),
+            matches!(fee, TakerFee::Protocol) || seen.insert(hop.pool_id),
             "pool {} occurs twice",
             hop.pool_id
         );

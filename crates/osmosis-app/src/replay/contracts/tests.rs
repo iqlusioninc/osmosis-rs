@@ -149,7 +149,7 @@ fn contract_swaps_use_the_active_sender_and_only_publish_successful_hops() -> Re
     let mut key = bank::prefix(&bank::address(ADAPTER)?)?;
     key.extend_from_slice(INPUT.as_bytes());
     changes.set("bank", key, b"2777297".to_vec());
-    let mut touched = BTreeMap::new();
+    let mut touched = swaps::Activity::default();
     let mut dispatch = Dispatch::new(&parent, &mut changes, &mut vm, 0, &header, &mut touched);
     let other = "osmo1terperqs85x46axyye3k533894m8ute577tnju";
     let wrong = dispatch.message(other, message("1"), 1);
@@ -157,11 +157,16 @@ fn contract_swaps_use_the_active_sender_and_only_publish_successful_hops() -> Re
     let protected = dispatch.message(ADAPTER, message("867147"), 1);
     assert!(protected.is_err_and(|e| e.to_string().contains("minimum output")));
     assert_eq!(dispatch.changes.iter().count(), 1);
-    assert!(dispatch.touched.is_empty());
+    assert!(dispatch.touched.prices.is_empty());
+    assert!(dispatch.touched.swaps.is_empty());
 
     dispatch.message(ADAPTER, message("1"), 1)?;
-    assert!(touched.contains_key(&1339));
-    assert!(touched.contains_key(&2477));
+    assert!(touched.prices.contains_key(&1339));
+    assert!(touched.prices.contains_key(&2477));
+    assert_eq!(
+        touched.swaps.iter().map(|s| s.pool).collect::<Vec<_>>(),
+        [1339, 2477]
+    );
     let after = changes.overlay(&parent);
     assert!(bank::balance(&after, ADAPTER, INPUT)?.is_zero());
     assert!(bank::balance(&after, ADAPTER, HOP)?.is_zero());

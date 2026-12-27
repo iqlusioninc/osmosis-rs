@@ -116,9 +116,38 @@ pub(crate) fn transfer(
     write(changes, to, denom, received)
 }
 
+/// Mint the principal of a protocol trade. The supply must be written
+/// even though the same principal is burned before the transaction ends.
+pub(crate) fn mint(
+    store: &impl Store,
+    changes: &mut Changes,
+    module: &[u8],
+    denom: &str,
+    value: &Int,
+) -> Result<()> {
+    ensure!(value.is_positive(), "expected a positive mint amount");
+    let credit = key(module, denom)?;
+    let supply = supply_key(denom)?;
+    let current = changes
+        .get(store, "bank", &credit)?
+        .as_deref()
+        .map(stored_amount)
+        .transpose()?
+        .unwrap_or_else(Int::zero);
+    let total = changes
+        .get(store, "bank", &supply)?
+        .as_deref()
+        .map(amount)
+        .transpose()?
+        .unwrap_or_else(Int::zero);
+    let issued = total.checked_add(value)?;
+    write(changes, module, denom, current.checked_add(value)?)?;
+    changes.set("bank", supply, issued.marshal());
+    Ok(())
+}
+
 /// Burn an existing module balance. Staging both updates here keeps a
 /// failed debit or supply check from producing a partial bank change.
-#[cfg(feature = "wasm")]
 pub(crate) fn burn(
     store: &impl Store,
     changes: &mut Changes,
@@ -210,7 +239,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "wasm")]
     #[test]
     fn last_burn_removes_supply_and_checks_funds_before_writing() -> Result<()> {
         let owner = module("transfer");

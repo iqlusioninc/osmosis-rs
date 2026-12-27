@@ -12,7 +12,6 @@ use osmosis_state::{Changes, Store};
 use prost::{Message, Name};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeMap;
 
 use super::super::{Dispatch, ibc};
 use super::{OUTPUT, Parent};
@@ -188,7 +187,7 @@ fn successful_contract_send_matches_all_eight_archived_records_and_replies() -> 
         .set_data(b"first".as_slice());
     let header = header();
     let mut vm = Runtime::new(dir.path(), &header)?;
-    let mut touched = BTreeMap::new();
+    let mut touched = crate::replay::swaps::Activity::default();
     let mut dispatch = Dispatch::new(
         &recorded.parent,
         &mut pending,

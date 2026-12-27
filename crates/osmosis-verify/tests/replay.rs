@@ -122,7 +122,11 @@ fn matches_transaction_response_and_every_proposed_write() -> Result<()> {
     let (block, next) = rpc.pair()?;
     let before = Before(&rpc, HEIGHT);
     let parent = State::new(&before, &block);
-    let transition = replay::execute(&parent, block.block(), block.previous_validators())?;
+    let transition = replay::execute_without_protocol_trades(
+        &parent,
+        block.block(),
+        block.previous_validators(),
+    )?;
     transition.check_results(next.previous_results())?;
     let mut altered = next.previous_results().to_vec();
     altered[0].data.push(0);
@@ -184,14 +188,19 @@ fn two_sequential_legacy_swaps_then_an_empty_block() -> Result<()> {
     let before = State::new(&source, &empty);
     let parent = State::new(&source, &swaps);
     assert_eq!(swaps.txs, 2);
-    let pair = replay::execute(&parent, swaps.block(), swaps.previous_validators())?;
+    let pair = replay::execute_without_protocol_trades(
+        &parent,
+        swaps.block(),
+        swaps.previous_validators(),
+    )?;
     pair.check_results(empty.previous_results())?;
     check_writes(&pair.changes, &before, 33, 8, 10)?;
     let mut reversed = swaps.block().clone();
     reversed.data.txs.reverse();
-    let error = replay::execute(&parent, &reversed, swaps.previous_validators())
-        .err()
-        .context("transaction sequence accepted")?;
+    let error =
+        replay::execute_without_protocol_trades(&parent, &reversed, swaps.previous_validators())
+            .err()
+            .context("transaction sequence accepted")?;
     assert!(error.to_string().contains("sequence mismatch"));
     let after = State::new(&source, &next);
     let transition = replay::execute(&before, empty.block(), empty.previous_validators())?;
@@ -268,7 +277,7 @@ fn four_consecutive_swaps_use_one_parent_and_their_own_writes() -> Result<()> {
         let block = &pair[0];
         let successor = &pair[1];
         assert_eq!(block.txs, 1);
-        let result = replay::execute(
+        let result = replay::execute_without_protocol_trades(
             &writes.overlay(&parent),
             block.block(),
             block.previous_validators(),
@@ -406,7 +415,11 @@ fn exact_output_matches_the_gamm_response_and_net_volume() -> Result<()> {
     let next = follower.advance(&rpc, NOW)?;
     let restricted = Before(&rpc, 79_255_042);
     let state = State::new(&restricted, &block);
-    let result = replay::execute(&state, block.block(), block.previous_validators())?;
+    let result = replay::execute_without_protocol_trades(
+        &state,
+        block.block(),
+        block.previous_validators(),
+    )?;
     result.check_results(next.previous_results())?;
     let after = State::new(&rpc, &next);
     check_writes(&result.changes, &after, 33, 8, 10)

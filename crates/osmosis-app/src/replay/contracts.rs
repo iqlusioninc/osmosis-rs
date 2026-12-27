@@ -3,8 +3,6 @@
 
 mod ibc;
 
-use std::collections::BTreeMap;
-
 use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::cosmos::auth::v1beta1::ModuleAccount;
 use cosmwasm_std::{Addr, BankMsg, Coin as Funds, CosmosMsg, MessageInfo, ReplyOn};
@@ -13,7 +11,7 @@ use osmosis_state::{Changes, OrderedStore};
 use prost::Message;
 use serde_json::json;
 
-use super::{Coin, amount, balances, decode, read, swaps, twap::Prices, tx};
+use super::{Coin, amount, balances, decode, read, swaps, tx};
 use crate::fees;
 use crate::wasm::Runtime;
 
@@ -27,7 +25,7 @@ pub(super) struct Dispatch<'a, 'code, S> {
     vm: &'a mut Runtime<'code>,
     index: u32,
     header: &'a Header,
-    touched: &'a mut BTreeMap<u64, Prices>,
+    touched: &'a mut swaps::Activity,
     remaining: usize,
 }
 
@@ -84,7 +82,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         vm: &'a mut Runtime<'code>,
         index: u32,
         header: &'a Header,
-        touched: &'a mut BTreeMap<u64, Prices>,
+        touched: &'a mut swaps::Activity,
     ) -> Self {
         Self {
             store,
@@ -274,12 +272,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         }) = trade.contract_pool(&self.changes.overlay(self.store))?
         else {
             let mut delta = Changes::default();
-            trade.settle(
-                &self.changes.overlay(self.store),
-                self.header,
-                &mut delta,
-                self.touched,
-            )?;
+            trade.settle(&self.changes.overlay(self.store), &mut delta, self.touched)?;
             self.changes.extend(delta);
             return Ok(());
         };

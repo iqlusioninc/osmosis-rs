@@ -7,6 +7,7 @@ mod begin;
 #[cfg(feature = "wasm")]
 mod contracts;
 mod ibc;
+mod protocol;
 mod rewards;
 mod send;
 mod swaps;
@@ -68,7 +69,18 @@ pub fn execute(
     block: &Block,
     previous: &ctypes::ValidatorSet,
 ) -> Result<Transition> {
-    execute_inner(store, block, previous, None)
+    execute_inner(store, block, previous, None, protocol::Mode::Search)
+}
+
+/// Price and settle only user swaps in a sparse proof recording. This
+/// omits the optional protocol trades and cannot authenticate a complete
+/// transition on its own. Use [`execute`] for local database replay.
+pub fn execute_without_protocol_trades(
+    store: &impl OrderedStore,
+    block: &Block,
+    previous: &ctypes::ValidatorSet,
+) -> Result<Transition> {
+    execute_inner(store, block, previous, None, protocol::Mode::UserOnly)
 }
 
 /// Replay a block with code read from the verified state directory.
@@ -80,7 +92,7 @@ pub fn execute_with_contracts(
     previous: &ctypes::ValidatorSet,
     dir: &std::path::Path,
 ) -> Result<Transition> {
-    execute_inner(store, block, previous, Some(dir))
+    execute_inner(store, block, previous, Some(dir), protocol::Mode::Search)
 }
 
 fn execute_inner(
@@ -88,6 +100,7 @@ fn execute_inner(
     block: &Block,
     previous: &ctypes::ValidatorSet,
     dir: Option<&std::path::Path>,
+    mode: protocol::Mode,
 ) -> Result<Transition> {
     #[cfg(not(feature = "wasm"))]
     ensure!(dir.is_none(), "contract execution requires wasm support");
@@ -110,7 +123,7 @@ fn execute_inner(
         .map(|path| crate::wasm::Runtime::new(path, &block.header))
         .transpose()?;
     let mut receipts = Vec::new();
-    let mut touched = std::collections::BTreeMap::new();
+    let mut touched = swaps::Activity::default();
     for (index, raw) in block.data.txs.iter().enumerate() {
         let mut ante = Changes::default();
         let tx = tx::authenticate(
@@ -160,7 +173,7 @@ fn execute_inner(
                     | swaps::GAMM_EXACT_OUT
                     | swaps::SPLIT_OUT => {
                         swaps::Trade::decode(&tx.sender, &message.type_url, &message.value)?
-                            .settle(&parent, &block.header, &mut writes, &mut touched)?
+                            .settle(&parent, &mut writes, &mut touched)?
                     }
                     other => anyhow::bail!("unsupported message {other}"),
                 }
@@ -170,6 +183,17 @@ fn execute_inner(
                 type_url: format!("{}Response", message.type_url),
                 value,
             });
+        }
+        if !touched.swaps.is_empty() {
+            let swaps = std::mem::take(&mut touched.swaps);
+            let post = protocol::run(
+                &changes.overlay(store),
+                block.header.height,
+                mode,
+                &swaps,
+                &mut touched.prices,
+            )?;
+            changes.extend(post);
         }
         // Each response keeps the message's type URL prefix and wire order.
         receipts.push(Receipt {
@@ -186,7 +210,7 @@ fn execute_inner(
         Vec::new(),
     );
     // TWAP's EndBlock writes once per pool at its final price.
-    for prices in touched.into_values() {
+    for prices in touched.prices.into_values() {
         twap::update(store, &mut changes, &block.header, prices)?;
     }
     Ok(Transition { changes, receipts })

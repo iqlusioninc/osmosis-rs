@@ -4,11 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use ctypes::Header;
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
-use super::{Any, Coin, amount, balances, decode, read, twap::Prices};
+use super::{Any, Coin, amount, balances, decode, protocol::Swap, read, twap::Prices};
 use crate::concentrated::Quote;
 use crate::fees::{Int, LegacyDec};
 use crate::pools::{self, Estimate, Hop, Kind};
@@ -223,6 +222,14 @@ impl Split {
     }
 }
 
+// Transient swap hooks are ordered and consumed once per transaction.
+// EndBlock, in contrast, needs only the final price in each pool.
+#[derive(Default)]
+pub(super) struct Activity {
+    pub(super) prices: BTreeMap<u64, Prices>,
+    pub(super) swaps: Vec<Swap>,
+}
+
 /// The signer of an SDK message can be the signer of a transaction
 /// or the contract which issued the message. Bind the account before
 /// reading the pool or any balances.
@@ -281,9 +288,8 @@ impl Trade {
     pub(super) fn settle(
         &self,
         store: &impl OrderedStore,
-        header: &Header,
         changes: &mut Changes,
-        touched: &mut BTreeMap<u64, Prices>,
+        touched: &mut Activity,
     ) -> Result<Vec<u8>> {
         let trade = &self.trade;
         let kind = self.kind;
@@ -297,7 +303,7 @@ impl Trade {
             "reduced-fee sender unsupported"
         );
         let mut total = Int::zero();
-        let mut prices_by_pool = BTreeMap::new();
+        let mut activity = Activity::default();
         for path in &trade.paths {
             let (mut input, hops) = path.trading_order(&trade.denom, kind)?;
             // A path never visits a pool twice. Quote all distinct reserves
@@ -326,19 +332,24 @@ impl Trade {
                     kind,
                 )
                 .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
-                prices_by_pool.insert(hop.pool_id, prices);
+                activity.prices.insert(hop.pool_id, prices);
+                activity.swaps.push(Swap {
+                    pool: hop.pool_id,
+                    input: input.to_owned(),
+                    output: hop.token_out.clone(),
+                });
                 changes.extend(step);
                 input = &hop.token_out;
             }
         }
         trade.check_limit(kind, &total)?;
-        update_protorev(store, changes, header.height)?;
-        touched.extend(prices_by_pool);
+        touched.prices.extend(activity.prices);
+        touched.swaps.extend(activity.swaps);
         Ok(total.marshal().encode_to_vec())
     }
 }
 
-fn apply_hop(
+pub(super) fn apply_hop(
     store: &impl OrderedStore,
     changes: &mut Changes,
     sender: &[u8],
@@ -434,7 +445,7 @@ struct Accumulator {
     shares: Vec<u8>,
 }
 
-fn read_u64(store: &impl Store, name: &str, key: &[u8]) -> Result<u64> {
+pub(super) fn read_u64(store: &impl Store, name: &str, key: &[u8]) -> Result<u64> {
     let value = read(store, name, key)?;
     Ok(u64::from_be_bytes(value.as_slice().try_into()?))
 }
@@ -446,7 +457,11 @@ fn update_spread(
     denom: &str,
     quote: &Quote,
 ) -> Result<()> {
+    let key = format!("accum||acc||\x0b/{id}").into_bytes();
     if quote.spread.is_zero() {
+        // AddToAccumulator writes even an empty reward. The new IAVL
+        // leaf version enters the commitment although the value is equal.
+        changes.set(CL, key.clone(), read(store, CL, &key)?);
         return Ok(());
     }
     // v25 migrated these seven pools before changing the default.
@@ -460,7 +475,6 @@ fn update_spread(
         quote.spread.clone()
     };
     let per_share = scaled.checked_quo_truncate(&quote.liquidity)?;
-    let key = format!("accum||acc||\x0b/{id}").into_bytes();
     let mut record: Accumulator = decode(&read(store, CL, &key)?)?;
     ensure!(
         record.coins.windows(2).all(|c| c[0].denom < c[1].denom),
@@ -533,23 +547,6 @@ pub(super) fn update_volume(
         .context("missing OSMO volume")?;
     current.amount = amount(&current.amount)?.checked_add(&generated)?.marshal();
     changes.set("poolmanager", key, volume.encode_to_vec());
-    Ok(())
-}
-
-fn update_protorev(store: &impl Store, changes: &mut Changes, height: i64) -> Result<()> {
-    let enabled: bool =
-        serde_json::from_slice(&read(store, "params", b"protorev/EnableProtoRevModule")?)?;
-    if enabled {
-        // Only the first swap in a block resets the points counter.
-        let last = read_u64(store, "protorev", &[14, 14])?;
-        let height = u64::try_from(height)?;
-        if last == height {
-            return Ok(());
-        }
-        ensure!(last < height, "invalid ProtoRev height");
-        changes.set("protorev", vec![13, 13], 0u64.to_be_bytes().to_vec());
-        changes.set("protorev", vec![14, 14], height.to_be_bytes().to_vec());
-    }
     Ok(())
 }
 
