@@ -14,7 +14,6 @@ use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 
 use super::Dispatch;
 use crate::bank;
@@ -47,13 +46,10 @@ struct Hook {
 }
 
 fn intermediary(channel: &str, sender: &str) -> Result<String> {
-    let prefix = Sha256::digest(b"ibc-wasm-hook-intermediary");
-    let address = Sha256::new()
-        .chain_update(prefix)
-        .chain_update(channel)
-        .chain_update(b"/")
-        .chain_update(sender)
-        .finalize();
+    let address = cosmos_sdk_types::address::hash(
+        b"ibc-wasm-hook-intermediary",
+        &[channel.as_bytes(), b"/", sender.as_bytes()],
+    );
     Ok(bech32::encode(
         "osmo",
         address.to_base32(),

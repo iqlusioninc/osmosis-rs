@@ -20,7 +20,6 @@ cosmos-sdk-types.workspace = true
 cosmos-sdk-math.workspace = true
 cosmos-sdk-slashing.workspace = true
 cosmos-sdk-store.workspace = true
-cosmos-sdk-version.workspace = true
 cosmwasm-std = { workspace = true, optional = true }
 cosmwasm-vm = { workspace = true, optional = true }
 wasmer = { workspace = true, optional = true }

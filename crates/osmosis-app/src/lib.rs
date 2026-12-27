@@ -11,8 +11,4 @@ pub mod replay;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
-pub use osmosis_state::Store;
-
-/// The SDK replacement pinned by Osmosis v33.0.0.
-pub const SDK_VERSION: cosmos_sdk_version::SdkVersion =
-    cosmos_sdk_version::SdkVersion::OsmosisV0_50_14V30;
+pub use osmosis_state::{SDK_VERSION, Store};

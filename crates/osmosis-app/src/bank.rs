@@ -4,7 +4,6 @@ use anyhow::{Result, ensure};
 use bech32::{FromBase32 as _, Variant};
 use cosmos_sdk_store::{bank as layout, length_prefixed};
 use osmosis_state::{Changes, Store};
-use sha2::{Digest as _, Sha256};
 
 use crate::codec::{Coin, amount, decode};
 use crate::fees::{Int, validate_denom};
@@ -27,12 +26,7 @@ pub(crate) fn address(s: &str) -> Result<Vec<u8>> {
     Ok(addr)
 }
 
-pub(crate) fn module(name: &str) -> [u8; 20] {
-    let hash = Sha256::digest(name.as_bytes());
-    let mut out = [0; 20];
-    out.copy_from_slice(&hash[..20]);
-    out
-}
+pub(crate) use cosmos_sdk_types::address::module;
 
 pub(crate) fn prefix(owner: &[u8]) -> Result<Vec<u8>> {
     Ok(layout::balance_prefix(&length_prefixed(owner)?))
