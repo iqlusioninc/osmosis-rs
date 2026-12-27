@@ -67,6 +67,7 @@ osmo() {
 
 osmo follow --blocks 2
 osmo stores
+osmo supply --denom uosmo
 osmo balance --address osmo1ykzdxdwpudgy4lew7mpae9cfayk4m9lrzz3kqc --denom uosmo
 osmo pool --id 1
 osmo pool --id 833
@@ -81,6 +82,7 @@ using the app hash in header H + 1. Invalid proofs stop the read.
 
 - `stores` verifies each store root and recomputes the multistore commitment.
   The store list is specific to [v33](https://github.com/osmosis-labs/osmosis/blob/v33.0.0/app/keepers/keepers.go).
+- `supply` reads the total bank supply of one denomination.
 - `balance` returns a decimal string in base units for an account or
   contract. The RPC path requires a proof even for a missing balance.
 - `pool` returns the number of allocated IDs and selected fields from Balancer,
@@ -193,7 +195,9 @@ target/release/osmosis-rs --state osmosis-state smart \
 The VM uses the local staking history for the block height and time. It
 checks the Wasm file against the checksum in the code record before
 compiling it. The host supports contract storage, Osmosis addresses and
-bounded bank balance queries. Unsupported host queries stop execution.
+bounded bank balance and supply queries. The v33 Stargate bank
+SupplyOf route is available to the IBC rate limiter. Unsupported host
+queries stop execution.
 The VM has a 32 MiB memory limit. Local resource limits are independent
 of the fee a transaction would pay.
 

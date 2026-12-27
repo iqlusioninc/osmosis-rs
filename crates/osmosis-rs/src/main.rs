@@ -75,6 +75,12 @@ enum Command {
         #[arg(long)]
         denom: String,
     },
+    /// Total bank supply of a base denomination at the verified height.
+    Supply {
+        /// Base denomination, for example uosmo.
+        #[arg(long)]
+        denom: String,
+    },
     /// Read a pool and the number of allocated pool IDs.
     Pool {
         /// Positive Osmosis pool ID.
@@ -321,6 +327,10 @@ fn query(state: &impl View, command: Command, mut result: Value) -> Result<()> {
             let amount = bank::balance(state, &address, &denom)?;
             result["address"] = json!(address);
             result["balance"] = json!({"denom":denom, "amount":amount.to_string()});
+        }
+        Command::Supply { denom } => {
+            let amount = bank::supply(state, &denom)?;
+            result["supply"] = json!({"denom":denom, "amount":amount.to_string()});
         }
         Command::Pool { id } => {
             result["pool_count"] = json!(pools::count(state)?);

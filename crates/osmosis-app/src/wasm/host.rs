@@ -2,18 +2,41 @@
 //! on the caller's thread, which owns the borrowed block state.
 
 use anyhow::{Context as _, Result, bail, ensure};
+use celestia_proto::cosmos::bank::v1beta1::QuerySupplyOfRequest;
 use cosmwasm_std::{
     BankQuery, Binary, ContractResult, Empty, Order, QueryRequest, Record, SystemResult,
 };
 use osmosis_state::{Changes, OrderedStore};
-use serde_json::json;
+use serde::Serialize;
 
-use crate::bank;
+use crate::{bank, codec};
 
 const MAX_OPERATIONS: usize = 32_768;
 const MAX_HOST_BYTES: usize = 32 << 20;
 const MAX_BALANCES: usize = 256;
 const MAX_CURSORS: usize = 1024;
+
+// Go's bank and Stargate JSON codecs emit the fields of a coin in
+// declaration order. Preserve it when returning the raw response bytes.
+#[derive(Serialize)]
+struct Coin {
+    denom: String,
+    amount: String,
+}
+
+#[derive(Serialize)]
+struct Amount<T> {
+    amount: T,
+}
+
+fn single_coin(denom: String, amount: &math::Int) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&Amount {
+        amount: Coin {
+            denom,
+            amount: amount.to_string(),
+        },
+    })?)
+}
 
 struct Cursor {
     start: Vec<u8>,
@@ -154,16 +177,33 @@ impl<'a> Host<'a> {
 
     // The legacy AllBalances call is used by deployed adapters. Limit the
     // list here because the legacy API has no pagination.
-    #[allow(deprecated, reason = "Osmosis v33 supports BankQuery::AllBalances")]
+    #[allow(
+        deprecated,
+        reason = "Osmosis v33 supports AllBalances and whitelisted Stargate queries"
+    )]
     pub(super) fn query(&mut self, request: &[u8]) -> Result<SystemResult<ContractResult<Binary>>> {
         let query: QueryRequest<Empty> = serde_json::from_slice(request)?;
-        let value = match query {
+        let data = match query {
             QueryRequest::Bank(BankQuery::Balance {
                 address: owner,
                 denom,
             }) => {
                 let value = bank::balance(self.base, &owner, &denom)?;
-                json!({"amount":{"denom":denom,"amount":value.to_string()}})
+                single_coin(denom, &value)?
+            }
+            QueryRequest::Bank(BankQuery::Supply { denom }) => {
+                let value = bank::supply(self.base, &denom)?;
+                single_coin(denom, &value)?
+            }
+            // The v33 IBC rate limiter uses this exact path through
+            // wasmbinding.StargateQuerier, which returns JSON.
+            QueryRequest::Stargate { path, data }
+                if path == "/cosmos.bank.v1beta1.Query/SupplyOf" =>
+            {
+                ensure!(data.len() <= 131, "oversized SupplyOf request");
+                let request: QuerySupplyOfRequest = codec::decode(&data)?;
+                let value = bank::supply(self.base, &request.denom)?;
+                single_coin(request.denom, &value)?
             }
             QueryRequest::Bank(BankQuery::AllBalances { address: owner }) => {
                 let prefix = bank::prefix(&bank::address(&owner)?)?;
@@ -184,20 +224,20 @@ impl<'a> Host<'a> {
                         "invalid bank iterator"
                     );
                     let denom = std::str::from_utf8(&row.key[prefix.len()..])?;
-                    balances.push(
-                        json!({"denom":denom,"amount":bank::stored_amount(&row.value)?.to_string()}),
-                    );
+                    balances.push(Coin {
+                        denom: denom.to_owned(),
+                        amount: bank::stored_amount(&row.value)?.to_string(),
+                    });
                     key = row.key;
                     key.push(0);
                 }
-                json!({"amount":balances})
+                serde_json::to_vec(&Amount { amount: balances })?
             }
             _ => bail!(
                 "unsupported contract query {}",
                 String::from_utf8_lossy(&request[..request.len().min(200)])
             ),
         };
-        let data = serde_json::to_vec(&value)?;
         self.charge(data.len())?;
         Ok(SystemResult::Ok(ContractResult::Ok(Binary::from(data))))
     }

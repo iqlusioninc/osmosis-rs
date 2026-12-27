@@ -329,6 +329,15 @@ def main():
     else:
         record_two_swaps()
         record_following_empty_block()
+        RESULTS.clear()
+        record_supply()
+
+
+def record_supply():
+    for denom in (b"uosmo", b"unknown", b"ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2"):
+        query("bank", b"\0" + denom)
+    dest = CRATE / f"tests/fixtures/supply-{HEIGHT}.json"
+    dest.write_text(json.dumps(RESULTS, sort_keys=True, separators=(",", ":")) + "\n")
 
 
 if __name__ == "__main__":
