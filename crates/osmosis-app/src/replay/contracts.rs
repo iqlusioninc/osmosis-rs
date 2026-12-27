@@ -2,6 +2,7 @@
 //! swaps. All writes remain in the candidate until its app hash is checked.
 
 mod ibc;
+mod packets;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::cosmos::auth::v1beta1::ModuleAccount;

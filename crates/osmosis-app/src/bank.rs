@@ -116,8 +116,8 @@ pub(crate) fn transfer(
     write(changes, to, denom, received)
 }
 
-/// Mint the principal of a protocol trade. The supply must be written
-/// even though the same principal is burned before the transaction ends.
+/// Issue coins to a module account. Write supply even when the protocol
+/// burns the same principal before the transaction ends.
 pub(crate) fn mint(
     store: &impl Store,
     changes: &mut Changes,

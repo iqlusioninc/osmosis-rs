@@ -155,7 +155,7 @@ fn contract_swaps_use_the_active_sender_and_only_publish_successful_hops() -> Re
     let wrong = dispatch.message(other, message("1"), 1);
     assert!(wrong.is_err_and(|e| e.to_string().contains("signer mismatch")));
     let protected = dispatch.message(ADAPTER, message("867147"), 1);
-    assert!(protected.is_err_and(|e| e.to_string().contains("minimum output")));
+    assert!(protected.is_err_and(|e| e.is::<swaps::MinimumOutput>()));
     assert_eq!(dispatch.changes.iter().count(), 1);
     assert!(dispatch.touched.prices.is_empty());
     assert!(dispatch.touched.swaps.is_empty());

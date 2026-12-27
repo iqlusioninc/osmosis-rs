@@ -23,9 +23,9 @@ use serde_json::json;
 use super::{Any, CLIENT, Client, Consensus, STORE, decode, nanos, read};
 use crate::{bank, codec::amount, fees::validate_denom};
 
-const PORT: &str = transfer::PORT_ID;
-const HOOKS: &str = "hooks-for-ibc";
-const MAX_CAPABILITIES: u64 = 128;
+pub(super) const PORT: &str = transfer::PORT_ID;
+pub(super) const HOOKS: &str = "hooks-for-ibc";
+const MAX_CAPABILITIES: u64 = 1_024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -89,7 +89,7 @@ fn check_owners(store: &impl Store, channel: &str) -> Result<()> {
     bail!("transfer and IBC channel capability missing or outside replay limit")
 }
 
-fn check_client(store: &impl Store, now: Time, id: &str, timestamp: u64) -> Result<()> {
+pub(super) fn active_client(store: &impl Store, now: Time, id: &str) -> Result<(Client, i128)> {
     let suffix = id
         .strip_prefix("07-tendermint-")
         .context("unsupported client")?;
@@ -108,29 +108,35 @@ fn check_client(store: &impl Store, now: Time, id: &str, timestamp: u64) -> Resu
         trusted + i128::from(nanos(&client.trusting_period)?) > now.unix_nanos(),
         "expired IBC client"
     );
-    ensure!(
-        !height::timeout_elapsed(
-            &Default::default(),
-            timestamp,
-            &client.latest,
-            u64::try_from(trusted)?
-        ),
-        "IBC timeout elapsed"
-    );
-    Ok(())
+    Ok((client, trusted))
 }
 
 fn counterparty(store: &impl Store, now: Time, msg: &MsgTransfer) -> Result<Counterparty> {
     ensure!(msg.source_port == PORT, "wrong transfer port");
     let id = &msg.source_channel;
+    let params: Params = decode(&read(store, PORT, transfer::PARAMS_KEY)?)?;
+    ensure!(params.send_enabled, "IBC sends disabled");
+    let (cp, connection) = endpoint(store, id)?;
+    let (client, trusted) = active_client(store, now, &connection.client_id)?;
+    ensure!(
+        !height::timeout_elapsed(
+            &Default::default(),
+            msg.timeout_timestamp,
+            &client.latest,
+            u64::try_from(trusted)?
+        ),
+        "IBC timeout elapsed"
+    );
+    Ok(cp)
+}
+
+pub(super) fn endpoint(store: &impl Store, id: &str) -> Result<(Counterparty, ConnectionEnd)> {
     let n = id.strip_prefix("channel-").context("invalid channel")?;
     ensure!(n.parse::<u64>()?.to_string() == n, "invalid channel number");
     ensure!(
         read(store, PORT, transfer::PORT_KEY)? == PORT.as_bytes(),
         "wrong port binding"
     );
-    let params: Params = decode(&read(store, PORT, transfer::PARAMS_KEY)?)?;
-    ensure!(params.send_enabled, "IBC sends disabled");
     let ch: Channel = decode(&read(store, STORE, &host::channel_key(PORT, id))?)?;
     ensure!(ch.state == State::Open as i32, "IBC channel closed");
     ensure!(
@@ -150,9 +156,8 @@ fn counterparty(store: &impl Store, now: Time, msg: &MsgTransfer) -> Result<Coun
         connection.state == ConnectionState::Open as i32,
         "connection closed"
     );
-    check_client(store, now, &connection.client_id, msg.timeout_timestamp)?;
     check_owners(store, id)?;
-    Ok(cp)
+    Ok((cp, connection))
 }
 
 fn callback(msg: &MsgTransfer, signer: &str, store: &impl Store) -> Result<Vec<u8>> {

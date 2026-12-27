@@ -2449,6 +2449,7 @@ dependencies = [
  "bech32 0.9.1",
  "celestia-proto",
  "cosmos-sdk-math",
+ "cosmos-sdk-proofs",
  "cosmos-sdk-slashing",
  "cosmos-sdk-store",
  "cosmos-sdk-types",

@@ -116,6 +116,10 @@ pub(super) fn sign_bytes(
     if body.timeout > 0 {
         doc["timeout_height"] = json!(body.timeout.to_string());
     }
+    sorted_json(doc)
+}
+
+pub(in crate::replay) fn sorted_json(mut doc: Value) -> Result<Vec<u8>> {
     doc.sort_all_objects();
     // encoding/json.Marshal escapes HTML and the two JavaScript line
     // separators, including in transaction memos.

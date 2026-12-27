@@ -22,6 +22,7 @@ expect_used = "warn"
 panic = "warn"
 
 [workspace.dependencies]
+cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "ce0395cee7b573ea48363dba9998b832a9bf16a9" }
 cosmos-sdk-types = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "ce0395cee7b573ea48363dba9998b832a9bf16a9" }
 cosmos-sdk-math = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "ce0395cee7b573ea48363dba9998b832a9bf16a9" }
 cosmos-sdk-slashing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "ce0395cee7b573ea48363dba9998b832a9bf16a9" }

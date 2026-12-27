@@ -1,0 +1,211 @@
+//! Check real transfer proofs and writes without requiring the Wasm artifacts.
+
+use super::*;
+use celestia_proto::cosmos::tx::v1beta1::{TxBody, TxRaw};
+use celestia_proto::ibc::core::channel::v1::{MsgAcknowledgement, MsgRecvPacket};
+use ctypes::{Header, Time};
+use osmosis_state::Neighbors;
+
+type Entries = Vec<(String, String, Option<String>)>;
+
+#[derive(Deserialize)]
+struct Case {
+    height: i64,
+    time: (i64, i32),
+    transaction: String,
+    before: Entries,
+    expected: Entries,
+}
+
+impl Store for Case {
+    fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        let encoded = hex::encode(key);
+        if let Some((_, _, raw)) = self
+            .before
+            .iter()
+            .find(|(name, k, _)| name == store && k == &encoded)
+        {
+            return Ok(raw.as_deref().map(hex::decode).transpose()?);
+        }
+        // Each fixture contains just the matching capability ownership
+        // record. Model unrelated entries as holes in the lookup.
+        if store == "capability" && key.starts_with(b"capability_index") {
+            return Ok(None);
+        }
+        bail!("unexpected {store} read of {encoded}")
+    }
+}
+impl OrderedStore for Case {
+    fn neighbors(&self, _: &str, _: &[u8]) -> Result<Neighbors> {
+        bail!("unexpected gap read")
+    }
+}
+
+impl Case {
+    fn header(&self) -> Header {
+        Header {
+            height: self.height,
+            time: Time::from_unix(self.time.0, self.time.1),
+            chain_id: "osmosis-1".into(),
+            ..Default::default()
+        }
+    }
+
+    fn message<M: Message + Default>(&self, url: &str) -> Result<M> {
+        let tx: TxRaw = decode(&hex::decode(&self.transaction)?)?;
+        let body: TxBody = decode(&tx.body_bytes)?;
+        let [update, packet] = body.messages.as_slice() else {
+            bail!("expected a client update and a packet")
+        };
+        assert_eq!(update.type_url, crate::replay::ibc::UPDATE);
+        assert_eq!(packet.type_url, url);
+        decode(&packet.value)
+    }
+
+    fn check(&self, changes: &Changes) -> Result<()> {
+        assert_eq!(changes.iter().count(), self.expected.len());
+        for (name, key, raw) in &self.expected {
+            let k = hex::decode(key)?;
+            let (_, _, data) = changes
+                .iter()
+                .find(|(s, field, _)| *s == name && *field == k)
+                .with_context(|| format!("missing {name}/{key}"))?;
+            assert_eq!(data.map(hex::encode), *raw);
+        }
+        Ok(())
+    }
+}
+
+fn cases() -> Result<[Case; 3]> {
+    Ok(serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/packets-v33.json"
+    ))?)
+}
+
+#[test]
+fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Result<()> {
+    let [state, _, _] = cases()?;
+    let msg: MsgRecvPacket = state.message(relay::RECV)?;
+    let mut changes = Changes::default();
+    let header = state.header();
+    let packet = relay::receive(&state, &header, &msg.signer, msg.clone(), &mut changes)?;
+    let mut data: Transfer = serde_json::from_slice(&packet.data)?;
+    let memo: Memo = serde_json::from_str(&data.memo)?;
+    assert_eq!(data.receiver, memo.wasm.contract);
+    let payload = hook_message(memo.wasm.msg)?;
+    let normalized: Value = serde_json::from_slice(&payload)?;
+    assert_eq!(
+        normalized["swap_and_action"]["timeout_timestamp"],
+        1_798_466_498_871_400_200_u64
+    );
+    assert_eq!(
+        voucher(&state, &packet.destination_channel, &data.denom)?,
+        "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4"
+    );
+    data.receiver = intermediary(&packet.destination_channel, &data.sender)?;
+    assert_eq!(
+        data.receiver,
+        "osmo16qtgjag3t8mhzygs2cm892kxack3563krrpp2le2j605rsh06p6qtnjvqt"
+    );
+    let limit: Value = serde_json::from_slice(&limiter_message(&packet, &data)?)?;
+    assert_eq!(
+        limit["recv_packet"]["packet"]["data"]["receiver"],
+        data.receiver
+    );
+    tx::receive_account(&state, &mut changes, &data.receiver)?;
+    relay::write_ack(&mut changes, &packet, &empty_contract_ack()?);
+    state.check(&changes)?;
+    let after = changes.overlay(&state);
+    let mut repeated = Changes::default();
+    assert!(relay::receive(&after, &header, &msg.signer, msg.clone(), &mut repeated).is_err());
+    tx::receive_account(&after, &mut repeated, &data.receiver)?;
+    assert_eq!(repeated.iter().count(), 0);
+    Ok(())
+}
+
+#[test]
+fn invalid_receipts_leave_no_writes() -> Result<()> {
+    let [state, _, _] = cases()?;
+    let msg: MsgRecvPacket = state.message(relay::RECV)?;
+    let signer = msg.signer.clone();
+    let check = |mutated| -> Result<()> {
+        let mut writes = Changes::default();
+        assert!(relay::receive(&state, &state.header(), &signer, mutated, &mut writes).is_err());
+        assert_eq!(writes.iter().count(), 0);
+        Ok(())
+    };
+    let mut bad = msg.clone();
+    bad.signer.clear();
+    check(bad)?;
+    let mut bad = msg.clone();
+    bad.packet.as_mut().context("packet")?.data.push(b' ');
+    check(bad)?;
+    let mut bad = msg.clone();
+    bad.proof_commitment.clear();
+    check(bad)?;
+    let mut bad = msg.clone();
+    bad.proof_height
+        .as_mut()
+        .context("proof height")?
+        .revision_height += 1;
+    check(bad)?;
+    let mut bad = msg.clone();
+    bad.packet.as_mut().context("packet")?.source_channel = "channel-0".into();
+    check(bad)?;
+    let mut bad = msg;
+    bad.packet.as_mut().context("packet")?.timeout_timestamp = 1;
+    check(bad)?;
+    Ok(())
+}
+
+#[test]
+fn acknowledgements_check_both_commitments_before_releasing_a_callback() -> Result<()> {
+    for state in cases()?.into_iter().skip(1) {
+        let msg: MsgAcknowledgement = state.message(relay::ACK)?;
+        let mut changes = Changes::default();
+        let header = state.header();
+        let mut bad = msg.clone();
+        bad.proof_acked.clear();
+        assert!(relay::acknowledge(&state, &header, &msg.signer, bad, &mut changes).is_err());
+        let mut bad = msg.clone();
+        bad.packet.as_mut().context("packet")?.data.push(b' ');
+        assert!(relay::acknowledge(&state, &header, &msg.signer, bad, &mut changes).is_err());
+        assert_eq!(changes.iter().count(), 0);
+        let (packet, callback) =
+            relay::acknowledge(&state, &header, &msg.signer, msg.clone(), &mut changes)?;
+        let data: Transfer = serde_json::from_slice(&packet.data)?;
+        assert_eq!(callback.as_deref(), Some(data.sender.as_str()));
+        state.check(&changes)?;
+        let mut second = Changes::default();
+        assert!(
+            relay::acknowledge(
+                &changes.overlay(&state),
+                &header,
+                &msg.signer,
+                msg.clone(),
+                &mut second
+            )
+            .is_err()
+        );
+        assert_eq!(second.iter().count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn axelar_metadata_stays_out_of_the_contract_message() -> Result<()> {
+    let memo: Memo = serde_json::from_str(
+        r#"{"wasm":{
+        "source_chain":"Ethereum","source_address":"0x01",
+        "contract":"target","msg":{"swap_and_action_with_recover":{}}
+    }}"#,
+    )?;
+    assert_eq!(memo.wasm.contract, "target");
+    assert_eq!(
+        hook_message(memo.wasm.msg)?,
+        br#"{"swap_and_action_with_recover":{}}"#
+    );
+    assert!(serde_json::from_str::<Memo>(r#"{"wasm":{"source_chain":"Ethereum"}}"#).is_err());
+    assert!(hook_message(json!("not an object")).is_err());
+    Ok(())
+}

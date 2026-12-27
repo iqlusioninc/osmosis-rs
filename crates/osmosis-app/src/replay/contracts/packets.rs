@@ -1,0 +1,243 @@
+//! The synchronous Wasm transfer hook for new vouchers on existing traces.
+
+use anyhow::{Context as _, Result, bail, ensure};
+use bech32::{ToBase32 as _, Variant};
+use celestia_proto::ibc::{
+    applications::transfer::v1::{DenomTrace, Params},
+    core::channel::v1::{
+        MsgAcknowledgementResponse, MsgRecvPacketResponse, Packet, ResponseResultType,
+    },
+};
+use cosmwasm_std::{Binary, Coin};
+use ibc_types::transfer;
+use osmosis_state::{Changes, OrderedStore, Store};
+use prost::Message;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+
+use super::Dispatch;
+use crate::bank;
+use crate::fees::validate_denom;
+use crate::replay::{amount, decode, ibc::relay, read, tx};
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Transfer {
+    denom: String,
+    amount: String,
+    sender: String,
+    receiver: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    memo: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Memo {
+    wasm: Hook,
+}
+
+// ValidateAndParseMemo reads only contract and msg from the wasm object.
+// Axelar adds source_chain and source_address to that same object.
+#[derive(Deserialize)]
+struct Hook {
+    contract: String,
+    msg: Value,
+}
+
+fn intermediary(channel: &str, sender: &str) -> Result<String> {
+    let prefix = Sha256::digest(b"ibc-wasm-hook-intermediary");
+    let address = Sha256::new()
+        .chain_update(prefix)
+        .chain_update(channel)
+        .chain_update(b"/")
+        .chain_update(sender)
+        .finalize();
+    Ok(bech32::encode(
+        "osmo",
+        address.to_base32(),
+        Variant::Bech32,
+    )?)
+}
+
+// The Go hook decodes the memo into an interface{} before re-encoding
+// the message. Whole numbers pass through float64, including timestamps.
+// This replay path supports unsigned integer literals in the u64 range.
+fn hook_message(mut msg: Value) -> Result<Vec<u8>> {
+    ensure!(msg.is_object(), "expected an object as Wasm hook message");
+    let mut stack = vec![&mut msg];
+    while let Some(node) = stack.pop() {
+        match node {
+            Value::Number(n) => {
+                ensure!(n.is_u64(), "unsupported Wasm hook number");
+                let rounded = n
+                    .as_f64()
+                    .context("invalid hook number")?
+                    .to_string()
+                    .parse::<u64>()?;
+                *n = rounded.into();
+            }
+            Value::Array(values) => stack.extend(values),
+            Value::Object(fields) => stack.extend(fields.values_mut()),
+            _ => {}
+        }
+    }
+    tx::amino::sorted_json(msg)
+}
+
+fn voucher(store: &impl Store, channel: &str, base: &str) -> Result<String> {
+    validate_denom(base)?;
+    ensure!(
+        !base.contains('/'),
+        "only native inbound vouchers supported"
+    );
+    let trace = DenomTrace {
+        path: format!("transfer/{channel}"),
+        base_denom: base.to_owned(),
+    };
+    let key = [
+        transfer::DENOM_TRACE_KEY,
+        &transfer::denom_trace_hash(&trace),
+    ]
+    .concat();
+    let proven: DenomTrace = decode(&read(store, transfer::PORT_ID, &key)?)?;
+    ensure!(proven == trace, "inbound denomination trace mismatch");
+    Ok(transfer::ibc_denom(&trace))
+}
+
+fn limiter_message(packet: &Packet, data: &Transfer) -> Result<Vec<u8>> {
+    let height = packet.timeout_height.unwrap_or_default();
+    let mut time = json!({});
+    if height.revision_number != 0 {
+        time["revision_number"] = json!(height.revision_number);
+    }
+    if height.revision_height != 0 {
+        time["revision_height"] = json!(height.revision_height);
+    }
+    let mut body = json!({
+        "sequence": packet.sequence, "source_port": packet.source_port, "source_channel": packet.source_channel,
+        "destination_port": packet.destination_port, "destination_channel": packet.destination_channel,
+        "timeout_height": time, "data": data,
+    });
+    if packet.timeout_timestamp != 0 {
+        body["timeout_timestamp"] = json!(packet.timeout_timestamp);
+    }
+    Ok(serde_json::to_vec(
+        &json!({"recv_packet": {"packet": body}}),
+    )?)
+}
+
+fn empty_contract_ack() -> Result<Vec<u8>> {
+    // Go marshals a nil contract result as null. Both byte fields in the
+    // nested acknowledgement use standard base64.
+    let inner = serde_json::to_vec(&json!({
+        "contract_result": null,
+        "ibc_ack": Binary::from(relay::SUCCESS),
+    }))?;
+    Ok(serde_json::to_vec(&json!({"result": Binary::from(inner)}))?)
+}
+
+impl<S: OrderedStore> Dispatch<'_, '_, S> {
+    pub(in crate::replay) fn apply_message(
+        &mut self,
+        sender: &str,
+        url: &str,
+        msg: &[u8],
+    ) -> Result<Vec<u8>> {
+        match url {
+            tx::amino::EXECUTE => self.apply(sender, msg),
+            relay::RECV => self.receive(sender, msg),
+            relay::ACK => self.acknowledge(sender, msg),
+            _ => bail!("unsupported contract message"),
+        }
+    }
+
+    fn receive(&mut self, signer: &str, msg: &[u8]) -> Result<Vec<u8>> {
+        let packet = relay::receive(self.store, self.header, signer, decode(msg)?, self.changes)?;
+        let params: Params = decode(&read(self.store, transfer::PORT_ID, transfer::PARAMS_KEY)?)?;
+        ensure!(params.receive_enabled, "IBC receives disabled");
+        let mut data: Transfer = serde_json::from_slice(&packet.data)?;
+        ensure!(!data.sender.trim().is_empty(), "empty transfer sender");
+        let memo: Memo = serde_json::from_str(&data.memo)?;
+        let hook = memo.wasm;
+        ensure!(
+            data.receiver == hook.contract,
+            "transfer hook contract mismatch"
+        );
+        bank::address(&hook.contract)?;
+        let msg = hook_message(hook.msg)?;
+        let value = amount(data.amount.as_bytes())?;
+        ensure!(value.is_positive(), "empty voucher transfer");
+        let channel = &packet.destination_channel;
+        let denom = voucher(self.store, channel, &data.denom)?;
+        let funds = Coin::new(data.amount.parse::<u128>()?, &denom);
+
+        // hooks -> rate limiter -> transfer. Only the inner packet sees
+        // the intermediary as receiver. The proof covers the original.
+        data.receiver = intermediary(channel, &data.sender)?;
+        let limiter: String =
+            serde_json::from_slice(&read(self.store, "params", b"rate-limited-ibc/contract")?)?;
+        if !limiter.is_empty() {
+            bank::address(&limiter)?;
+            let body = limiter_message(&packet, &data)?;
+            let (writes, response) = self
+                .vm
+                .dispatch(
+                    &self.changes.overlay(self.store),
+                    self.index,
+                    &limiter,
+                    None,
+                    &body,
+                )
+                .context("authorizing received voucher")?;
+            ensure!(
+                response.messages.is_empty(),
+                "rate limiter submessages unsupported"
+            );
+            self.changes.extend(writes);
+        }
+        let mut issued = Changes::default();
+        {
+            let state = self.changes.overlay(self.store);
+            let owner = tx::receive_account(&state, &mut issued, &data.receiver)?;
+            let module = bank::module(transfer::PORT_ID);
+            bank::mint(&state, &mut issued, &module, &denom, &value)?;
+            bank::transfer(&state, &mut issued, &module, &owner, &denom, &value)?;
+        }
+        self.changes.extend(issued);
+        let result = self.execute(&data.receiver, &hook.contract, vec![funds], &msg, 0)?;
+        ensure!(
+            result.is_empty(),
+            "nonempty or asynchronous Wasm hook response unsupported"
+        );
+        relay::write_ack(self.changes, &packet, &empty_contract_ack()?);
+        Ok(MsgRecvPacketResponse {
+            result: ResponseResultType::Success as i32,
+        }
+        .encode_to_vec())
+    }
+
+    fn acknowledge(&mut self, signer: &str, msg: &[u8]) -> Result<Vec<u8>> {
+        let (packet, callback) =
+            relay::acknowledge(self.store, self.header, signer, decode(msg)?, self.changes)?;
+        let data: Transfer = serde_json::from_slice(&packet.data)?;
+        if let Some(contract) = callback {
+            ensure!(data.sender == contract, "unexpected packet callback");
+            bank::address(&contract)?;
+            let body = serde_json::to_vec(&json!({"ibc_lifecycle_complete":{"ibc_ack":{
+                "channel":packet.source_channel, "sequence":packet.sequence,
+                "ack":Binary::from(relay::SUCCESS), "success":true,
+            }}}))?;
+            self.call(&contract, None, &body, 0)
+                .context("processing acknowledgement callback")?;
+        }
+        Ok(MsgAcknowledgementResponse {
+            result: ResponseResultType::Success as i32,
+        }
+        .encode_to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests;
