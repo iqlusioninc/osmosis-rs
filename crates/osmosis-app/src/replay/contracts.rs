@@ -1,6 +1,7 @@
 //! Replay successful contract calls, bank sends and native or contract pool
 //! swaps. All writes remain in the candidate until its app hash is checked.
 
+mod factory;
 mod ibc;
 mod packets;
 
@@ -225,10 +226,21 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 self.execute(sender, &contract_addr, funds, &msg, depth)?;
                 Ok(())
             }
-            CosmosMsg::Any(any) => self.swap(sender, &any.type_url, &any.value, depth),
-            CosmosMsg::Stargate { type_url, value } => self.swap(sender, &type_url, &value, depth),
+            CosmosMsg::Any(any) => self.sdk_message(sender, &any.type_url, &any.value, depth),
+            CosmosMsg::Stargate { type_url, value } => {
+                self.sdk_message(sender, &type_url, &value, depth)
+            }
             _ => bail!("unsupported contract submessage"),
         }
+    }
+
+    fn sdk_message(&mut self, sender: &str, url: &str, bytes: &[u8], depth: usize) -> Result<()> {
+        if url == factory::MINT {
+            let issued = factory::mint(&self.changes.overlay(self.store), sender, bytes)?;
+            self.changes.extend(issued);
+            return Ok(());
+        }
+        self.swap(sender, url, bytes, depth)
     }
 
     fn check_pool(&mut self, id: u64, token_in: &str, token_out: &str) -> Result<(Pool, Vec<u8>)> {
