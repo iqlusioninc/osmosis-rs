@@ -12,6 +12,7 @@ use celestia_proto::cosmos::{
     },
     staking::v1beta1::{Delegation, Validator},
 };
+use cosmos_sdk_store::{address_key, distribution as keys, length_prefixed, staking};
 use math::{Int, LegacyDec};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
@@ -34,22 +35,22 @@ fn operator(s: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn key(prefix: u8, val: &[u8]) -> Vec<u8> {
-    [&[prefix, 20][..], val].concat()
+fn key(prefix: u8, address: &[u8]) -> Result<Vec<u8>> {
+    Ok(address_key(prefix, &length_prefixed(address)?))
 }
 
-fn historical(val: &[u8], period: u64) -> Vec<u8> {
-    [key(5, val).as_slice(), &period.to_le_bytes()].concat()
+fn historical(val: &[u8], period: u64) -> Result<Vec<u8>> {
+    Ok(keys::historical(&length_prefixed(val)?, period))
 }
 
 fn ratio(store: &impl Store, val: &[u8], period: u64) -> Result<DecCoins> {
     let history: ValidatorHistoricalRewards =
-        decode(&read(store, STORE, &historical(val, period))?)?;
+        decode(&read(store, STORE, &historical(val, period)?)?)?;
     Ok(DecCoins::from_proto(&history.cumulative_reward_ratio)?)
 }
 
 fn release(store: &impl Store, changes: &mut Changes, val: &[u8], period: u64) -> Result<()> {
-    let k = historical(val, period);
+    let k = historical(val, period)?;
     let bytes = changes
         .get(store, STORE, &k)?
         .context("missing historical rewards")?;
@@ -74,7 +75,7 @@ struct Period {
 // Close the current period before calculating the delegator's share. The
 // new history is retained by the validator and the reinitialized delegation.
 fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) -> Result<Period> {
-    let current_key = key(6, val);
+    let current_key = key(keys::CURRENT_REWARDS, val)?;
     let current: ValidatorCurrentRewards = decode(&read(store, STORE, &current_key)?)?;
     let previous = current
         .period
@@ -94,7 +95,7 @@ fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) ->
     };
     changes.set(
         STORE,
-        historical(val, current.period),
+        historical(val, current.period)?,
         history.encode_to_vec(),
     );
     let next = ValidatorCurrentRewards {
@@ -139,8 +140,8 @@ fn earned(
     let mut period = start.previous_period;
     let mut prior = ratio(store, val, period)?;
     let mut total = DecCoins::new();
-    let prefix = key(8, val);
-    let mut seek = [prefix.as_slice(), &start.height.to_be_bytes()].concat();
+    let prefix = key(keys::SLASH_EVENT, val)?;
+    let mut seek = keys::slash_height(&length_prefixed(val)?, start.height);
     for count in 0..=MAX_SLASH_EVENTS {
         let Some(leaf) = store.neighbors(STORE, &seek)?.right else {
             break;
@@ -194,13 +195,13 @@ fn pay(
     delegator: &[u8],
     earned: &DecCoins,
 ) -> Result<Vec<u8>> {
-    let k = key(2, val);
+    let k = key(keys::OUTSTANDING_REWARDS, val)?;
     let mut outstanding: ValidatorOutstandingRewards = decode(&read(store, STORE, &k)?)?;
     let total = DecCoins::from_proto(&outstanding.rewards)?;
     let rewards = earned.intersect(&total);
     let (mut paid, remainder) = rewards.truncate_decimal()?;
     if !paid.is_empty() {
-        let address = store.get(STORE, &key(3, delegator))?;
+        let address = store.get(STORE, &key(keys::WITHDRAW_ADDR, delegator)?)?;
         let recipient = address.as_deref().unwrap_or(delegator);
         if recipient != delegator {
             tx::existing_recipient(store, recipient)?;
@@ -251,8 +252,9 @@ pub(in crate::replay) fn apply(
     let height = u64::try_from(height)?;
     let val = operator(&msg.validator_address)?;
     let del = sender.address.as_slice();
-    let validator = Validator::decode(read(store, "staking", &key(0x21, &val))?.as_slice())?;
-    let delegation_key = [key(0x31, del).as_slice(), &[20], &val].concat();
+    let validator =
+        Validator::decode(read(store, "staking", &key(staking::VALIDATORS, &val)?)?.as_slice())?;
+    let delegation_key = staking::delegation(&length_prefixed(del)?, &length_prefixed(&val)?);
     let delegation = Delegation::decode(read(store, "staking", &delegation_key)?.as_slice())?;
     ensure!(
         validator.operator_address == msg.validator_address
@@ -269,7 +271,7 @@ pub(in crate::replay) fn apply(
     );
     let numerator = shares.checked_mul_int(&tokens)?;
     let current_stake = numerator.checked_quo(&supply)?;
-    let starting_key = [key(4, &val).as_slice(), &[20], del].concat();
+    let starting_key = keys::starting_info(&length_prefixed(&val)?, &length_prefixed(del)?);
     let start: DelegatorStartingInfo = decode(&read(store, STORE, &starting_key)?)?;
     let end = close(store, changes, &val, &tokens)?;
     let rewards = earned(store, &val, &start, &end, &current_stake, height)?;
@@ -299,7 +301,7 @@ mod tests {
         fn get(&self, name: &str, k: &[u8]) -> Result<Option<Vec<u8>>> {
             ensure!(name == STORE, "wrong store");
             for i in 1..=2 {
-                if k == historical(&[7; 20], i) {
+                if k == historical(&[7; 20], i)? {
                     return Ok(Some(
                         ValidatorHistoricalRewards {
                             cumulative_reward_ratio: rewards(i64::try_from(i)?).to_proto(),
@@ -315,7 +317,7 @@ mod tests {
     impl OrderedStore for Periods {
         fn neighbors(&self, name: &str, seek: &[u8]) -> Result<Neighbors> {
             ensure!(name == STORE, "wrong store");
-            let mut k = key(8, &[7; 20]);
+            let mut k = key(8, &[7; 20])?;
             k.extend_from_slice(&45_u64.to_be_bytes());
             k.extend_from_slice(&2_u64.to_be_bytes());
             let e = ValidatorSlashEvent {
@@ -353,7 +355,7 @@ mod tests {
     fn validator_and_delegator_can_release_the_same_period() -> Result<()> {
         let val = [7; 20];
         let mut writes = Changes::default();
-        let k = historical(&val, 1);
+        let k = historical(&val, 1)?;
         release(&Periods, &mut writes, &val, 1)?;
         let saved: ValidatorHistoricalRewards = decode(
             &writes
