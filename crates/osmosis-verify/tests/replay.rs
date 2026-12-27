@@ -268,7 +268,7 @@ fn four_consecutive_swaps_use_one_parent_and_their_own_writes() -> Result<()> {
 }
 
 #[test]
-fn absent_vote_changes_one_bitmap_word_and_the_signing_counter() -> Result<()> {
+fn one_vote_expires_as_another_validator_misses_a_block() -> Result<()> {
     let rpc = Recording::load()?;
     let mut follower = Follower::new(&rpc, HEIGHT, &hex::decode(TRUSTED)?, Config::default())?;
     let initial = follower.advance(&rpc, NOW)?;
@@ -283,16 +283,18 @@ fn absent_vote_changes_one_bitmap_word_and_the_signing_counter() -> Result<()> {
         missed.previous_validators(),
     )?;
     let after = State::new(&rpc, &successor);
-    check_writes(&writes, &after, 2, 0, 1)?;
-    let address = &missed.previous_validators().validators[6].address;
-    let key = [&[0x10, 20][..], address, &58_u64.to_le_bytes()].concat();
-    let mut prior = parent
-        .get("slashing", &key)?
-        .context("missing prestate bitmap")?;
-    assert_eq!(prior.len(), 136);
-    assert_eq!(prior[29], 0);
-    prior[29] = 32;
-    assert_eq!(writes.get(&parent, "slashing", &key)?, Some(prior));
+    check_writes(&writes, &after, 4, 0, 1)?;
+    for (index, chunk, offset, old, new) in [(1, 47_u64, 74, 16, 0), (6, 58, 29, 0, 32)] {
+        let address = &missed.previous_validators().validators[index].address;
+        let key = [&[0x10, 20][..], address, &chunk.to_le_bytes()].concat();
+        let mut bitmap = parent
+            .get("slashing", &key)?
+            .context("missing prestate bitmap")?;
+        assert_eq!(bitmap.len(), 136);
+        assert_eq!(bitmap[offset], old);
+        bitmap[offset] = new;
+        assert_eq!(writes.get(&parent, "slashing", &key)?, Some(bitmap));
+    }
 
     let mut wrong = missed.previous_validators().clone();
     wrong.validators.swap(6, 7);

@@ -187,8 +187,8 @@ Add `--trace-roots` to print proposed per-store roots to stderr.
 Replay currently handles some ordinary heights with stable validator sets
 and accounts for missed votes in the Osmosis signing window. The validator
 order comes from the previous verified header. The slashing test compares
-the bitmap and counter for a missing vote at 79,255,003 with the next
-committed state. Blocks that would jail a validator remain unsupported.
+the bitmaps and counters for a new absence and an expired miss at
+79,255,003 with the next committed state. Blocks that would jail a validator remain unsupported.
 
 Replay supports empty blocks and up to 64 successful
 single-signer transactions of at most 128 KiB each. Each transaction must

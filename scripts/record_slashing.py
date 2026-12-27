@@ -48,10 +48,11 @@ def collect(height, count, read, validators):
 
 
 def changed(read, validators):
-    # At 79,255,003 validator 6 did not sign the previous block.
-    addr = bytes.fromhex(validators["validators"][6]["address"])
-    read(b"\x01\x14" + addr, 79_255_003)
-    read(b"\x10\x14" + addr + (58).to_bytes(8, "little"), 79_255_003)
+    # One older miss expires as validator 6 misses this vote.
+    for index, chunk in [(1, 47), (6, 58)]:
+        addr = bytes.fromhex(validators["validators"][index]["address"])
+        read(b"\x01\x14" + addr, 79_255_003)
+        read(b"\x10\x14" + addr + chunk.to_bytes(8, "little"), 79_255_003)
 
 
 def main():
