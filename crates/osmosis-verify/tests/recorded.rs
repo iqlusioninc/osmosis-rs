@@ -219,6 +219,8 @@ fn invalid_proof_cannot_select_the_default_fee() -> Result<()> {
         ("/response/height", json!("79255999")),
         ("/response/code", json!(1)),
         ("/response/key", json!("AA==")),
+        ("/response/proofOps/ops/0/key", json!("AQ==")),
+        ("/response/proofOps/ops/1/key", json!("YmFuaw==")),
         ("/response/proofOps/ops/0/type", json!("ics23:simple")),
         ("/response/value", Value::Null),
         ("/response/proofOps/ops/0/data", json!("AQ==")),
