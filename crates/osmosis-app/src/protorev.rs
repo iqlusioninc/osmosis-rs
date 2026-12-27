@@ -7,7 +7,7 @@
 use anyhow::{Context as _, Result, ensure};
 use osmosis_state::OrderedStore;
 
-use crate::concentrated::max_input_for_ticks;
+use crate::concentrated::{NoPosition, max_input_for_ticks};
 use crate::fees::{Int, TakerFee};
 use crate::pools::{self, Estimate, Hop, Kind};
 
@@ -62,7 +62,13 @@ pub fn search(
             quotes,
         })
     };
-    let first = price(1)?;
+    // IterateRoutes skips a route when its first quote has no spot
+    // price. No points have been charged yet. Missing proofs and unknown
+    // pricing failures must still stop replay.
+    let first = match price(1) {
+        Err(error) if error.is::<NoPosition>() => return Ok(Search::Unprofitable),
+        result => result?,
+    };
     if !first.profit.is_positive() {
         return Ok(Search::Unprofitable);
     }
@@ -169,6 +175,63 @@ fn select(bound: u64, price: impl Fn(u64) -> Result<Candidate>) -> Result<Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Like pool 2932 in the route considered at 79,255,169.
+    struct EmptyPool(Option<i64>);
+
+    impl osmosis_state::Store for EmptyPool {
+        fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            use prost::Message as _;
+            match (store, key) {
+                ("gamm", _) => Ok(None),
+                ("poolmanager", b"\x022932") => Ok(Some(vec![8, 2])),
+                ("concentratedliquidity", b"\x032932") => {
+                    let tick = self.0.context("missing pool proof")?;
+                    let pool = pools::Concentrated {
+                        id: 2932,
+                        token0: "uatom".into(),
+                        token1: "ueth".into(),
+                        current_tick: tick,
+                        current_sqrt_price: "0".into(),
+                        current_tick_liquidity: "0".into(),
+                        spread_factor: "500000000000000".into(),
+                        tick_spacing: 100,
+                        ..pools::Concentrated::default()
+                    };
+                    Ok(Some(pool.encode_to_vec()))
+                }
+                _ => anyhow::bail!("unexpected pool lookup"),
+            }
+        }
+    }
+
+    impl OrderedStore for EmptyPool {
+        fn neighbors(&self, _: &str, _: &[u8]) -> Result<osmosis_state::Neighbors> {
+            anyhow::bail!("unexpected tick read")
+        }
+    }
+
+    #[test]
+    fn uninitialized_pool_skips_only_the_free_probe() -> Result<()> {
+        let route = [
+            Hop {
+                pool_id: 2932,
+                token_out: "ueth".into(),
+            },
+            Hop {
+                pool_id: 2,
+                token_out: "uatom".into(),
+            },
+        ];
+        let price = |tick| search(&EmptyPool(tick), &route, &Int::from_u64(10), 1);
+        assert!(matches!(price(Some(0))?, Search::Unprofitable));
+        assert!(price(Some(1)).is_err());
+        let error = price(None)
+            .err()
+            .context("missing state must stop the search")?;
+        assert_eq!(error.root_cause().to_string(), "missing pool proof");
+        Ok(())
+    }
 
     fn sample(n: u64, profit: i64) -> Candidate {
         Candidate {

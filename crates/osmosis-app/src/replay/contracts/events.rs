@@ -1,0 +1,262 @@
+//! Events passed to a successful Wasm submessage reply. These are inputs
+//! to an executing contract, even though CometBFT omits events from its
+//! result hash. Keep the order of sends and stable-sort attributes as
+//! wasmd v0.54.12 does in DispatchSubmessages.
+
+use anyhow::{Context as _, Result, bail, ensure};
+use bech32::{ToBase32 as _, Variant};
+use celestia_proto::ibc::{applications::transfer::v1::MsgTransfer, core::channel::v1::Packet};
+use cosmwasm_std::{Attribute, Event, Response};
+use osmosis_state::Store;
+
+use super::super::twap::Prices;
+use crate::{
+    bank,
+    fees::Int,
+    pools::{self, Estimate, Hop},
+};
+
+// Replay limits, independent of the Go gas meter. Reject a candidate
+// instead of passing an abbreviated event list to a contract.
+const MAX_EVENTS: usize = 1024;
+const MAX_ATTRIBUTES: usize = 8192;
+const MAX_BYTES: usize = 1 << 20;
+
+#[derive(Default)]
+pub(super) struct Events {
+    active: bool,
+    items: Vec<Event>,
+    attributes: usize,
+    bytes: usize,
+}
+
+fn module(name: &str) -> Result<String> {
+    Ok(bech32::encode(
+        "osmo",
+        bank::module(name).to_base32(),
+        Variant::Bech32,
+    )?)
+}
+
+impl Events {
+    pub(super) fn start(&mut self) -> Result<()> {
+        ensure!(!self.active, "nested Wasm replies unsupported");
+        self.active = true;
+        Ok(())
+    }
+
+    pub(super) fn finish(&mut self) -> Vec<Event> {
+        std::mem::take(self).items
+    }
+
+    fn push<'a>(
+        &mut self,
+        ty: &str,
+        attrs: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<()> {
+        if !self.active {
+            return Ok(());
+        }
+        ensure!(self.items.len() < MAX_EVENTS, "too many reply events");
+        self.charge(ty.len())?;
+        let mut event = Event::new(ty);
+        for (key, value) in attrs {
+            ensure!(
+                self.attributes < MAX_ATTRIBUTES,
+                "too many reply attributes"
+            );
+            self.attributes += 1;
+            self.charge(key.len())?;
+            self.charge(value.len())?;
+            // Attribute::new is the contract-side constructor. Only the
+            // keeper is allowed to add _contract_address.
+            event.attributes.push(Attribute {
+                key: key.to_owned(),
+                value: value.to_owned(),
+            });
+        }
+        event.attributes.sort_by(|a, b| a.key.cmp(&b.key));
+        self.items.push(event);
+        Ok(())
+    }
+
+    fn charge(&mut self, n: usize) -> Result<()> {
+        ensure!(
+            n <= MAX_BYTES - self.bytes,
+            "reply events exceed replay limit"
+        );
+        self.bytes += n;
+        Ok(())
+    }
+
+    fn contract_attributes(&mut self, ty: &str, contract: &str, attrs: &[Attribute]) -> Result<()> {
+        let trimmed = attrs.iter().map(|a| (a.key.trim(), a.value.trim()));
+        ensure!(
+            trimmed
+                .clone()
+                .all(|(k, _)| !k.is_empty() && !k.starts_with('_')),
+            "invalid contract attribute"
+        );
+        let first = std::iter::once(("_contract_address", contract));
+        self.push(ty, first.chain(trimmed))
+    }
+
+    pub(super) fn call(&mut self, kind: &str, contract: &str, response: &Response) -> Result<()> {
+        if !self.active {
+            return Ok(());
+        }
+        self.push(kind, [("_contract_address", contract)])?;
+        if !response.attributes.is_empty() {
+            self.contract_attributes("wasm", contract, &response.attributes)?;
+        }
+        for event in &response.events {
+            let kind = event.ty.trim();
+            ensure!(
+                (3..=MAX_BYTES).contains(&kind.len()),
+                "unsupported Wasm event type"
+            );
+            self.contract_attributes(&format!("wasm-{kind}"), contract, &event.attributes)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn transfer(&mut self, from: &str, to: &str, coins: &str) -> Result<()> {
+        self.push("coin_spent", [("amount", coins), ("spender", from)])?;
+        self.push("coin_received", [("amount", coins), ("receiver", to)])?;
+        self.push(
+            "transfer",
+            [("amount", coins), ("recipient", to), ("sender", from)],
+        )
+    }
+
+    pub(super) fn mint(&mut self, to: &str, amount: &str) -> Result<()> {
+        let minter = module(cosmos_sdk_store::tokenfactory::STORE)?;
+        self.push("coin_received", [("amount", amount), ("receiver", &minter)])?;
+        self.push("coinbase", [("amount", amount), ("minter", &minter)])?;
+        self.transfer(&minter, to, amount)?;
+        self.push("tf_mint", [("amount", amount), ("mint_to_address", to)])
+    }
+
+    pub(super) fn burn(&mut self, msg: &MsgTransfer) -> Result<()> {
+        let token = msg.token.as_ref().context("missing transfer token")?;
+        let amount = format!("{}{}", token.amount, token.denom);
+        let burner = module(ibc_types::transfer::PORT_ID)?;
+        self.transfer(&msg.sender, &burner, &amount)?;
+        self.push(
+            "coin_spent",
+            [("amount", amount.as_str()), ("spender", &burner)],
+        )?;
+        self.push("burn", [("amount", amount.as_str()), ("burner", &burner)])
+    }
+
+    pub(super) fn packet(
+        &mut self,
+        msg: &MsgTransfer,
+        packet: &Packet,
+        connection: &str,
+    ) -> Result<()> {
+        if !self.active {
+            return Ok(());
+        }
+        let token = msg.token.as_ref().context("missing transfer token")?;
+        self.push(
+            "send_packet",
+            [
+                ("connection_id", connection),
+                ("packet_channel_ordering", "ORDER_UNORDERED"),
+                ("packet_connection", connection),
+                ("packet_data", std::str::from_utf8(&packet.data)?),
+                ("packet_data_hex", &hex::encode(&packet.data)),
+                ("packet_dst_channel", &packet.destination_channel),
+                ("packet_dst_port", &packet.destination_port),
+                ("packet_sequence", &packet.sequence.to_string()),
+                ("packet_src_channel", &packet.source_channel),
+                ("packet_src_port", &packet.source_port),
+                // transfer::send admits timestamp-only timeouts.
+                ("packet_timeout_height", "0-0"),
+                (
+                    "packet_timeout_timestamp",
+                    &packet.timeout_timestamp.to_string(),
+                ),
+            ],
+        )?;
+        self.push(
+            "ibc_transfer",
+            [
+                ("amount", token.amount.as_str()),
+                ("denom", &token.denom),
+                ("memo", &msg.memo),
+                ("receiver", &msg.receiver),
+                ("sender", &msg.sender),
+            ],
+        )
+    }
+
+    pub(super) fn taker_fee(&mut self, sender: &str, fee: &Int, denom: &str) -> Result<()> {
+        if !self.active {
+            return Ok(());
+        }
+        // An empty SDK Coins still emits all three transfer events.
+        let coins = if fee.is_zero() {
+            String::new()
+        } else {
+            format!("{fee}{denom}")
+        };
+        self.transfer(sender, &module("taker_fee_collector")?, &coins)
+    }
+
+    pub(super) fn swap(&mut self, id: u64, sender: &str, input: &str, output: &str) -> Result<()> {
+        self.push(
+            "token_swapped",
+            [
+                ("module", "gamm"),
+                ("pool_id", &id.to_string()),
+                ("sender", sender),
+                ("tokens_in", input),
+                ("tokens_out", output),
+            ],
+        )
+    }
+
+    pub(super) fn native(
+        &mut self,
+        store: &impl Store,
+        sender: &str,
+        denom: &str,
+        hop: &Hop,
+        quote: &Estimate,
+        prices: &Prices,
+    ) -> Result<()> {
+        if !self.active {
+            return Ok(());
+        }
+        self.taker_fee(sender, &quote.input().fee, denom)?;
+        let net = &quote.input().net;
+        let output = format!("{}{}", quote.output(), hop.token_out);
+        let input = match (quote, prices) {
+            (Estimate::Balancer(_), Prices::Balancer(pool)) => {
+                let input = format!("{net}{denom}");
+                self.transfer(sender, &pool.address, &input)?;
+                self.transfer(&pool.address, sender, &output)?;
+                input
+            }
+            (Estimate::Concentrated(result), Prices::Concentrated(_)) => {
+                let pool = pools::concentrated(store, hop.pool_id)?;
+                let spread = result.spread.ceil()?.truncate_int();
+                let input = format!("{}{denom}", net.checked_sub(&spread)?);
+                self.transfer(sender, &pool.address, &input)?;
+                if !spread.is_zero() {
+                    self.transfer(
+                        sender,
+                        &pool.spread_rewards_address,
+                        &format!("{spread}{denom}"),
+                    )?;
+                }
+                self.transfer(&pool.address, sender, &output)?;
+                input
+            }
+            _ => bail!("unsupported pool reply"),
+        };
+        self.swap(hop.pool_id, sender, &input, &output)
+    }
+}

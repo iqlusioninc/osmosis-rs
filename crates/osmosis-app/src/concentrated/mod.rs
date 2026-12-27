@@ -94,6 +94,18 @@ fn units(value: &Int) -> Result<BigUint> {
     Ok(value.as_bigint().magnitude() * &*DEC)
 }
 
+/// A v33 concentrated pool with no position cannot return a spot quote.
+#[derive(Debug)]
+pub(crate) struct NoPosition(u64);
+
+impl std::fmt::Display for NoPosition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "pool {} has no position", self.0)
+    }
+}
+
+impl std::error::Error for NoPosition {}
+
 struct Swap {
     direction: Direction,
     liquidity: BigUint,
@@ -117,6 +129,11 @@ impl Swap {
             (MIN_TICK - 1..=MAX_TICK).contains(&pool.current_tick),
             "tick outside supported price limits"
         );
+        // PoolHasPosition checks both fields. Zero active liquidity
+        // alone is valid between initialized ticks.
+        if price.is_zero() && pool.current_tick == 0 {
+            return Err(NoPosition(pool.id).into());
+        }
         ensure!(
             price >= tick_sqrt(MIN_TICK)? && price <= tick_sqrt(MAX_TICK)?,
             "invalid pool price"

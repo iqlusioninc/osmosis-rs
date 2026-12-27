@@ -81,7 +81,7 @@ fn verify(
             proof,
         ),
     };
-    let (remote, connection) = endpoint(store, local)?;
+    let (remote, connection, _) = endpoint(store, local)?;
     ensure!(
         remote.channel_id == counterparty,
         "packet counterparty mismatch"

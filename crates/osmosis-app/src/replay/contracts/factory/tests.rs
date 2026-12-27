@@ -35,7 +35,9 @@ fn message() -> Mint {
 fn factory_checks_the_minter_and_credits_the_adapter() -> Result<()> {
     let Fixture { before, supply } = fixture()?;
     let minted = mint(&before, POOL, &message().encode_to_vec())?;
-    let state = minted.overlay(&before);
+    assert_eq!(minted.recipient, ADAPTER);
+    assert_eq!(minted.coins, format!("10000000000000000{DENOM}"));
+    let state = minted.changes.overlay(&before);
     assert_eq!(
         balances::supply(&state, DENOM)?,
         balances::supply(&supply, DENOM)?

@@ -49,7 +49,13 @@ fn minter(store: &impl Store) -> Result<[u8; 20]> {
     Ok(address)
 }
 
-pub(super) fn mint(store: &impl Store, sender: &str, bytes: &[u8]) -> Result<Changes> {
+pub(super) struct Issued {
+    pub(super) changes: Changes,
+    pub(super) recipient: String,
+    pub(super) coins: String,
+}
+
+pub(super) fn mint(store: &impl Store, sender: &str, bytes: &[u8]) -> Result<Issued> {
     let msg: Mint = decode(bytes)?;
     ensure!(msg.sender == sender, "factory signer mismatch");
     balances::address(sender)?;
@@ -71,11 +77,12 @@ pub(super) fn mint(store: &impl Store, sender: &str, bytes: &[u8]) -> Result<Cha
             .is_none(),
         "token factory bank hook unsupported"
     );
-    let recipient = balances::address(if msg.mint_to_address.is_empty() {
+    let to = if msg.mint_to_address.is_empty() {
         sender
     } else {
         &msg.mint_to_address
-    })?;
+    };
+    let recipient = balances::address(to)?;
     // Existing base accounts exclude module accounts and do not require
     // allocating a new account number.
     tx::existing_recipient(store, &recipient)?;
@@ -83,7 +90,11 @@ pub(super) fn mint(store: &impl Store, sender: &str, bytes: &[u8]) -> Result<Cha
     let mut issued = Changes::default();
     balances::mint(store, &mut issued, &factory, denom, &value)?;
     balances::transfer(store, &mut issued, &factory, &recipient, denom, &value)?;
-    Ok(issued)
+    Ok(Issued {
+        changes: issued,
+        recipient: to.to_owned(),
+        coins: format!("{value}{denom}"),
+    })
 }
 
 #[cfg(test)]
