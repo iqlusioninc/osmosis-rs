@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Result, ensure};
-use kvdb::{BackendKind, DbOptions};
+use kvdb::{BackendKind, DbOptions, KvBackend};
 use multistore::{CommitId, PruningOptions, Store as MultiStore, StoreKind, StoreOptions};
 
 use crate::{Leaf, Neighbors, OrderedStore, STORES_V33, Store, View};
@@ -18,10 +19,10 @@ pub struct Local {
 
 impl Local {
     pub(crate) fn create(dir: &Path) -> Result<Self> {
-        Self::mount(dir, BackendKind::default())
+        Self::mount(Self::database(dir, BackendKind::default())?)
     }
 
-    fn mount(dir: &Path, backend: BackendKind) -> Result<Self> {
+    fn database(dir: &Path, backend: BackendKind) -> Result<Arc<dyn KvBackend>> {
         let db = kvdb::open_backend(
             dir,
             NAME,
@@ -30,6 +31,10 @@ impl Local {
                 ..DbOptions::default()
             },
         )?;
+        Ok(db)
+    }
+
+    fn mount(db: Arc<dyn KvBackend>) -> Result<Self> {
         let options = StoreOptions {
             pruning: PruningOptions::sdk_default(),
             node_cache_size: 256_000,
@@ -53,7 +58,13 @@ impl Local {
             anyhow::bail!("no supported application database in {}", dir.display());
         };
         ensure!(backends.next().is_none(), "multiple application databases");
-        let mut local = Self::mount(dir, backend)?;
+        Self::load(Self::database(dir, backend)?)
+    }
+
+    /// Load the latest commit from an already open, trusted database.
+    /// This checks the root metadata, not every stored key and value.
+    pub fn load(db: Arc<dyn KvBackend>) -> Result<Self> {
+        let mut local = Self::mount(db)?;
         let commit = local.store.load_latest_version()?;
         ensure!(commit.version > 0, "empty application database");
         ensure!(
