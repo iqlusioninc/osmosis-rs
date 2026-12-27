@@ -153,11 +153,17 @@ osmo restore --snapshot snapshot --output osmosis-state
 ```
 
 The restore command verifies the header at H + 1 over HTTPS. It streams the
-snapshot into a temporary directory beside the requested output, checks
+snapshot into a private directory beside the requested output, checks
 chunk and stream digests, imports all 39 IAVL stores and compares their app
 hash to that header. It also checks the Wasm and IBC client binaries against
 checksums in the restored state. The output path must be new. Keep enough
 disk space for both the input dump and the resulting database.
+
+The SDK reader in `celestia-rs` handles the format-3 framing and checks
+the compressed stream. The `gaia-verify` library validates ABCI responses
+and store proofs. Osmosis supplies its own trusted header, expected stores
+and code inventory. Linux and macOS use an exclusive rename to publish the
+database, so a directory created during restore is preserved.
 
 Subsequent `--state` queries use a trusted local directory and make no
 network requests. Opening the database checks the root metadata. It does
@@ -237,8 +243,9 @@ The verifier uses [gaia-rs](https://github.com/iqlusioninc/gaia-rs) for RPC
 decoding and state proofs. Its block follower adapts Gaia's chain-specific
 checks. [celestia-rs](https://github.com/celestiaorg/celestia-rs) supplies
 CometBFT types, light verification and SDK integer and decimal arithmetic.
-The verifier shares a pinned Celestia revision with Gaia. Persistent storage
-and arithmetic use a newer pinned Celestia revision.
+Osmosis pins a single upstream Celestia revision for application state,
+arithmetic and verification. The workspace patch keeps Gaia's verifier
+on that same revision without pulling in the Hub application registry.
 
 The offline checkpoints matched both `rpc.osmosis.zone` and
 `osmosis-rpc.publicnode.com` at capture.
