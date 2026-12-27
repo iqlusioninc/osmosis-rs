@@ -8,7 +8,7 @@ use cosmwasm_std::{
 use osmosis_state::{Changes, OrderedStore};
 use serde_json::json;
 
-use crate::replay::balances::address;
+use crate::bank;
 
 const MAX_OPERATIONS: usize = 32_768;
 const MAX_HOST_BYTES: usize = 32 << 20;
@@ -162,19 +162,11 @@ impl<'a> Host<'a> {
                 address: owner,
                 denom,
             }) => {
-                ensure!(
-                    (3..=128).contains(&denom.len()),
-                    "invalid bank denomination"
-                );
-                let key = [bank_prefix(&owner)?.as_slice(), denom.as_bytes()].concat();
-                let raw = self
-                    .base
-                    .get("bank", &key)?
-                    .unwrap_or_else(|| b"0".to_vec());
-                json!({"amount":{"denom":denom,"amount":token_amount(&raw)?}})
+                let value = bank::balance(self.base, &owner, &denom)?;
+                json!({"amount":{"denom":denom,"amount":value.to_string()}})
             }
             QueryRequest::Bank(BankQuery::AllBalances { address: owner }) => {
-                let prefix = bank_prefix(&owner)?;
+                let prefix = bank::prefix(&bank::address(&owner)?)?;
                 let end = prefix_end(&prefix)?;
                 let mut key = prefix.clone();
                 let mut balances = Vec::new();
@@ -192,7 +184,9 @@ impl<'a> Host<'a> {
                         "invalid bank iterator"
                     );
                     let denom = std::str::from_utf8(&row.key[prefix.len()..])?;
-                    balances.push(json!({"denom":denom,"amount":token_amount(&row.value)?}));
+                    balances.push(
+                        json!({"denom":denom,"amount":bank::stored_amount(&row.value)?.to_string()}),
+                    );
                     key = row.key;
                     key.push(0);
                 }
@@ -207,17 +201,4 @@ impl<'a> Host<'a> {
         self.charge(data.len())?;
         Ok(SystemResult::Ok(ContractResult::Ok(Binary::from(data))))
     }
-}
-
-fn bank_prefix(owner: &str) -> Result<Vec<u8>> {
-    let bytes = address(owner)?;
-    Ok([&[2, u8::try_from(bytes.len())?][..], &bytes].concat())
-}
-
-fn token_amount(raw: &[u8]) -> Result<String> {
-    ensure!(
-        (1..=78).contains(&raw.len()) && raw.iter().all(u8::is_ascii_digit),
-        "invalid bank amount"
-    );
-    Ok(std::str::from_utf8(raw)?.to_owned())
 }

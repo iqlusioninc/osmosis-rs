@@ -1,0 +1,179 @@
+//! SDK account, bank balance and module address encodings.
+
+use anyhow::{Result, ensure};
+use bech32::{FromBase32 as _, Variant};
+use osmosis_state::{Changes, Store};
+use sha2::{Digest as _, Sha256};
+
+use crate::codec::{Coin, amount, decode};
+use crate::fees::{Int, validate_denom};
+
+pub(crate) fn address(s: &str) -> Result<Vec<u8>> {
+    ensure!(
+        s.len() <= 90 && !s.bytes().any(|b| b.is_ascii_uppercase()),
+        "expected lowercase Osmosis address"
+    );
+    let (hrp, digits, variant) = bech32::decode(s)?;
+    ensure!(
+        hrp == "osmo" && variant == Variant::Bech32,
+        "wrong address format"
+    );
+    let addr = Vec::from_base32(&digits)?;
+    ensure!(
+        matches!(addr.len(), 20 | 32),
+        "invalid Osmosis address length"
+    );
+    Ok(addr)
+}
+
+pub(crate) fn module(name: &str) -> [u8; 20] {
+    let hash = Sha256::digest(name.as_bytes());
+    let mut out = [0; 20];
+    out.copy_from_slice(&hash[..20]);
+    out
+}
+
+pub(crate) fn prefix(owner: &[u8]) -> Result<Vec<u8>> {
+    Ok([&[2, u8::try_from(owner.len())?][..], owner].concat())
+}
+
+fn key(owner: &[u8], denom: &str) -> Result<Vec<u8>> {
+    validate_denom(denom)?;
+    let mut key = prefix(owner)?;
+    key.extend_from_slice(denom.as_bytes());
+    Ok(key)
+}
+
+/// Read an account or contract balance in base units at the store's height.
+/// Only an absent key yields a default zero. Propagate proof or storage errors.
+pub fn balance(store: &(impl Store + ?Sized), owner: &str, denom: &str) -> Result<Int> {
+    let key = key(&address(owner)?, denom)?;
+    match store.get("bank", &key)? {
+        Some(raw) => stored_amount(&raw),
+        None => Ok(Int::zero()),
+    }
+}
+
+/// The v33 SDK's BalanceValueCodec also reads pre-migration Coin
+/// values. The denomination comes from the key in either encoding.
+/// Keep this fallback local to stored balances, never transaction amounts.
+pub(crate) fn stored_amount(raw: &[u8]) -> Result<Int> {
+    if raw.first() != Some(&0x0a) {
+        return amount(raw);
+    }
+    // Two length-delimited fields, a 128-byte denom and a 256-bit amount.
+    ensure!(raw.len() <= 3 + 128 + 2 + 78, "oversized bank coin");
+    let coin: Coin = decode(raw)?;
+    ensure!(
+        (3..=128).contains(&coin.denom.len()),
+        "invalid bank coin denomination"
+    );
+    amount(&coin.amount)
+}
+
+pub(crate) fn transfer(
+    store: &impl Store,
+    changes: &mut Changes,
+    from: &[u8],
+    to: &[u8],
+    denom: &str,
+    value: &Int,
+) -> Result<()> {
+    ensure!(!value.is_negative(), "negative transfer");
+    if value.is_zero() {
+        return Ok(());
+    }
+    ensure!(from != to, "self-transfer unsupported");
+    let debit = key(from, denom)?;
+    let credit = key(to, denom)?;
+    let balance = |key: &[u8]| -> Result<Int> {
+        let Some(raw) = changes.get(store, "bank", key)? else {
+            return Ok(Int::zero());
+        };
+        stored_amount(&raw)
+    };
+    let left = balance(&debit)?.checked_sub(value)?;
+    ensure!(!left.is_negative(), "insufficient balance");
+    let received = balance(&credit)?.checked_add(value)?;
+    write(changes, debit, from, denom, left)?;
+    write(changes, credit, to, denom, received)
+}
+
+fn write(
+    changes: &mut Changes,
+    key: Vec<u8>,
+    owner: &[u8],
+    denom: &str,
+    amount: Int,
+) -> Result<()> {
+    // collections.IndexedMap updates the reverse pair even when it was
+    // already present. Each reference stores an empty, versioned leaf.
+    let owner_key = [
+        &[3][..],
+        denom.as_bytes(),
+        &[0, u8::try_from(owner.len())?],
+        owner,
+    ]
+    .concat();
+    if amount.is_zero() {
+        changes.remove("bank", key);
+        changes.remove("bank", owner_key);
+    } else {
+        changes.set("bank", key, amount.marshal());
+        changes.set("bank", owner_key, Vec::new());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Empty;
+
+    impl Store for Empty {
+        fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn missing_and_malformed_balances_are_distinct() -> Result<()> {
+        let owner = "osmo1ykzdxdwpudgy4lew7mpae9cfayk4m9lrzz3kqc";
+        assert!(balance(&Empty, owner, "uosmo")?.is_zero());
+        assert!(balance(&Empty, owner, "1uosmo").is_err());
+        assert!(balance(&Empty, &owner.to_uppercase(), "uosmo").is_err());
+        assert!(balance(&Empty, "osmo1bad", "uosmo").is_err());
+        assert!(stored_amount(&[]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn transfers_read_both_formats_and_write_plain_amounts() -> Result<()> {
+        let from = [7; 20];
+        let to = [8; 20];
+        let debit = key(&from, "uosmo")?;
+        let credit = key(&to, "uosmo")?;
+        let mut changes = Changes::default();
+        changes.set("bank", debit.clone(), b"\x0a\x04coin\x12\x041000".to_vec());
+        changes.set("bank", credit.clone(), b"47".to_vec());
+        transfer(&Empty, &mut changes, &from, &to, "uosmo", &amount(b"12")?)?;
+        assert_eq!(changes.get(&Empty, "bank", &debit)?, Some(b"988".to_vec()));
+        assert_eq!(changes.get(&Empty, "bank", &credit)?, Some(b"59".to_vec()));
+        for owner in [from, to] {
+            let index = [&b"\x03uosmo\x00\x14"[..], &owner].concat();
+            assert_eq!(changes.get(&Empty, "bank", &index)?, Some(vec![]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fallback_only_accepts_complete_coins_with_canonical_amounts() {
+        assert!(amount(b"\x0a\x04coin\x12\x041000").is_err());
+        assert!(stored_amount(b"\x0a\x04coin\x12\x04100").is_err());
+        assert!(stored_amount(b"\x0a\x04coin\x12\x0201").is_err());
+        assert!(stored_amount(b"\x0a\x04coin\x12\x02-1").is_err());
+        assert!(stored_amount(&[0x0a; 212]).is_err());
+        assert!(stored_amount(&[&b"\x0a\x04coin\x12\x4e"[..], &[b'9'; 78]].concat()).is_err());
+    }
+}

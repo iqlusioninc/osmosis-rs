@@ -173,3 +173,24 @@ fn contract_writes_stay_in_the_candidate_and_are_visible_to_later_calls() -> Res
     assert_eq!(candidate.get("wasm", b"k")?, None);
     Ok(())
 }
+
+#[test]
+fn bank_query_reads_a_legacy_coin_with_the_denom_from_the_key() -> Result<()> {
+    let owner = "osmo1terperqs85x46axyye3k533894m8ute577tnju";
+    let mut state = State::default();
+    let key = [&[2, 20][..], &address(owner)?, b"uosmo"].concat();
+    state
+        .0
+        .insert(("bank".into(), key), b"\x0a\x04coin\x12\x041000".to_vec());
+    let mut host = Host::new(&state, &[0x55; 32], false);
+    let request = serde_json::json!({"bank":{"balance":{"address":owner, "denom":"uosmo"}}});
+    let response = host.query(&serde_json::to_vec(&request)?)?;
+    let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(value)) = response else {
+        bail!("bank query failed")
+    };
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&value)?,
+        serde_json::json!({"amount":{"denom":"uosmo","amount":"1000"}})
+    );
+    Ok(())
+}

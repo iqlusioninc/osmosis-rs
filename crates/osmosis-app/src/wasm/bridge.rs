@@ -10,7 +10,7 @@ use cosmwasm_std::{Binary, ContractResult, Order, Record, SystemResult};
 use cosmwasm_vm::{BackendApi, BackendError, BackendResult, GasInfo, Querier, Storage};
 
 use super::host::Host;
-use crate::replay::balances::address;
+use crate::bank::address;
 
 // These are client execution bounds. The VM does not simulate SDK gas.
 const MULTIPLIER: u64 = 140_000;

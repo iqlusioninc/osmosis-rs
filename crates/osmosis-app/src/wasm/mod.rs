@@ -19,7 +19,7 @@ use osmosis_state::{Local, OrderedStore, Store};
 use prost::Message;
 use wasmer::{Engine, Module};
 
-use crate::replay::balances::address;
+use crate::bank::address;
 use bridge::{Api, Bridge, Finished, Request};
 use host::Host;
 
