@@ -8,6 +8,10 @@ pub use changes::{Candidate, Changes};
 pub use local::Local;
 pub use restore::{Restored, read_contract, restore};
 
+/// The SDK replacement pinned by Osmosis v33.0.0.
+pub const SDK_VERSION: cosmos_sdk_version::SdkVersion =
+    cosmos_sdk_version::SdkVersion::OsmosisV0_50_14V30;
+
 /// Reads at one state height. Only a missing key returns Ok(None).
 pub trait Store {
     /// A failed read or invalid proof must return an error.

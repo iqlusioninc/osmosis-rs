@@ -103,6 +103,14 @@ fn fixture() -> Result<(Vec<u8>, CommitId)> {
 
 #[test]
 fn restores_and_reopens_v33_state() -> Result<()> {
+    assert_eq!(
+        osmosis_state::SDK_VERSION,
+        cosmos_sdk_version::SdkVersion::OsmosisV0_50_14V30
+    );
+    assert_eq!(
+        osmosis_state::SDK_VERSION.snapshot_format(),
+        snapshots::CURRENT_FORMAT
+    );
     let (mut stream, commit) = fixture()?;
     for repeated_checksum in [false, true] {
         if repeated_checksum {

@@ -1,4 +1,4 @@
-//! Restore the v33 store set through Gaia's checked Cosmos SDK importer.
+//! Adapt v33's store list and SDK version to the shared IAVL snapshot importer.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -23,7 +23,8 @@ pub struct Restored {
 /// verified height + 1 header. Only publish the database after checking
 /// the entire snapshot, the app hash and the associated code files.
 pub fn restore(snapshot: &Path, height: i64, app_hash: &[u8], state: &Path) -> Result<Restored> {
-    let restored = gaia_state::restore_with_options(
+    let restored = gaia_state::restore_for_sdk(
+        crate::SDK_VERSION,
         snapshot,
         height,
         app_hash,
@@ -45,5 +46,5 @@ pub fn restore(snapshot: &Path, height: i64, app_hash: &[u8], state: &Path) -> R
 /// Read the bytecode for a contract referenced by the authenticated store.
 /// The caller can require a smaller limit than the snapshot import limit.
 pub fn read_contract(dir: &Path, digest: &[u8; 32], limit: usize) -> Result<Vec<u8>> {
-    gaia_state::read_code_with_limit(dir, "wasm", digest, limit)
+    cosmos_sdk_snapshots::read_code_with_limit(dir, "wasm", digest, limit)
 }

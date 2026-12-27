@@ -183,12 +183,15 @@ checksums in the restored state. The output path must be new. Keep enough
 disk space for both the input dump and the resulting database.
 
 The SDK reader in `celestia-rs` handles the format-3 framing and checks
-the compressed stream. Gaia's offline importer restores the IAVL trees,
-matches both code inventories and recomputes the app hash after reopening
-the staged database. Osmosis supplies the v33 store names, cache settings
-and trusted root. For remote state, `gaia-verify` checks the ABCI response
-and `cosmos-sdk-proofs` verifies the IAVL and multistore operations. Linux and macOS use an exclusive rename to publish the
-database, so a directory created during restore is preserved.
+the compressed stream. The IAVL adapter from Gaia feeds the shared
+`cosmos-sdk-snapshots` importer. Osmosis supplies the SDK version from
+the v33 application, its store names, cache settings and trusted root.
+The importer checks both code inventories, the persisted commit and the
+working hash after reopening the staged database. For remote state, `gaia-verify` checks the ABCI response
+and `cosmos-sdk-proofs` verifies the IAVL and multistore operations. The importer
+uses an exclusive rename to publish on Linux, macOS and Android. A
+directory created during restore is preserved. Publication on other
+platforms is unsupported.
 
 Subsequent `--state` queries use a trusted local directory and make no
 network requests. Opening the database checks the root metadata. It does
