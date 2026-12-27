@@ -9,6 +9,9 @@ mod send;
 mod swaps;
 mod twap;
 mod tx;
+mod votes;
+
+pub use votes::record_votes;
 
 use anyhow::{Context as _, Result, ensure};
 use ctypes::{Block, proto::abci::ExecTxResult};
@@ -56,7 +59,11 @@ impl Transition {
 /// Compute block writes using only the parent state and authenticated block
 /// bytes. Reject unsupported block shapes. Compare the resulting IAVL root
 /// with the next verified app hash before committing any changes.
-pub fn execute(store: &impl OrderedStore, block: &Block) -> Result<Transition> {
+pub fn execute(
+    store: &impl OrderedStore,
+    block: &Block,
+    previous: &ctypes::ValidatorSet,
+) -> Result<Transition> {
     ensure!(block.header.chain_id == "osmosis-1", "expected osmosis-1");
     ensure!(block.header.height > 1, "cannot replay genesis");
     ensure!(
@@ -69,6 +76,7 @@ pub fn execute(store: &impl OrderedStore, block: &Block) -> Result<Transition> {
     );
     let mut changes = Changes::default();
     begin::apply(store, block, &mut changes)?;
+    changes.extend(record_votes(store, block, previous)?);
     let mut receipts = Vec::new();
     let mut touched = std::collections::BTreeMap::new();
     for (index, raw) in block.data.txs.iter().enumerate() {

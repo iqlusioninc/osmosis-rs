@@ -185,7 +185,12 @@ remain. Use a checkpoint matching the resulting local height when resuming.
 Add `--trace-roots` to print proposed per-store roots to stderr.
 
 Replay currently handles some ordinary heights with stable validator sets
-and no missed votes. It supports empty blocks and up to 64 successful
+and accounts for missed votes in the Osmosis signing window. The validator
+order comes from the previous verified header. The slashing test compares
+the bitmap and counter for a missing vote at 79,255,003 with the next
+committed state. Blocks that would jail a validator remain unsupported.
+
+Replay supports empty blocks and up to 64 successful
 single-signer transactions of at most 128 KiB each. Each transaction must
 use direct secp256k1 signing, native fees and up to eight ordered messages.
 Supported messages include native uosmo sends between existing base accounts
@@ -249,6 +254,7 @@ python3 scripts/record_gamm.py https://rpc.osmosis.zone https://lcd.osmosis.zone
 python3 scripts/record_routes.py https://rpc.osmosis.zone
 python3 scripts/record_bank.py https://rpc.osmosis.zone
 python3 scripts/record_native.py https://rpc.osmosis.zone
+python3 scripts/record_slashing.py https://rpc.osmosis.zone
 ```
 
 ## License
