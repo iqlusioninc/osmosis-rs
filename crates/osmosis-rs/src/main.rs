@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use clap::{Parser, Subcommand};
-use osmosis_app::{concentrated, fees, pools};
+use osmosis_app::{fees, pools};
 use osmosis_state::{Local, View};
 use osmosis_verify::CHAIN_ID;
 use osmosis_verify::chain::{Config, Follower, Verified, now};
@@ -72,9 +72,9 @@ enum Command {
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         id: u64,
     },
-    /// Quote one concentrated liquidity pool for a non-exempt sender.
+    /// Quote one native pool for a non-exempt sender.
     Quote {
-        /// Concentrated liquidity pool ID.
+        /// Balancer, Stableswap or concentrated liquidity pool ID.
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         id: u64,
         /// Input token base denomination.
@@ -87,6 +87,21 @@ enum Command {
         #[arg(long, value_parser = amount)]
         amount: fees::Int,
         /// Treat amount as the desired output.
+        #[arg(long)]
+        exact_out: bool,
+    },
+    /// Estimate a route through up to eight distinct native pools.
+    Route {
+        /// Initial input token denomination.
+        #[arg(long)]
+        token_in: String,
+        /// Pool ID and output denomination. Repeat in trading order.
+        #[arg(long="hop", required=true, value_name="ID:DENOM",value_parser=hop)]
+        hops: Vec<pools::Hop>,
+        /// Initial gross input or, with --exact-out, the final output.
+        #[arg(long,value_parser=amount)]
+        amount: fees::Int,
+        /// Determine required input for the requested output.
         #[arg(long)]
         exact_out: bool,
     },
@@ -105,6 +120,28 @@ enum Command {
         #[arg(long)]
         exact_out: bool,
     },
+}
+
+fn hop(raw: &str) -> Result<pools::Hop> {
+    let (id, denom) = raw.split_once(':').context("expected ID:DENOM")?;
+    let pool_id = id.parse::<u64>().context("invalid pool ID")?;
+    ensure!(pool_id != 0, "pool IDs start at one");
+    ensure!(
+        (3..=128).contains(&denom.len()),
+        "invalid output denomination length"
+    );
+    Ok(pools::Hop {
+        pool_id,
+        token_out: denom.to_owned(),
+    })
+}
+
+fn trade_kind(exact_out: bool) -> pools::Kind {
+    if exact_out {
+        pools::Kind::ExactOut
+    } else {
+        pools::Kind::ExactIn
+    }
 }
 
 fn amount(s: &str) -> Result<fees::Int> {
@@ -248,25 +285,31 @@ fn query(state: &impl View, command: Command, mut result: Value) -> Result<()> {
             amount,
             exact_out,
         } => {
-            let kind = if exact_out {
-                concentrated::Kind::ExactOut
-            } else {
-                concentrated::Kind::ExactIn
-            };
-            let quote = concentrated::quote(state, id, &token_in, &token_out, &amount, kind)?;
-            result["quote"] = json!({
-                "pool_id": id,
+            let kind = trade_kind(exact_out);
+            let quote = pools::quote(state, id, &token_in, &token_out, &amount, kind)?;
+            result["quote"] = estimate(id, &token_in, &token_out, &quote);
+        }
+        Command::Route {
+            token_in,
+            hops,
+            amount,
+            exact_out,
+        } => {
+            let quotes = pools::route(state, &token_in, &hops, &amount, trade_kind(exact_out))?;
+            let first = quotes.first().context("missing first hop")?;
+            let last = quotes.last().context("missing last hop")?;
+            let mut details = Vec::with_capacity(hops.len());
+            let mut from = token_in.as_str();
+            for (hop, quote) in hops.iter().zip(&quotes) {
+                details.push(estimate(hop.pool_id, from, &hop.token_out, quote));
+                from = &hop.token_out;
+            }
+            result["route"] = json!({
                 "token_in": token_in,
-                "token_out": token_out,
-                "gross_input": quote.input.gross.to_string(),
-                "taker_fee": quote.input.fee.to_string(),
-                "net_input": quote.input.net.to_string(),
-                "spread": quote.spread.to_string(),
-                "output": quote.output.to_string(),
-                "tick": quote.tick,
-                "sqrt_price": quote.sqrt_price_decimal(),
-                "liquidity": quote.liquidity.to_string(),
-                "ticks_crossed": quote.ticks_crossed,
+                "token_out": from,
+                "gross_input": first.input().gross.to_string(),
+                "output": last.output().to_string(),
+                "hops": details,
             });
         }
         Command::Fee {
@@ -295,9 +338,69 @@ fn query(state: &impl View, command: Command, mut result: Value) -> Result<()> {
     Ok(())
 }
 
+fn estimate(id: u64, token_in: &str, token_out: &str, quote: &pools::Estimate) -> Value {
+    let mut result = json!({
+        "model": quote.model(),
+        "pool_id": id,
+        "token_in": token_in,
+        "token_out": token_out,
+        "gross_input": quote.input().gross.to_string(),
+        "taker_fee": quote.input().fee.to_string(),
+        "net_input": quote.input().net.to_string(),
+        "output": quote.output().to_string(),
+    });
+    match quote {
+        pools::Estimate::Concentrated(q) => {
+            result["spread"] = json!(q.spread.to_string());
+            result["tick"] = json!(q.tick);
+            result["sqrt_price"] = json!(q.sqrt_price_decimal());
+            result["liquidity"] = json!(q.liquidity.to_string());
+            result["ticks_crossed"] = json!(q.ticks_crossed);
+        }
+        pools::Estimate::Balancer(q) | pools::Estimate::Stableswap(q) => {
+            result["spread_factor"] = json!(q.spread_factor.to_string());
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hop_parser_keeps_the_full_denom() -> Result<()> {
+        let input = hop("1024:factory/osmo1issuer/test:v2")?;
+        assert_eq!(input.pool_id, 1024);
+        assert_eq!(input.token_out, "factory/osmo1issuer/test:v2");
+        for bad in ["", "1", "0:uosmo", "pool:uion", "1:"] {
+            assert!(hop(bad).is_err());
+        }
+        let parsed = Cli::try_parse_from([
+            "osmo",
+            "--state",
+            "db",
+            "route",
+            "--token-in",
+            "uion",
+            "--hop",
+            "2:uosmo",
+            "--hop",
+            "1:ibc/ABC",
+            "--amount",
+            "123",
+            "--exact-out",
+        ])?;
+        let Command::Route {
+            hops, exact_out, ..
+        } = parsed.command
+        else {
+            anyhow::bail!("expected route");
+        };
+        assert_eq!(hops.len(), 2);
+        assert!(exact_out);
+        Ok(())
+    }
 
     #[test]
     fn cli_selects_one_source_of_state() -> Result<()> {

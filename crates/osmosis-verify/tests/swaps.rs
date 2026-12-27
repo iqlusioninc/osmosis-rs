@@ -56,8 +56,11 @@ fn twelve_single_pool_go_estimates() -> Result<()> {
         } else {
             Kind::ExactOut
         };
-        let result = quote(&before, 1092, token_in, token_out, &amount, kind)
+        let quote = osmosis_app::pools::quote(&before, 1092, token_in, token_out, &amount, kind)
             .with_context(|| format!("case {case}"))?;
+        let osmosis_app::pools::Estimate::Concentrated(result) = quote else {
+            anyhow::bail!("expected the concentrated pool");
+        };
         if kind == Kind::ExactIn {
             assert_eq!(result.input.gross, amount);
             assert_eq!(
