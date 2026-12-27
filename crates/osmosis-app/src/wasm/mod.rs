@@ -49,7 +49,7 @@ struct History {
 }
 
 fn block_info(store: &impl Store, height: i64) -> Result<BlockInfo> {
-    let key = [&[0x50][..], &height.to_be_bytes()].concat();
+    let key = cosmos_sdk_store::staking::historical_info(crate::SDK_VERSION.store_layout(), height);
     let info = store
         .get("staking", &key)?
         .context("missing historical block context")?;

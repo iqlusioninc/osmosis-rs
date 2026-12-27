@@ -708,9 +708,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cosmos-sdk-math"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=d13b24992338b63844c9240b4fa2c4f4c3685420#d13b24992338b63844c9240b4fa2c4f4c3685420"
+dependencies = [
+ "num-bigint",
+ "num-integer",
+]
+
+[[package]]
 name = "cosmos-sdk-slashing"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=29532693c1ee1d40f4bdf9104160773e6a64f130#29532693c1ee1d40f4bdf9104160773e6a64f130"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=d13b24992338b63844c9240b4fa2c4f4c3685420#d13b24992338b63844c9240b4fa2c4f4c3685420"
 dependencies = [
  "cosmos-sdk-store",
  "cosmos-sdk-version",
@@ -719,7 +728,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-store"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=29532693c1ee1d40f4bdf9104160773e6a64f130#29532693c1ee1d40f4bdf9104160773e6a64f130"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=d13b24992338b63844c9240b4fa2c4f4c3685420#d13b24992338b63844c9240b4fa2c4f4c3685420"
 dependencies = [
  "cosmos-sdk-version",
 ]
@@ -727,7 +736,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-version"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=29532693c1ee1d40f4bdf9104160773e6a64f130#29532693c1ee1d40f4bdf9104160773e6a64f130"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=d13b24992338b63844c9240b4fa2c4f4c3685420#d13b24992338b63844c9240b4fa2c4f4c3685420"
 
 [[package]]
 name = "cosmwasm-core"
@@ -2148,8 +2157,9 @@ dependencies = [
 [[package]]
 name = "math"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=72a72f81466eddf1e15832c422040ae2e82bb297#72a72f81466eddf1e15832c422040ae2e82bb297"
+source = "git+https://github.com/zmanian/celestia-rs?rev=d9308a4380f2ecc825151e74ef623092a6d00570#d9308a4380f2ecc825151e74ef623092a6d00570"
 dependencies = [
+ "cosmos-sdk-math",
  "num-bigint",
  "num-traits",
  "serde",
@@ -2420,6 +2430,7 @@ dependencies = [
  "anyhow",
  "bech32 0.9.1",
  "celestia-proto",
+ "cosmos-sdk-math",
  "cosmos-sdk-slashing",
  "cosmos-sdk-store",
  "cosmos-sdk-version",

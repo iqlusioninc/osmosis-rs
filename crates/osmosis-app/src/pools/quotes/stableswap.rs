@@ -8,7 +8,7 @@ use num_traits::{Signed as _, Zero as _};
 
 use super::{Kind, Stableswap};
 use crate::fees::{Int, LegacyDec};
-use crate::fixed::{BIG, DEC, round_even};
+use crate::fixed::{BIG, DEC, Precision};
 use crate::pools::positive;
 
 fn unit() -> BigInt {
@@ -17,7 +17,7 @@ fn unit() -> BigInt {
 
 fn mul(x: &BigInt, y: &BigInt) -> BigInt {
     let (sign, product) = (x * y).into_parts();
-    BigInt::from_biguint(sign, round_even(product, &BIG))
+    BigInt::from_biguint(sign, Precision::Double.round_unsigned(&product))
 }
 
 // BigDec.Quo computes an extra 36 digits before banker's rounding.
@@ -27,7 +27,7 @@ fn quotient(x: &BigInt, y: &BigInt) -> Result<BigInt> {
         "invalid Stableswap ratio"
     );
     let digits = x.magnitude() * &*BIG * &*BIG / y.magnitude();
-    Ok(BigInt::from(round_even(digits, &BIG)))
+    Ok(BigInt::from(Precision::Double.round_unsigned(&digits)))
 }
 
 fn invariant(x: &BigInt, y: &BigInt, rest: &BigInt) -> BigInt {
