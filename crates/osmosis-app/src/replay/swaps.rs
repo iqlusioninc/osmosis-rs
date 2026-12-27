@@ -45,6 +45,39 @@ struct ExactIn {
     minimum_output: Vec<u8>,
 }
 
+// Both message names have identical proto fields but distinct Amino tags.
+pub(super) fn legacy_exact_in(entry: &Any) -> Result<serde_json::Value> {
+    let name = match entry.type_url.as_str() {
+        EXACT_IN => "osmosis/poolmanager/swap-exact-amount-in",
+        GAMM_EXACT_IN => "osmosis/gamm/swap-exact-amount-in",
+        _ => bail!("unsupported legacy swap type"),
+    };
+    let msg: ExactIn = decode(&entry.value)?;
+    ensure!(
+        (1..=8).contains(&msg.routes.len()),
+        "invalid swap route count"
+    );
+    let mut routes = Vec::with_capacity(msg.routes.len());
+    for hop in &msg.routes {
+        ensure!(
+            hop.pool_id != 0 && !hop.denom.is_empty(),
+            "incomplete swap route"
+        );
+        routes.push(serde_json::json!({
+            "pool_id": hop.pool_id.to_string(),
+            "token_out_denom": hop.denom,
+        }));
+    }
+    Ok(serde_json::json!({
+        "type":name,
+        "value":{
+            "sender":msg.sender,
+            "routes":routes,
+            "token_in":{"denom":msg.token_in.denom, "amount":amount(&msg.token_in.amount)?.to_string()},
+            "token_out_min_amount":amount(&msg.minimum_output)?.to_string(),
+        }
+    }))
+}
 #[derive(Clone, Message)]
 struct ExactOut {
     #[prost(string, tag = "1")]

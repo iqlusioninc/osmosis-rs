@@ -220,7 +220,10 @@ upgrades are outside this subset.
 Replay supports empty blocks and up to 64 successful
 single-signer transactions of at most 128 KiB each. Each transaction must
 use secp256k1 signing, native fees and up to eight ordered messages.
-Replay supports direct signatures and legacy Amino withdrawals.
+Replay supports direct signatures and legacy Amino signatures for
+withdrawals and exact-input swaps along a single route. The signed
+two-hop swap from block 79,255,089 checks the Amino name, memo and
+timeout height. Its fee balance is modeled in the test.
 Supported messages include native uosmo sends between existing base accounts
 and exact-input and exact-output swaps. The swap handler accepts up to eight distinct pools
 across all paths, with the following limits.
