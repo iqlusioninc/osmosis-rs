@@ -201,15 +201,17 @@ Replay supports empty blocks and up to 64 successful
 single-signer transactions of at most 128 KiB each. Each transaction must
 use direct secp256k1 signing, native fees and up to eight ordered messages.
 Supported messages include native uosmo sends between existing base accounts
-and exact-input swaps. The swap handler accepts up to eight distinct pools
+and exact-input and exact-output swaps. The swap handler accepts up to eight distinct pools
 across all paths, with the following limits.
 
 - Two-token Balancer pools must have fixed weights.
 - Concentrated liquidity swaps must stay within the active tick range.
-- Split routes must finish in the same denomination. The minimum output
-  is checked on the sum of their outputs.
+- Split routes must have the same input and output denominations. Price
+  protection applies to the total output or total input, including fees.
 
-Both the poolmanager and legacy GAMM exact-input messages work.
+The poolmanager and legacy GAMM message names work in either direction.
+At 79,255,043 the exact-output replay uses the net pool input for volume
+but includes the taker fee in the sender's payment and transaction result.
 The implementation checks
 account sequences and signatures, charges the transaction and taker fees,
 updates balances, pool state, spread rewards, tracked volume and TWAP, and
@@ -247,6 +249,7 @@ The offline checkpoints matched both `rpc.osmosis.zone` and
 | 79,255,004 | `C1C2E21915DA6464ABA3BBB88949C0E7528E33DB68EA48DC2926024E2EBF2A53` |
 | 79,255,006 | `388109C544A0727ACF4E42CA082789A41060D4D8A318372057E47878FF82B53F` |
 | 79,255,025 | `9E37CEF07B6FFE3D739E42BF936A15DCAE62EA7AF9E4434BC4CD4FF05C228B9F` |
+| 79,255,042 | `46453CC34C5C37719C87F441D60FA27425BC9647AB048B91256BB723EC0D036F` |
 | 79,255,336 | `51F2AB8F1BA13CB83925EF8E3B2D07FCE0928AC6DBC159A949AC9395F5C5B9E3` |
 | 79,255,657 | `4CAEABC6E3A4FF611C8BAFB8370DEA2C51383311A203B63B76BF0E3E91409944` |
 | 79,256,000 | `D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA` |
@@ -266,6 +269,7 @@ python3 scripts/record_bank.py https://rpc.osmosis.zone
 python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
+python3 scripts/record_exact_out.py https://rpc.osmosis.zone
 ```
 
 ## License

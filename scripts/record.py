@@ -193,9 +193,14 @@ def record_replay():
 
 def record_two_swaps():
     # Legacy MsgSwapExactAmountIn routes with the same sender and pool.
+    record_pool_3502("954c9f953ad86db9af59bad3c4e8cee597059955", (21_977_623, 21_977_711),
+                     "2026-12-27T14:14:27.150655356")
+
+
+def record_pool_3502(signer, ticks, timestamp):
     a = b"factory/osmo147h5x9pcj7lm0cttlaefx6sqq5vdfnmwfcqxkmjd7exqm9gc7grqhr75m0/alloyed/allUSDC"
     b = b"factory/osmo1z6r6qdknhgsc0zeracktgpcxf43j6sekq07nw8sxduc9lg0qjjlqfu25e3/alloyed/allBTC"
-    sender = bytes.fromhex("954c9f953ad86db9af59bad3c4e8cee597059955")
+    sender = bytes.fromhex(signer)
     fee = bytes.fromhex("f1829676db577682e944fc3493d451b67ff3e29f")
     taker = bytes.fromhex("1965852a354fe442c4477e32c049719ee44c6707")
     pool = bytes.fromhex("e01923249eee764f33880eb443e772d7d585256207f6319914e4f54bea7b87ec")
@@ -217,7 +222,7 @@ def record_two_swaps():
         ("poolmanager", b"\x023499"),
         (cl, b"\x033499"), (cl, b"\x16"),
     ]
-    for tick in (21_977_623, 21_977_711):
+    for tick in ticks:
         key = b"\x01" + (3502).to_bytes(8, "big") + b"\x06"
         inputs.append((cl, key + tick.to_bytes(8, "big") + b"\x00"))
 
@@ -226,7 +231,7 @@ def record_two_swaps():
         ("staking", history(HEIGHT + 1)),
         ("wasm", b"\x08"),
         ("protorev", b"\x0d\x0d"),
-        ("twap", b"historical_pool_index|3502|" + a + b"|" + b + b"|2026-12-27T14:14:27.150655356"),
+        ("twap", b"historical_pool_index|3502|" + a + b"|" + b + b"|" + timestamp.encode()),
     ]
     both = [
         ("downtimedetector", b"last_block_timestamp"),

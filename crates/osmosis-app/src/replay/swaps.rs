@@ -1,5 +1,5 @@
-//! Exact-input trades across native two-token pools. Each hop sees all
-//! preceding writes and sends the actual integer output to the next hop.
+//! Native swap settlement. The quote walks from the specified end of
+//! each path. Transfers and price updates always run in trading order.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,7 +11,7 @@ use prost::Message;
 use super::{Any, Coin, amount, balances, decode, read, twap::Prices, tx::Authenticated};
 use crate::concentrated::Quote;
 use crate::fees::{Int, LegacyDec};
-use crate::pools::{self, Estimate, Kind};
+use crate::pools::{self, Estimate, Hop, Kind};
 
 const CL: &str = "concentratedliquidity";
 const GAMM: &str = "gamm";
@@ -19,12 +19,18 @@ pub(super) const GAMM_EXACT_IN: &str = "/osmosis.gamm.v1beta1.MsgSwapExactAmount
 pub(super) const EXACT_IN: &str = "/osmosis.poolmanager.v1beta1.MsgSwapExactAmountIn";
 pub(super) const SPLIT_IN: &str = "/osmosis.poolmanager.v1beta1.MsgSplitRouteSwapExactAmountIn";
 
+pub(super) const GAMM_EXACT_OUT: &str = "/osmosis.gamm.v1beta1.MsgSwapExactAmountOut";
+pub(super) const EXACT_OUT: &str = "/osmosis.poolmanager.v1beta1.MsgSwapExactAmountOut";
+pub(super) const SPLIT_OUT: &str = "/osmosis.poolmanager.v1beta1.MsgSplitRouteSwapExactAmountOut";
+
+// SwapAmountInRoute and SwapAmountOutRoute have the same field numbers.
+// Field 2 is the output denom for exact input, the input for exact output.
 #[derive(Clone, Message)]
 struct Route {
     #[prost(uint64, tag = "1")]
     pool_id: u64,
     #[prost(string, tag = "2")]
-    token_out: String,
+    denom: String,
 }
 
 #[derive(Clone, Message)]
@@ -40,64 +46,125 @@ struct ExactIn {
 }
 
 #[derive(Clone, Message)]
+struct ExactOut {
+    #[prost(string, tag = "1")]
+    sender: String,
+    #[prost(message, repeated, tag = "2")]
+    routes: Vec<Route>,
+    #[prost(bytes, tag = "3")]
+    maximum_input: Vec<u8>,
+    #[prost(message, required, tag = "4")]
+    token_out: Coin,
+}
+
+#[derive(Clone, Message)]
 struct Path {
     #[prost(message, repeated, tag = "1")]
     pools: Vec<Route>,
     #[prost(bytes, tag = "2")]
-    input_amount: Vec<u8>,
+    specified: Vec<u8>,
 }
 
+impl Path {
+    fn common_end(&self, kind: Kind) -> Result<&str> {
+        let hop = match kind {
+            Kind::ExactIn => self.pools.last(),
+            Kind::ExactOut => self.pools.first(),
+        }
+        .context("empty swap path")?;
+        Ok(&hop.denom)
+    }
+
+    fn trading_order<'a>(&'a self, denom: &'a str, kind: Kind) -> Result<(&'a str, Vec<Hop>)> {
+        let first = self.pools.first().context("empty swap path")?;
+        let input = match kind {
+            Kind::ExactIn => denom,
+            Kind::ExactOut => &first.denom,
+        };
+        let mut hops = Vec::with_capacity(self.pools.len());
+        for (index, route) in self.pools.iter().enumerate() {
+            let output = match kind {
+                Kind::ExactIn => route.denom.as_str(),
+                Kind::ExactOut => self
+                    .pools
+                    .get(index + 1)
+                    .map_or(denom, |next| next.denom.as_str()),
+            };
+            hops.push(Hop {
+                pool_id: route.pool_id,
+                token_out: output.to_owned(),
+            });
+        }
+        Ok((input, hops))
+    }
+}
+
+// Both split messages carry the specified denomination and one aggregate
+// limit in the same wire positions. Single routes normalize to one path.
 #[derive(Clone, Message)]
-struct SplitIn {
+struct Split {
     #[prost(string, tag = "1")]
     sender: String,
     #[prost(message, repeated, tag = "2")]
     paths: Vec<Path>,
     #[prost(string, tag = "3")]
-    input_denom: String,
+    denom: String,
     #[prost(bytes, tag = "4")]
-    minimum_output: Vec<u8>,
+    limit: Vec<u8>,
 }
 
-impl SplitIn {
-    fn from_message(message: &Any) -> Result<Self> {
-        let trade = match message.type_url.as_str() {
-            SPLIT_IN => decode(&message.value)?,
+impl Split {
+    fn single(sender: String, pools: Vec<Route>, token: Coin, limit: Vec<u8>) -> Self {
+        Self {
+            sender,
+            paths: vec![Path {
+                pools,
+                specified: token.amount,
+            }],
+            denom: token.denom,
+            limit,
+        }
+    }
+
+    fn from_message(message: &Any) -> Result<(Self, Kind)> {
+        let (trade, kind) = match message.type_url.as_str() {
+            SPLIT_IN => (decode(&message.value)?, Kind::ExactIn),
+            SPLIT_OUT => (decode(&message.value)?, Kind::ExactOut),
             EXACT_IN | GAMM_EXACT_IN => {
                 let msg: ExactIn = decode(&message.value)?;
-                Self {
-                    sender: msg.sender,
-                    paths: vec![Path {
-                        pools: msg.routes,
-                        input_amount: msg.token_in.amount,
-                    }],
-                    input_denom: msg.token_in.denom,
-                    minimum_output: msg.minimum_output,
-                }
+                (
+                    Self::single(msg.sender, msg.routes, msg.token_in, msg.minimum_output),
+                    Kind::ExactIn,
+                )
+            }
+            EXACT_OUT | GAMM_EXACT_OUT => {
+                let msg: ExactOut = decode(&message.value)?;
+                (
+                    Self::single(msg.sender, msg.routes, msg.token_out, msg.maximum_input),
+                    Kind::ExactOut,
+                )
             }
             _ => bail!("unsupported swap message"),
         };
-        trade.validate()?;
-        Ok(trade)
+        trade.validate(kind)?;
+        Ok((trade, kind))
     }
 
-    fn validate(&self) -> Result<()> {
-        let last = self
+    fn validate(&self, kind: Kind) -> Result<()> {
+        let common = self
             .paths
             .first()
-            .and_then(|p| p.pools.last())
-            .context("empty swap path")?;
+            .context("missing swap path")?
+            .common_end(kind)?;
         let mut seen = BTreeSet::new();
         for path in &self.paths {
             ensure!(
-                path.pools
-                    .last()
-                    .is_some_and(|p| p.token_out == last.token_out),
-                "inconsistent split output"
+                path.common_end(kind)? == common,
+                "inconsistent split denomination"
             );
             ensure!(
-                amount(&path.input_amount)?.is_positive(),
-                "nonpositive split input"
+                amount(&path.specified)?.is_positive(),
+                "nonpositive swap amount"
             );
             for route in &path.pools {
                 ensure!(
@@ -112,6 +179,15 @@ impl SplitIn {
         }
         Ok(())
     }
+
+    fn check_limit(&self, kind: Kind, total: &Int) -> Result<()> {
+        let limit = amount(&self.limit)?;
+        match kind {
+            Kind::ExactIn => ensure!(total >= &limit, "minimum output not met"),
+            Kind::ExactOut => ensure!(total <= &limit, "maximum input exceeded"),
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn apply(
@@ -122,7 +198,7 @@ pub(super) fn apply(
     changes: &mut Changes,
     touched: &mut BTreeMap<u64, Prices>,
 ) -> Result<Vec<u8>> {
-    let trade = SplitIn::from_message(message)?;
+    let (trade, kind) = Split::from_message(message)?;
     ensure!(trade.sender == tx.sender, "swap signer mismatch");
     let exempt: Vec<String> = serde_json::from_slice(&read(
         store,
@@ -135,31 +211,39 @@ pub(super) fn apply(
     );
     let mut total = Int::zero();
     for path in &trade.paths {
-        let mut gross = amount(&path.input_amount)?;
-        let mut input = trade.input_denom.as_str();
-        for hop in &path.pools {
+        let (mut input, hops) = path.trading_order(&trade.denom, kind)?;
+        // A path never visits a pool twice. Quote all distinct reserves
+        // before performing transfers, even for a backwards calculation.
+        let quotes = pools::route(
+            &changes.overlay(store),
+            input,
+            &hops,
+            &amount(&path.specified)?,
+            kind,
+        )?;
+        let result = match kind {
+            Kind::ExactIn => quotes.last().context("no last hop")?.output(),
+            Kind::ExactOut => &quotes.first().context("no first hop")?.input().gross,
+        };
+        total = total.checked_add(result)?;
+        for (hop, quote) in hops.iter().zip(&quotes) {
             let mut step = Changes::default();
-            let (output, prices) = apply_hop(
+            let prices = apply_hop(
                 &changes.overlay(store),
                 &mut step,
                 &tx.address,
                 input,
                 hop,
-                &gross,
+                quote,
+                kind,
             )
             .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
             touched.insert(prices.id, prices);
             changes.extend(step);
-            gross = output;
             input = &hop.token_out;
         }
-        total = total.checked_add(&gross)?;
     }
-    // SplitRouteExactAmountIn checks the combined output, not each path.
-    ensure!(
-        total >= amount(&trade.minimum_output)?,
-        "minimum output not met"
-    );
+    trade.check_limit(kind, &total)?;
     update_protorev(store, changes, header.height)?;
     Ok(total.marshal().encode_to_vec())
 }
@@ -169,12 +253,12 @@ fn apply_hop(
     changes: &mut Changes,
     sender: &[u8],
     input: &str,
-    hop: &Route,
-    gross: &Int,
-) -> Result<(Int, Prices)> {
+    hop: &Hop,
+    quote: &Estimate,
+    kind: Kind,
+) -> Result<Prices> {
     let id = hop.pool_id;
     let output = hop.token_out.as_str();
-    let quote = pools::quote(store, id, input, output, gross, Kind::ExactIn)?;
     let net = &quote.input().net;
     let collector = balances::module("taker_fee_collector");
     balances::transfer(
@@ -185,7 +269,7 @@ fn apply_hop(
         input,
         &quote.input().fee,
     )?;
-    let (module, address, prices) = match &quote {
+    let (module, address, prices) = match quote {
         Estimate::Balancer(result) => {
             let pool = pools::update_balancer(store, changes, id, input, output, result)?;
             let address = balances::address(&pool.address)?;
@@ -228,8 +312,14 @@ fn apply_hop(
     balances::transfer(store, changes, &address, sender, output, quote.output())?;
     update_liquidity(store, changes, module, input, net, true)?;
     update_liquidity(store, changes, module, output, quote.output(), false)?;
-    update_volume(store, changes, &prices, input, gross)?;
-    Ok((quote.output().clone(), prices))
+    // RouteExactAmountOut tracks volume on the pool input before the
+    // router adds the taker fee. Exact input tracks the user payment.
+    let volume = match kind {
+        Kind::ExactIn => &quote.input().gross,
+        Kind::ExactOut => net,
+    };
+    update_volume(store, changes, &prices, input, volume)?;
+    Ok(prices)
 }
 
 fn update_liquidity(
@@ -328,12 +418,12 @@ fn update_volume(
     changes: &mut Changes,
     prices: &Prices,
     denom: &str,
-    gross: &Int,
+    volume_in: &Int,
 ) -> Result<()> {
     let id = prices.id;
-    // The keeper values the gross input at the post-trade spot price.
+    // The keeper values input at the post-trade spot price.
     let generated = if denom == "uosmo" {
-        gross.clone()
+        volume_in.clone()
     } else {
         let route = format!("\x02\x02uosmo|{denom}");
         let Some(pair) = store.get("protorev", route.as_bytes())? else {
@@ -347,7 +437,7 @@ fn update_volume(
         } else {
             Prices::concentrated(&pools::concentrated(store, reference)?)?.osmo_spot(denom)?
         };
-        price.checked_mul_int(gross)?.truncate_int()
+        price.checked_mul_int(volume_in)?.truncate_int()
     };
     let key = format!("\x03|{id}|").into_bytes();
     let mut volume: Volume = decode(&read(store, "poolmanager", &key)?)?;
@@ -385,38 +475,71 @@ mod tests {
     fn hop(id: u64, output: &str) -> Route {
         Route {
             pool_id: id,
-            token_out: output.to_owned(),
+            denom: output.to_owned(),
         }
     }
 
     #[test]
     fn split_paths_must_be_nonempty_and_agree_on_output() -> Result<()> {
-        let mut trade = SplitIn {
+        let mut trade = Split {
             sender: String::new(),
             paths: vec![],
-            input_denom: "uion".into(),
-            minimum_output: b"1".to_vec(),
+            denom: "uion".into(),
+            limit: b"1".to_vec(),
         };
-        assert!(trade.validate().is_err());
+        assert!(trade.validate(Kind::ExactIn).is_err());
         trade.paths.push(Path {
             pools: vec![hop(2, "uosmo"), hop(1, "uatom")],
-            input_amount: b"15".to_vec(),
+            specified: b"15".to_vec(),
         });
-        trade.validate()?;
+        trade.validate(Kind::ExactIn)?;
         trade.paths.push(Path {
             pools: vec![hop(6, "uosmo")],
-            input_amount: b"1".to_vec(),
+            specified: b"1".to_vec(),
         });
-        assert!(trade.validate().is_err());
+        assert!(trade.validate(Kind::ExactIn).is_err());
         trade.paths[1].pools = vec![hop(6, "uatom")];
-        trade.validate()?;
+        trade.validate(Kind::ExactIn)?;
         trade.paths[1].pools = vec![hop(1, "uatom")];
-        assert!(trade.validate().is_err());
+        assert!(trade.validate(Kind::ExactIn).is_err());
         trade.paths[1].pools.clear();
-        assert!(trade.validate().is_err());
+        assert!(trade.validate(Kind::ExactIn).is_err());
         trade.paths[1].pools = vec![hop(6, "uatom")];
-        trade.paths[1].input_amount = b"0".to_vec();
-        assert!(trade.validate().is_err());
+        trade.paths[1].specified = b"0".to_vec();
+        assert!(trade.validate(Kind::ExactIn).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn exact_output_routes_share_an_input_and_include_the_fee_in_the_limit() -> Result<()> {
+        let mut trade = Split {
+            sender: String::new(),
+            paths: vec![
+                Path {
+                    pools: vec![hop(2, "uion"), hop(1, "uosmo")],
+                    specified: b"5".to_vec(),
+                },
+                Path {
+                    pools: vec![hop(6, "uion")],
+                    specified: b"9".to_vec(),
+                },
+            ],
+            denom: "uatom".into(),
+            limit: b"25".to_vec(),
+        };
+        trade.validate(Kind::ExactOut)?;
+        let (input, hops) = trade.paths[0].trading_order(&trade.denom, Kind::ExactOut)?;
+        assert_eq!(input, "uion");
+        assert_eq!(hops[0].token_out, "uosmo");
+        assert_eq!(hops[1].token_out, "uatom");
+        trade.check_limit(Kind::ExactOut, &Int::from_u64(25))?;
+        assert!(
+            trade
+                .check_limit(Kind::ExactOut, &Int::from_u64(26))
+                .is_err()
+        );
+        trade.paths[1].pools[0].denom = "uatom".into();
+        assert!(trade.validate(Kind::ExactOut).is_err());
         Ok(())
     }
 }
