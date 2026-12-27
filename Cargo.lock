@@ -1662,6 +1662,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ibc-types"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=93e4421cc61f0a79162f7e6b195feae1ea23b012#93e4421cc61f0a79162f7e6b195feae1ea23b012"
+dependencies = [
+ "celestia-proto",
+ "hash",
+]
+
+[[package]]
 name = "ics23"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2375,6 +2384,7 @@ dependencies = [
  "cosmwasm-vm",
  "ctypes",
  "hex",
+ "ibc-types",
  "light",
  "math",
  "num-bigint",

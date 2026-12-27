@@ -23,6 +23,7 @@ bech32.workspace = true
 celestia-proto.workspace = true
 ctypes.workspace = true
 hex.workspace = true
+ibc-types.workspace = true
 light.workspace = true
 math.workspace = true
 num-bigint.workspace = true
