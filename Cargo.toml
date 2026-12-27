@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/osmosis-app", "crates/osmosis-verify", "crates/osmosis-rs"]
+members = ["crates/osmosis-state", "crates/osmosis-app", "crates/osmosis-verify", "crates/osmosis-rs"]
 default-members = ["crates/osmosis-rs"]
 
 [workspace.package]
@@ -25,14 +25,26 @@ panic = "warn"
 # Match the exact Celestia revision used by gaia-verify so the types interoperate.
 ctypes = { git = "https://github.com/celestiaorg/celestia-rs", rev = "21c945d7e4299c321490eeac7faf418d7c305dee" }
 light = { git = "https://github.com/celestiaorg/celestia-rs", rev = "21c945d7e4299c321490eeac7faf418d7c305dee" }
-math = { git = "https://github.com/celestiaorg/celestia-rs", rev = "21c945d7e4299c321490eeac7faf418d7c305dee" }
+# Keep persistent state on the revision with IAVL separator validation.
+# The RPC client above must continue to share its types with gaia-verify.
+iavl = { git = "https://github.com/celestiaorg/celestia-rs", rev = "0391ebb7931df8b51ed67b1ca7beb624f0e08ed5" }
+kvdb = { git = "https://github.com/celestiaorg/celestia-rs", rev = "0391ebb7931df8b51ed67b1ca7beb624f0e08ed5" }
+multistore = { git = "https://github.com/celestiaorg/celestia-rs", rev = "0391ebb7931df8b51ed67b1ca7beb624f0e08ed5" }
+snapshots = { git = "https://github.com/celestiaorg/celestia-rs", rev = "0391ebb7931df8b51ed67b1ca7beb624f0e08ed5" }
+math = { git = "https://github.com/celestiaorg/celestia-rs", rev = "0391ebb7931df8b51ed67b1ca7beb624f0e08ed5" }
 gaia-verify = { git = "https://github.com/iqlusioninc/gaia-rs", rev = "7190ed8ea742b3a3b642dac296d34b006eacf349" }
+osmosis-state = { path = "crates/osmosis-state" }
 osmosis-app = { path = "crates/osmosis-app" }
 osmosis-verify = { path = "crates/osmosis-verify" }
 anyhow = "1"
+base64 = "0.23"
+ics23 = "0.12"
 clap = { version = "4", features = ["derive"] }
 hex = "0.4"
 prost = "0.13"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+flate2 = "1"
+sha2 = "0.10"
+tempfile = "3"

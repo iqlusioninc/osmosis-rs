@@ -2,6 +2,7 @@
 
 use anyhow::{Context as _, Result};
 use osmosis_app::{fees, pools};
+use osmosis_state::OrderedStore as _;
 use osmosis_verify::chain::{Config, Follower, Time};
 use osmosis_verify::source::Source;
 use osmosis_verify::state::State;
@@ -200,5 +201,38 @@ fn invalid_proof_cannot_select_the_default_fee() -> Result<()> {
             .pointer_mut(pointer)
             .context("missing recording field")? = original;
     }
+    Ok(())
+}
+
+#[test]
+fn proved_gap_contains_both_adjacent_pool_records() -> Result<()> {
+    let rpc = Recorded::load()?;
+    let block = rpc.start()?.advance(&rpc, NOW)?;
+    let state = State::new(&rpc, &block);
+    let key = |id: u64| [&[2][..], &id.to_be_bytes()].concat();
+    let neighbors = state.neighbors("gamm", &key(1136))?;
+    assert_eq!(neighbors.left.context("left pool")?.key, key(1132));
+    assert_eq!(neighbors.right.context("right pool")?.key, key(1137));
+    assert!(state.neighbors("gamm", &key(1)).is_err());
+    Ok(())
+}
+
+#[test]
+fn rejects_a_changed_neighbor_leaf() -> Result<()> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use prost::Message as _;
+    let mut rpc = Recorded::load()?;
+    let block = rpc.start()?.advance(&rpc, NOW)?;
+    let path = "/abci_query?path=%22/store/gamm/key%22&data=0x020000000000000470&height=79256000&prove=true";
+    let data = &mut rpc.0[path]["response"]["proofOps"]["ops"][0]["data"];
+    let raw = STANDARD.decode(data.as_str().context("missing proof")?)?;
+    let mut proof = ics23::CommitmentProof::decode(raw.as_slice())?;
+    let Some(ics23::commitment_proof::Proof::Nonexist(gap)) = &mut proof.proof else {
+        anyhow::bail!("expected a gap")
+    };
+    gap.right.as_mut().context("right leaf")?.value.push(0);
+    *data = json!(STANDARD.encode(proof.encode_to_vec()));
+    let key = [&[2][..], &1136u64.to_be_bytes()].concat();
+    assert!(State::new(&rpc, &block).neighbors("gamm", &key).is_err());
     Ok(())
 }

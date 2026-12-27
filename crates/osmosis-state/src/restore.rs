@@ -1,0 +1,192 @@
+//! Import IAVL nodes and the two Osmosis snapshot extensions.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Read as _;
+use std::path::Path;
+
+use anyhow::{Context as _, Result, anyhow, ensure};
+use flate2::bufread::GzDecoder;
+use multistore::CommitId;
+use prost::Message as _;
+use sha2::{Digest as _, Sha256};
+use snapshots::proto::snapshot_item::Item;
+
+use crate::{Local, stream::Items};
+
+const CODE_EXTENSIONS: [&str; 2] = ["08-wasm", "wasm"];
+const MAX_CODE_BYTES: u64 = 64 << 20;
+const MAX_PENDING_SUBTREES: usize = 128;
+
+/// Contents installed by a successful restore.
+#[derive(Debug)]
+pub struct Restored {
+    /// The height and app hash authenticated by the caller.
+    pub commit: CommitId,
+    /// Counts include inner nodes and leaves.
+    pub nodes: BTreeMap<String, u64>,
+    /// Number of distinct binaries in each code extension.
+    pub codes: BTreeMap<String, usize>,
+}
+
+/// Restore an unpacked SDK format-3 snapshot. Supply the app hash from a
+/// verified height + 1 header. Only publish the database after checking
+/// the entire snapshot, the app hash and the associated code files.
+pub fn restore(snapshot: &Path, height: i64, app_hash: &[u8], state: &Path) -> Result<Restored> {
+    ensure!(height > 0, "invalid snapshot height");
+    ensure!(app_hash.len() == 32, "invalid app hash");
+    ensure!(!state.try_exists()?, "{} already exists", state.display());
+    let parent = state.parent().context("state directory needs a parent")?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    let staging = tempfile::Builder::new()
+        .prefix(".osmosis-restore-")
+        .tempdir_in(parent)?;
+    let result = restore_into(snapshot, height, app_hash, staging.path())?;
+    ensure!(
+        !state.try_exists()?,
+        "{} appeared during restore",
+        state.display()
+    );
+    fs::rename(staging.path(), state)?;
+    // The directory now belongs to the caller under its final name.
+    let _ = staging.keep();
+    Ok(result)
+}
+
+fn restore_into(snapshot: &Path, height: i64, app_hash: &[u8], dir: &Path) -> Result<Restored> {
+    let mut items = Items::open(snapshot, height)?;
+    let mut local = Local::create(dir)?;
+    let mut restorer = local.store.restore(height)?;
+    let mut nodes: BTreeMap<String, u64> = BTreeMap::new();
+    let mut codes: BTreeMap<String, BTreeSet<[u8; 32]>> = BTreeMap::new();
+    let mut current = None;
+    let mut pending = 0usize;
+
+    while let Some(item) = items.next()? {
+        match item {
+            Item::Store(s) => {
+                ensure!(codes.is_empty(), "store after an extension");
+                restorer.start_store(&s.name)?;
+                nodes.insert(s.name.clone(), 0);
+                current = Some(s.name);
+                pending = 0;
+            }
+            Item::Iavl(node) => {
+                ensure!(codes.is_empty(), "IAVL node in a code extension");
+                let count = current
+                    .as_ref()
+                    .and_then(|name| nodes.get_mut(name))
+                    .context("node before store")?;
+                // A post-order traversal holds at most one completed left
+                // subtree per ancestor plus the current leaf.
+                if node.height == 0 {
+                    pending += 1;
+                    ensure!(
+                        pending <= MAX_PENDING_SUBTREES,
+                        "excessive IAVL stack depth"
+                    );
+                } else {
+                    ensure!(node.height > 0 && pending >= 2, "invalid inner node");
+                    ensure!(node.value.is_empty(), "unexpected inner value");
+                    pending -= 1;
+                }
+                restorer.add_node(iavl::ExportNode {
+                    key: node.key,
+                    value: node.value,
+                    version: node.version,
+                    height: i8::try_from(node.height)?,
+                })?;
+                *count += 1;
+            }
+            Item::Extension(ext) => {
+                ensure!(
+                    CODE_EXTENSIONS.contains(&ext.name.as_str()) && ext.format == 1,
+                    "unknown snapshot extension {} format {}",
+                    ext.name,
+                    ext.format
+                );
+                ensure!(
+                    !codes.contains_key(&ext.name),
+                    "duplicate extension {}",
+                    ext.name
+                );
+                fs::create_dir(dir.join(&ext.name))?;
+                codes.insert(ext.name.clone(), BTreeSet::new());
+                current = Some(ext.name);
+            }
+            Item::ExtensionPayload(payload) => {
+                let name = current.as_ref().context("payload before extension")?;
+                let seen = codes
+                    .get_mut(name)
+                    .context("extension payload in a store")?;
+                let code = decode_code(&payload.payload)?;
+                let hash: [u8; 32] = Sha256::digest(&code).into();
+                ensure!(seen.insert(hash), "duplicate {name} code");
+                fs::write(dir.join(name).join(hex::encode(hash)), code)?;
+            }
+        }
+    }
+    let commit = restorer.finish()?;
+    ensure!(
+        commit.hash == app_hash,
+        "snapshot app hash mismatch at {height}, got {}",
+        hex::encode_upper(commit.hash)
+    );
+    let mut counts = BTreeMap::new();
+    for name in CODE_EXTENSIONS {
+        let found = codes.remove(name).unwrap_or_default();
+        ensure!(
+            found == code_hashes(&local, name)?,
+            "{name} code does not match committed state"
+        );
+        counts.insert(name.to_owned(), found.len());
+    }
+    Ok(Restored {
+        commit,
+        nodes,
+        codes: counts,
+    })
+}
+
+fn decode_code(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut input = GzDecoder::new(bytes);
+    let mut code = Vec::new();
+    input
+        .by_ref()
+        .take(MAX_CODE_BYTES + 1)
+        .read_to_end(&mut code)?;
+    ensure!(
+        !code.is_empty() && code.len() as u64 <= MAX_CODE_BYTES,
+        "invalid code size"
+    );
+    ensure!(input.into_inner().is_empty(), "extra bytes after code");
+    Ok(code)
+}
+
+fn code_hashes(local: &Local, name: &str) -> Result<BTreeSet<[u8; 32]>> {
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct CodeInfo {
+        #[prost(bytes, tag = "1")]
+        code_hash: Vec<u8>,
+    }
+    // The wasmd CodeInfo maps a numeric ID to a checksum. IBC uses
+    // the checksum itself as the key after the one-byte prefix.
+    let prefix = u8::from(name == "wasm");
+    let tree = local.store.get_store(name)?.tree();
+    tree.iter(Some(&[prefix]), Some(&[prefix + 1]))
+        .map(|entry| {
+            let entry = entry?;
+            let hash = if name == "wasm" {
+                CodeInfo::decode(entry.value.as_slice())?.code_hash
+            } else {
+                entry.key[1..].to_vec()
+            };
+            hash.try_into()
+                .map_err(|_| anyhow!("invalid {name} checksum"))
+        })
+        .collect()
+}
