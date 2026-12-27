@@ -15,6 +15,7 @@ workspace = true
 wasm = ["dep:cosmwasm-std", "dep:cosmwasm-vm", "dep:wasmer"]
 
 [dependencies]
+cosmos-sdk-types.workspace = true
 cosmos-sdk-math.workspace = true
 cosmos-sdk-slashing.workspace = true
 cosmos-sdk-store.workspace = true
@@ -36,7 +37,6 @@ num-traits.workspace = true
 osmosis-state.workspace = true
 prost.workspace = true
 prost-types.workspace = true
-regex.workspace = true
 ripemd.workspace = true
 sdk.workspace = true
 secp256k1.workspace = true

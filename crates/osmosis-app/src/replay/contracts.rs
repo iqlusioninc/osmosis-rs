@@ -114,11 +114,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         tx::existing_recipient(&self.changes.overlay(self.store), &to)?;
         let mut previous = "";
         for coin in funds {
-            fees::validate_denom(&coin.denom)?;
-            ensure!(
-                coin.denom.as_str() > previous,
-                "duplicate or unordered denomination"
-            );
+            fees::validate_next(previous, &coin.denom)?;
             ensure!(!coin.amount.is_zero(), "zero transfer");
             let value = amount(coin.amount.to_string().as_bytes())?;
             balances::transfer(self.store, self.changes, &from, &to, &coin.denom, &value)?;
