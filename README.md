@@ -196,6 +196,13 @@ order comes from the previous verified header. The slashing test compares
 the bitmaps and counters for a new absence and an expired miss at
 79,255,003 with the next committed state. Blocks that would jail a validator remain unsupported.
 
+Every 50th block distributes accumulated fees using the prior validator
+set, including absent voters. Replay uses the shared SDK decimal coin
+operations for power shares, commission and community pool rounding.
+The recording at 79,270,450 checks the bank writes, community pool and
+all three reward records for each of the 30 validators. The collector
+can hold up to 32 denominations in this implementation.
+
 For IBC, replay supports Tendermint client updates from the latest stored
 consensus height to a higher one. It verifies the remote signed header and
 validator sets, records the new consensus state and host metadata, and
@@ -223,7 +230,7 @@ account sequences and signatures, charges the transaction and taker fees,
 updates balances, pool state, spread rewards, tracked volume and TWAP, and
 applies a subset of the begin-block writes.
 
-Distribution intervals, validator changes, arbitrage, contract execution
+Validator changes, arbitrage, contract execution
 and many other transitions are outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
 response bytes and gas wanted with authenticated transaction results. It
@@ -260,6 +267,7 @@ The offline checkpoints matched both `rpc.osmosis.zone` and
 | 79,255,336 | `51F2AB8F1BA13CB83925EF8E3B2D07FCE0928AC6DBC159A949AC9395F5C5B9E3` |
 | 79,255,657 | `4CAEABC6E3A4FF611C8BAFB8370DEA2C51383311A203B63B76BF0E3E91409944` |
 | 79,256,000 | `D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA` |
+| 79,270,449 | `FAC64C97AEC5F74E3D45693F2F289E210291ECDC4D61D8F64082A314227B11DC` |
 
 Only the offline tests use a fixed clock. The Go JSON responses are comparison
 data and never supply inputs to the verifier.
@@ -277,6 +285,7 @@ python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_exact_out.py https://rpc.osmosis.zone
+python3 scripts/record_rewards.py https://rpc.osmosis.zone
 ```
 
 ## License

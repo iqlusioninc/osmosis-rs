@@ -31,6 +31,8 @@ kvdb = { git = "https://github.com/celestiaorg/celestia-rs", rev = "a877bca2edb0
 multistore = { git = "https://github.com/celestiaorg/celestia-rs", rev = "a877bca2edb013c3f97de270e935323253782772" }
 snapshots = { git = "https://github.com/celestiaorg/celestia-rs", rev = "a877bca2edb013c3f97de270e935323253782772" }
 math = { git = "https://github.com/celestiaorg/celestia-rs", rev = "a877bca2edb013c3f97de270e935323253782772" }
+celestia-proto = { git = "https://github.com/celestiaorg/celestia-rs", rev = "a877bca2edb013c3f97de270e935323253782772" }
+sdk = { git = "https://github.com/celestiaorg/celestia-rs", rev = "a877bca2edb013c3f97de270e935323253782772" }
 gaia-verify = { git = "https://github.com/iqlusioninc/gaia-rs", rev = "8efa851b1362f7747d438147fd4d8181499aa050" }
 osmosis-state = { path = "crates/osmosis-state" }
 osmosis-app = { path = "crates/osmosis-app" }
