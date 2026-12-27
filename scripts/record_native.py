@@ -44,7 +44,7 @@ def main():
         ("poolmanager", b"\x021093"),
         ("concentratedliquidity", b"\x16"),
         ("concentratedliquidity", b"\x01" + (1093).to_bytes(8, "big")
-         + b"\x06" + (955349).to_bytes(8, "big") + b"\x00"),
+         + b"\x06" + (9_553_496).to_bytes(8, "big") + b"\x00"),
     }
     for height, (pool, token, sender_hex) in enumerate(BLOCKS, HEIGHT + 1):
         sender = bytes.fromhex(sender_hex)
