@@ -98,6 +98,13 @@ pub fn execute(
             let value = {
                 let parent = changes.overlay(store);
                 match message.type_url.as_str() {
+                    rewards::withdraw::WITHDRAW => rewards::withdraw::apply(
+                        &parent,
+                        block.header.height,
+                        &tx,
+                        &message.value,
+                        &mut writes,
+                    )?,
                     ibc::UPDATE => ibc::apply(
                         &parent,
                         &block.header,

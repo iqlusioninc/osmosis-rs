@@ -1,6 +1,8 @@
 //! Osmosis app/distrmodule invokes SDK allocation every 50 blocks.
 //! Keep the arithmetic in Celestia's sdk::dec_coins and math crates.
 
+pub(super) mod withdraw;
+
 use anyhow::{Context as _, Result, ensure};
 use bech32::{FromBase32 as _, Variant};
 use celestia_proto::cosmos::distribution::v1beta1::{

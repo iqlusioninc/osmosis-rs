@@ -421,3 +421,33 @@ fn distributes_fees_over_the_previous_validator_set() -> Result<()> {
     );
     check_writes(changes, &after, 99, 2, 4)
 }
+
+#[test]
+fn withdraws_from_two_validators_in_message_order() -> Result<()> {
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "fixtures/withdraw-79271441.json"
+    ))?);
+    let height = 79_271_441;
+    let hash = hex::decode("0C9E7F7F4D267916BE04EA0C4FDA96CD2DF61A9702605FB0C661E94B51F2863C")?;
+    let now = Time::from_unix(1_798_394_220, 0);
+    let mut follower = Follower::new(&rpc, height, &hash, Config::default())?;
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let before = Before(&rpc, height);
+    let state = State::new(&before, &block);
+    let transition = replay::execute(&state, block.block(), block.previous_validators())?;
+    // The signed results contain 70,220 and 59,044 uosmo in that order.
+    // Prove both the credited bank balance net of fees and the two closed
+    // reward periods against the state committed by the following header.
+    transition.check_results(next.previous_results())?;
+    let changes = &transition.changes;
+    let after = State::new(&rpc, &next);
+    assert_eq!(
+        changes
+            .iter()
+            .filter(|(s, _, v)| *s == "distribution" && v.is_none())
+            .count(),
+        2
+    );
+    check_writes(changes, &after, 25, 3, 6)
+}
