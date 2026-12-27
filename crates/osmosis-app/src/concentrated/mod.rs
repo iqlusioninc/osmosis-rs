@@ -1,12 +1,13 @@
 //! Read-only v33 concentrated liquidity quotes, including pool manager fees.
 //!
-//! Only complete single-pool fills are returned. Crossing a tick changes
-//! the active liquidity for the next step. It never mutates the store.
+//! Quotes require complete fills. The ProtoRev bound stops at a tick limit.
+//! Crossing a tick changes the active liquidity for the next step. These
+//! calculations leave the underlying store unchanged.
 
 mod math;
 mod tick;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use num_bigint::{BigInt, BigUint};
 use num_integer::Integer as _;
 use num_traits::{One as _, Zero as _};
@@ -134,12 +135,33 @@ impl Swap {
         })
     }
 
-    fn run(&mut self, store: &impl OrderedStore, pool_id: u64, kind: Kind) -> Result<()> {
-        let mut stalled = 0;
-        let limit = tick_sqrt(match self.direction {
+    fn price_limit(&self) -> Result<BigUint> {
+        tick_sqrt(match self.direction {
             Direction::Decreasing => MIN_TICK,
             Direction::Increasing => MAX_TICK,
-        })?;
+        })
+    }
+
+    fn step(&self, index: i64, limit: &BigUint, kind: Kind) -> Result<(BigUint, math::Step)> {
+        let boundary = tick_sqrt(index)?;
+        let target = match self.direction {
+            Direction::Decreasing => (&boundary).max(limit),
+            Direction::Increasing => (&boundary).min(limit),
+        };
+        let step = Bucket {
+            direction: self.direction,
+            liquidity: &self.liquidity,
+            price: &self.price,
+            target,
+            spread: &self.fee,
+        }
+        .swap(kind, &self.remaining)?;
+        Ok((boundary, step))
+    }
+
+    fn run(&mut self, store: &impl OrderedStore, pool_id: u64, kind: Kind) -> Result<()> {
+        let mut stalled = 0;
+        let limit = self.price_limit()?;
         for _ in 0..MAX_STEPS {
             if self.remaining <= BigUint::one() {
                 return Ok(());
@@ -148,20 +170,9 @@ impl Swap {
                 self.price != limit,
                 "reached the price limit before filling the order"
             );
-            let next = Tick::next(store, pool_id, self.tick, self.direction)?;
-            let boundary = tick_sqrt(next.index)?;
-            let target = match self.direction {
-                Direction::Decreasing => (&boundary).max(&limit),
-                Direction::Increasing => (&boundary).min(&limit),
-            };
-            let step = Bucket {
-                direction: self.direction,
-                liquidity: &self.liquidity,
-                price: &self.price,
-                target,
-                spread: &self.fee,
-            }
-            .swap(kind, &self.remaining)?;
+            let next = Tick::next(store, pool_id, self.tick, self.direction)?
+                .with_context(|| format!("no further initialized tick in pool {pool_id}"))?;
+            let (boundary, step) = self.step(next.index, &limit, kind)?;
             let no_progress = match kind {
                 Kind::ExactIn => step.input.is_zero(),
                 Kind::ExactOut => step.output.is_zero(),
@@ -197,6 +208,65 @@ impl Swap {
         );
         Ok(())
     }
+}
+
+/// The v33 ProtoRev search bound for one concentrated pool. Walk up to
+/// ten initialized ticks in the direction of the input token, limited by
+/// the pool's bank balance of the other token. Return input (rounded up
+/// with pool spread) and output (rounded down) in base units. The protocol
+/// estimates these trades without the poolmanager taker fee.
+pub fn max_input_for_ticks(
+    store: &impl OrderedStore,
+    pool_id: u64,
+    token_in: &str,
+    max_ticks: u64,
+) -> Result<(Int, Int)> {
+    ensure!(pool_id > 0, "pool ID must be positive");
+    ensure!((1..=10).contains(&max_ticks), "invalid ProtoRev tick limit");
+    let pool = pools::concentrated(store, pool_id)?;
+    let (direction, token_out) = if token_in == pool.token0 {
+        (Direction::Decreasing, &pool.token1)
+    } else if token_in == pool.token1 {
+        (Direction::Increasing, &pool.token0)
+    } else {
+        bail!("pool {pool_id} does not trade {token_in}");
+    };
+    let balance = crate::bank::balance(store, &pool.address, token_out)?;
+    if balance.is_zero() {
+        return Ok((Int::zero(), Int::zero()));
+    }
+    let available = units(&balance)?;
+    let mut swap = Swap::new(&pool, direction, available.clone())?;
+    let limit = swap.price_limit()?;
+    for _ in 0..max_ticks {
+        if swap.remaining.is_zero() || swap.price == limit {
+            break;
+        }
+        let Some(next) = Tick::next(store, pool_id, swap.tick, direction)? else {
+            break;
+        };
+        let (boundary, step) = swap.step(next.index, &limit, Kind::ExactOut)?;
+        ensure!(
+            step.output <= swap.remaining,
+            "step exceeded output balance"
+        );
+        let stalled = step.output.is_zero();
+        swap.remaining -= step.output;
+        swap.calculated += step.input + step.spread;
+        if step.price == boundary {
+            (swap.tick, swap.liquidity) = next.cross(&swap.liquidity, direction)?;
+        }
+        swap.price = step.price;
+        // ComputeMaxInAmtGivenMaxTicksCrossed stops on a zero output,
+        // including a boundary with no liquidity.
+        if stalled {
+            break;
+        }
+    }
+    Ok((
+        Int::from_bigint(swap.calculated.div_ceil(&DEC).into())?,
+        Int::from_bigint(((available - swap.remaining) / &*DEC).into())?,
+    ))
 }
 
 /// Estimate a full swap by a non-exempt sender using the directional taker

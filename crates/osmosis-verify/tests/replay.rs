@@ -467,3 +467,74 @@ fn withdraws_from_two_validators_in_message_order() -> Result<()> {
     );
     check_writes(changes, &after, 25, 3, 6)
 }
+
+fn return_headers() -> Result<(Recording, Verified, Verified)> {
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "fixtures/limits-79255110.json"
+    ))?);
+    let anchor = hex::decode("95EE6B28C8EE82D05E12DEB5B5709AA43F7ACF140BA0BC8D63FA6FDEAE80CF83")?;
+    let mut follower = Follower::new(&rpc, 79_255_110, &anchor, Config::default())?;
+    let now = Time::from_unix(1_798_380_300, 0);
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    Ok((rpc, block, next))
+}
+
+#[test]
+fn authenticate_the_return_transfer_fixture_on_both_sides_of_the_block() -> Result<()> {
+    type Record = (String, String, Option<String>);
+    let (rpc, block, next) = return_headers()?;
+    let fixture: std::collections::BTreeMap<String, Vec<Record>> = serde_json::from_str(
+        include_str!("../../osmosis-app/tests/fixtures/return-79255111.json"),
+    )?;
+    for (label, header, count) in [("parent", &block, 23), ("expected", &next, 8)] {
+        let state = State::new(&rpc, header);
+        let entries = fixture.get(label).context("missing transfer records")?;
+        assert_eq!(entries.len(), count);
+        for (store, key, value) in entries {
+            let expected = value.as_ref().map(hex::decode).transpose()?;
+            assert_eq!(
+                state.get(store, &hex::decode(key)?)?,
+                expected,
+                "{label}: {store}/{key}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn protorev_limits_follow_proven_ticks_and_require_valid_reserves() -> Result<()> {
+    use osmosis_app::concentrated::max_input_for_ticks;
+    let (mut rpc, block, _) = return_headers()?;
+    let state = State::new(&rpc, &block);
+    let tia = "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4";
+    // Independent integer arithmetic over the recorded boundary prices and
+    // liquidity changes. The first and fifth ticks test both directions.
+    for (denom, steps, input, output) in [
+        ("uosmo", 1, 5_787_137_855, 127_799_546),
+        ("uosmo", 5, 57_236_978_114, 877_118_620),
+        (tia, 1, 83_879_804, 3_498_058_767),
+        (tia, 5, 461_923_895, 16_955_524_239),
+    ] {
+        let (required, available) = max_input_for_ticks(&state, 1464, denom, steps)?;
+        assert_eq!(required.to_u64(), Some(input));
+        assert_eq!(available.to_u64(), Some(output));
+    }
+    assert!(max_input_for_ticks(&state, 1464, "uosmo", 0).is_err());
+    assert!(max_input_for_ticks(&state, 1464, "uosmo", 11).is_err());
+    assert!(max_input_for_ticks(&state, 1464, "uosmo", 6).is_err());
+    assert!(max_input_for_ticks(&state, 1464, "uion", 1).is_err());
+
+    let suffix = format!("{}&height=79255110&prove=true", hex::encode(tia));
+    let (_, record) = rpc
+        .0
+        .as_object_mut()
+        .context("missing RPC recording")?
+        .iter_mut()
+        .find(|(k, _)| k.contains("/bank/") && k.contains("0x02208b2f") && k.ends_with(&suffix))
+        .context("missing reserve")?;
+    record["response"]["value"] = Value::String("MQ==".into());
+    assert!(max_input_for_ticks(&State::new(&rpc, &block), 1464, "uosmo", 1).is_err());
+    Ok(())
+}

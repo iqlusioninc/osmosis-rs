@@ -36,18 +36,20 @@ impl Tick {
         pool_id: u64,
         current: i64,
         direction: Direction,
-    ) -> Result<Self> {
+    ) -> Result<Option<Self>> {
         let mut probe = key(pool_id, current).to_vec();
         probe.push(0);
         let gap = store.neighbors(STORE, &probe)?;
         let neighbor = match direction {
             Direction::Decreasing => gap.left,
             Direction::Increasing => gap.right,
-        }
-        .context("no further initialized tick")?;
+        };
+        let Some(neighbor) = neighbor.filter(|leaf| leaf.key.starts_with(&probe[..9])) else {
+            return Ok(None);
+        };
         ensure!(
-            neighbor.key.len() == 18 && neighbor.key[..9] == probe[..9],
-            "no further initialized tick in pool {pool_id}"
+            neighbor.key.len() == 18,
+            "invalid initialized tick key length"
         );
         let index = i64::from_be_bytes(neighbor.key[10..].try_into()?);
         ensure!(neighbor.key == key(pool_id, index), "noncanonical tick key");
@@ -65,10 +67,10 @@ impl Tick {
             net.marshal() == record.liquidity_net,
             "noncanonical tick liquidity"
         );
-        Ok(Self {
+        Ok(Some(Self {
             index,
             net: net.as_scaled().clone(),
-        })
+        }))
     }
 
     pub fn cross(self, current: &BigUint, direction: Direction) -> Result<(i64, BigUint)> {

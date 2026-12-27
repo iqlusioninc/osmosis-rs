@@ -284,7 +284,13 @@ calls the configured rate limiter, and strips the local callback before
 computing the packet commitment. A test for the ATOM return at 79,255,111
 compares eight stored values or deletions with the archive. It substitutes
 small Wasm exports to check the authorization and reply messages. This
-fixture covers one leg of the transaction.
+fixture covers one leg of the transaction. A second test verifies every
+input and expected record against the app hashes signed at 79,255,111
+and 79,255,112 using the shared Gaia proof reader.
+
+The same signed parent state covers both swap directions in concentrated
+pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
+input and output limits from its reserve and up to ten initialized ticks.
 
 For legacy Amino signatures, the inline message must use integers that
 survive Go's JSON number conversion. The test at
@@ -348,6 +354,7 @@ python3 scripts/record_bank.py https://rpc.osmosis.zone
 python3 scripts/record_balancer.py https://rpc.osmosis.zone
 python3 scripts/record_contract_route.py https://rpc.osmosis.zone
 python3 scripts/record_return.py https://rpc.osmosis.zone
+python3 scripts/record_limits.py https://rpc.osmosis.zone
 python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
