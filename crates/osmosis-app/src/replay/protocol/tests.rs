@@ -14,7 +14,7 @@ const HEIGHT: i64 = 79_255_110;
 const ADAPTER: &str = "osmo1xzphwrc9aahmq7smwaggukwx5w2w8mmtqf5mk0ky0v6hh75paxsszfnlu5";
 const MILK: &str =
     "factory/osmo1f5vfcph2dvfeqcqkhetwv75fda69z7e5c2dldm3kvgj23crkv6wqcn47a0/umilkTIA";
-const TIA: &str = "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4";
+const USDC: &str = "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4";
 const ATOM: &str = "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2";
 
 struct Recording(serde_json::Map<String, Value>);
@@ -30,12 +30,6 @@ impl Source for Recording {
 
 fn user_swap(parent: &impl OrderedStore) -> Result<(Changes, swaps::Activity)> {
     let mut setup = Changes::default();
-    // A Balancer ModuleRoute is an empty protobuf. Use the pool's
-    // authenticated GAMM type in place of an empty-value proof.
-    for id in [1339, 1460] {
-        assert_eq!(pools::pool(parent, id)?.kind, "balancer");
-        setup.set("poolmanager", format!("\x02{id}").into_bytes(), vec![]);
-    }
     // Model the preceding contract transfer.
     let mut key = balances::prefix(&balances::address(ADAPTER)?)?;
     key.extend_from_slice(MILK.as_bytes());
@@ -45,7 +39,7 @@ fn user_swap(parent: &impl OrderedStore) -> Result<(Changes, swaps::Activity)> {
         routes: vec![
             swaps::Route {
                 pool_id: 1339,
-                denom: TIA.to_owned(),
+                denom: USDC.to_owned(),
             },
             swaps::Route {
                 pool_id: 2477,
@@ -104,33 +98,52 @@ fn post_swap_profit_points_and_writes_match_signed_state() -> Result<()> {
     );
 
     let mut prices = BTreeMap::new();
-    let post = run(&store, HEIGHT + 1, Mode::Search, hooks, &mut prices)?;
+    let post = run(&store, HEIGHT + 1, hooks, &mut prices)?;
     assert_eq!(
         prices.keys().copied().collect::<Vec<_>>(),
         [1339, 1460, 1464]
     );
     let after = State::new(&rpc, &next);
     let mut verified = 0;
+    let mut indices = BTreeMap::new();
+    let mut balances = BTreeMap::new();
     for (name, key, value) in post.iter() {
         if name == "bank" && key.first() == Some(&3) {
             // The reverse index values are empty. The balance checks
             // below cover the corresponding updates and deletions.
             assert!(value.is_none_or(<[u8]>::is_empty));
+            indices.insert(key.to_vec(), value.is_some());
             continue;
         }
         let committed = after
             .get(name, key)
             .with_context(|| format!("{name}/{}", hex::encode(key)))?;
         assert_eq!(value, committed.as_deref(), "{name}/{}", hex::encode(key));
+        if name == "bank" && key.first() == Some(&2) {
+            let (owner, denom) = key[1..].split_at(1 + usize::from(key[1]));
+            balances.insert([&[3][..], denom, &[0], owner].concat(), committed.is_some());
+        }
         verified += 1;
     }
     assert_eq!(verified, 29);
+    assert_eq!(indices.len(), 10);
+    assert_eq!(indices, balances);
     assert_eq!(
         post.get(&store, "bank", b"\x00uosmo")?,
         store.get("bank", b"\x00uosmo")?
     );
 
-    // No origin account can run the protocol pricing path at settlement.
+    // A route that would exceed the remaining block budget is skipped,
+    // even if the fresh transaction budget would cover all three pools.
+    let mut limited = Changes::default();
+    limited.set(STORE, vec![14, 14], (HEIGHT + 1).to_be_bytes().to_vec());
+    limited.set(STORE, vec![13, 13], 90u64.to_be_bytes().to_vec());
+    let mut prices = BTreeMap::new();
+    let skipped = run(&limited.overlay(&store), HEIGHT + 1, hooks, &mut prices)?;
+    assert_eq!(skipped.iter().count(), 0);
+    assert!(prices.is_empty());
+
+    // The protocol account must be exempt at settlement.
     let mut restricted = Changes::default();
     restricted.set(
         "params",
@@ -138,13 +151,7 @@ fn post_swap_profit_points_and_writes_match_signed_state() -> Result<()> {
         b"[]".to_vec(),
     );
     let mut prices = BTreeMap::new();
-    let rejected = run(
-        &restricted.overlay(&store),
-        HEIGHT + 1,
-        Mode::Search,
-        hooks,
-        &mut prices,
-    );
+    let rejected = run(&restricted.overlay(&store), HEIGHT + 1, hooks, &mut prices);
     assert!(rejected.is_err_and(|e| e.to_string().contains("not exempt")));
     assert!(prices.is_empty());
     Ok(())

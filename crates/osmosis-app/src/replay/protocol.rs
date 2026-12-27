@@ -26,12 +26,6 @@ const OSMO: &str = "uosmo";
 const MAX_ROUTES: usize = 256;
 const MAX_SWAPS: usize = 128;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mode {
-    Search,
-    UserOnly,
-}
-
 #[derive(Clone, Message)]
 pub(super) struct Swap {
     #[prost(uint64, tag = "1")]
@@ -145,7 +139,6 @@ fn best_route(
 pub(super) fn run(
     store: &impl OrderedStore,
     height: i64,
-    mode: Mode,
     swaps: &[Swap],
     prices: &mut BTreeMap<u64, Prices>,
 ) -> Result<Changes> {
@@ -161,9 +154,6 @@ pub(super) fn run(
     if last != height {
         changes.set(STORE, vec![13, 13], 0u64.to_be_bytes().to_vec());
         changes.set(STORE, vec![14, 14], height.to_be_bytes().to_vec());
-    }
-    if mode == Mode::UserOnly {
-        return Ok(changes);
     }
     ensure!(swaps.len() <= MAX_SWAPS, "too many protocol swap hooks");
     let spent = if last == height {

@@ -134,7 +134,7 @@ impl Config {
     ) -> Result<()> {
         let mut points = 0u64;
         for hop in &hops {
-            let weight = match pools::route_type(store, hop.pool_id)? {
+            let weight = match pools::protocol_type(store, hop.pool_id)? {
                 0 => self.weights.balancer.weight,
                 1 => self.weights.stable.weight,
                 2 => self.weights.concentrated.weight,

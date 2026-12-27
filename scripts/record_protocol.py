@@ -6,6 +6,7 @@ pool 1464's tick gaps. No RPC events are read to select a trade.
 
 import hashlib
 import json
+import re
 import sys
 
 import record
@@ -67,6 +68,24 @@ def writes():
     yield "concentratedliquidity", b"accum||acc||\x0b/1464"
 
 
+def refresh_pricing(target, height):
+    """Use the recorded parent reads as the key list for each swap fixture."""
+    dest = target / f"pricing-{height}.json"
+    paths = json.loads(dest.read_text())
+    record.RESULTS.clear()
+    for path in sorted(paths):
+        match = re.fullmatch(
+            r"/abci_query\?path=%22/store/([a-z]+)/key%22&data=0x([0-9a-f]+)"
+            rf"&height={height}&prove=true", path,
+        )
+        if not match:
+            raise ValueError(f"unexpected pricing path {path}")
+        record.query(match[1], bytes.fromhex(match[2]), height)
+    if record.RESULTS.keys() != paths.keys():
+        raise ValueError(f"pricing key mismatch at {height}")
+    dest.write_text(json.dumps(record.RESULTS, sort_keys=True, separators=(",", ":")) + "\n")
+
+
 def capture():
     if record.fetch(f"/block?height={HEIGHT}")["block_id"]["hash"] != HASH:
         raise ValueError("wrong parent block")
@@ -79,6 +98,8 @@ def capture():
     extra = {path: data for path, data in record.RESULTS.items() if path not in existing}
     dest = target / f"protocol-{HEIGHT}.json"
     dest.write_text(json.dumps(extra, sort_keys=True, separators=(",", ":")) + "\n")
+    for height in (79_255_001, 79_255_042, 79_255_657, 79_256_000):
+        refresh_pricing(target, height)
 
 
 if __name__ == "__main__":

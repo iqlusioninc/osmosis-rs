@@ -69,18 +69,7 @@ pub fn execute(
     block: &Block,
     previous: &ctypes::ValidatorSet,
 ) -> Result<Transition> {
-    execute_inner(store, block, previous, None, protocol::Mode::Search)
-}
-
-/// Price and settle only user swaps in a sparse proof recording. This
-/// omits the optional protocol trades and cannot authenticate a complete
-/// transition on its own. Use [`execute`] for local database replay.
-pub fn execute_without_protocol_trades(
-    store: &impl OrderedStore,
-    block: &Block,
-    previous: &ctypes::ValidatorSet,
-) -> Result<Transition> {
-    execute_inner(store, block, previous, None, protocol::Mode::UserOnly)
+    execute_inner(store, block, previous, None)
 }
 
 /// Replay a block with code read from the verified state directory.
@@ -92,7 +81,7 @@ pub fn execute_with_contracts(
     previous: &ctypes::ValidatorSet,
     dir: &std::path::Path,
 ) -> Result<Transition> {
-    execute_inner(store, block, previous, Some(dir), protocol::Mode::Search)
+    execute_inner(store, block, previous, Some(dir))
 }
 
 fn execute_inner(
@@ -100,7 +89,6 @@ fn execute_inner(
     block: &Block,
     previous: &ctypes::ValidatorSet,
     dir: Option<&std::path::Path>,
-    mode: protocol::Mode,
 ) -> Result<Transition> {
     #[cfg(not(feature = "wasm"))]
     ensure!(dir.is_none(), "contract execution requires wasm support");
@@ -189,7 +177,6 @@ fn execute_inner(
             let post = protocol::run(
                 &changes.overlay(store),
                 block.header.height,
-                mode,
                 &swaps,
                 &mut touched.prices,
             )?;

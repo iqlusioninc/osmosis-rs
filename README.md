@@ -319,13 +319,33 @@ the parent state at 79,255,110, pools 1464, 1339 and 1460 yield 1,016
 uosmo on an input of 3,000,000 uosmo. This is a protocol estimate before
 the user trade. Client quotes still include the directional taker fee.
 
+Local replay processes native swap hooks in transaction order after the
+last message. It checks hot routes and liquidity pairs, charges pool points
+for profitable first probes, compares profits in uosmo and checks the fee
+exemption before using the protocol module account. It mints the principal,
+executes the selected route and burns the principal again. User and
+protocol swaps share the same settlement code. TWAP uses each pool's
+final price at the end of the block.
+
+At 79,255,111, the swap in pool 1339 changes the optimum to 5,000,000
+uosmo in and 5,003,144 out. The route consumes 11 points. The full
+154-write transition on a local mainnet snapshot matches the app hash
+in header 79,255,112. The offline route test models the preceding transfer
+to the adapter, checks pool types against their GAMM records, and verifies
+the protocol writes against the signed state. The recorded swap fixtures
+use the same protocol search as local replay.
+
+Replay stops beyond 128 native swap hooks or 256 route searches in a
+transaction. Weighted CosmWasm arbitrage routes, profitable repeated-pool
+routes and tick-crossing settlement are outside this subset.
+
 For legacy Amino signatures, the inline message must use integers that
 survive Go's JSON number conversion. The test at
 79,255,003 checks a recorded signature and a modified payload. Only successful
 ICS-20 sends support replies. Per-message gas limits, new contracts and
 account creation are unsupported. Each block is limited to 32 calls and eight distinct binaries.
 
-Validator changes, arbitrage and many other transitions are outside this subset. An unsupported block
+Validator changes and many other transitions are outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
 response bytes and gas wanted with authenticated transaction results. It
 does not compute gas used or validate every rule for transaction admission.
@@ -382,6 +402,7 @@ python3 scripts/record_balancer.py https://rpc.osmosis.zone
 python3 scripts/record_contract_route.py https://rpc.osmosis.zone
 python3 scripts/record_return.py https://rpc.osmosis.zone
 python3 scripts/record_limits.py https://rpc.osmosis.zone
+python3 scripts/record_protocol.py https://rpc.osmosis.zone
 python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
