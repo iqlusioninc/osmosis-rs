@@ -303,3 +303,74 @@ fn one_vote_expires_as_another_validator_misses_a_block() -> Result<()> {
     assert!(replay::record_votes(&parent, missed.block(), &wrong).is_err());
     Ok(())
 }
+
+#[test]
+fn tendermint_clients_advance_and_prune_expired_consensus_states() -> Result<()> {
+    // Gitopia has revision zero. The other two clients have revision one
+    // and different trusting periods, validator sets and trust fractions.
+    let cases = [
+        (
+            79_255_004,
+            "C1C2E21915DA6464ABA3BBB88949C0E7528E33DB68EA48DC2926024E2EBF2A53",
+            include_str!("fixtures/ibc-79255004.json"),
+            "clients/07-tendermint-2787/consensusStates/0-68407586",
+        ),
+        (
+            79_255_006,
+            "388109C544A0727ACF4E42CA082789A41060D4D8A318372057E47878FF82B53F",
+            include_str!("fixtures/ibc-79255006.json"),
+            "clients/07-tendermint-3589/consensusStates/1-8487148",
+        ),
+        (
+            79_255_025,
+            "9E37CEF07B6FFE3D739E42BF936A15DCAE62EA7AF9E4434BC4CD4FF05C228B9F",
+            include_str!("fixtures/ibc-79255025.json"),
+            "clients/07-tendermint-3499/consensusStates/1-9248586",
+        ),
+    ];
+    for (height, anchor, data, trusted) in cases {
+        let rpc = Recording(serde_json::from_str(data)?);
+        let mut follower = Follower::new(&rpc, height, &hex::decode(anchor)?, Config::default())?;
+        let block = follower.advance(&rpc, NOW)?;
+        let next = follower.advance(&rpc, NOW)?;
+        let restricted = Before(&rpc, height);
+        let parent = State::new(&restricted, &block);
+        let result = replay::execute(&parent, block.block(), block.previous_validators())
+            .with_context(|| format!("applying client update above {height}"))?;
+        result.check_results(next.previous_results())?;
+        let observed = State::new(&rpc, &next);
+        let (count, stores) = if height == 79_255_004 {
+            (21, 8)
+        } else {
+            (19, 7)
+        };
+        check_writes(&result.changes, &observed, count, 2, stores)?;
+        let deleted = result
+            .changes
+            .iter()
+            .filter(|(m, _, v)| *m == "ibc" && v.is_none())
+            .count();
+        assert_eq!(deleted, 4);
+
+        // The last field of the stored consensus state is the hash of
+        // the next validator set. A changed hash must stop verification.
+        let mut prior = parent
+            .get("ibc", trusted.as_bytes())?
+            .context("trusted consensus state")?;
+        *prior.last_mut().context("empty consensus state")? ^= 1;
+        let mut wrong = osmosis_state::Changes::default();
+        wrong.set("ibc", trusted.as_bytes().to_vec(), prior);
+        let error = replay::execute(
+            &wrong.overlay(&parent),
+            block.block(),
+            block.previous_validators(),
+        )
+        .err()
+        .context("accepted incorrect trusted validators")?;
+        assert!(
+            error.to_string().contains("trusted validator set"),
+            "{error:#}"
+        );
+    }
+    Ok(())
+}

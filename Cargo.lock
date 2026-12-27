@@ -1122,6 +1122,7 @@ dependencies = [
  "bech32",
  "ctypes",
  "hex",
+ "light",
  "math",
  "num-bigint",
  "num-integer",
