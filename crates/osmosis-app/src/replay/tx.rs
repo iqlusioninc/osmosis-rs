@@ -1,4 +1,6 @@
-//! A bounded subset of the Cosmos SDK direct-sign transaction format.
+//! A bounded subset of direct and legacy Amino Cosmos SDK transactions.
+
+pub(super) mod amino;
 
 use anyhow::{Context as _, Result, ensure};
 use ctypes::Header;
@@ -147,7 +149,7 @@ pub(super) fn authenticate(
         "expected one signer and signature"
     );
     let signer = &auth.signers[0];
-    ensure!(signer.mode == DIRECT, "unsupported sign mode");
+
     let public = signer.public_key.as_ref().context("missing signer key")?;
     ensure!(public.type_url == SECP256K1, "unsupported public key");
     let key: Vec<u8> = decode(&public.value)?;
@@ -164,13 +166,32 @@ pub(super) fn authenticate(
     } else {
         account.public_key = Some(public.clone());
     }
-    let doc = SignDoc {
-        body: raw.body,
-        auth: raw.auth,
-        chain_id: header.chain_id.clone(),
-        account: account.number,
+    let fee = auth.fee.context("missing fee")?;
+    let (sign_bytes, invalid) = match signer.mode.as_slice() {
+        DIRECT => (
+            SignDoc {
+                body: raw.body,
+                auth: raw.auth,
+                chain_id: header.chain_id.clone(),
+                account: account.number,
+            }
+            .encode_to_vec(),
+            "invalid direct signature",
+        ),
+        // SIGN_MODE_LEGACY_AMINO_JSON.
+        [10, 2, 8, 127] => (
+            amino::sign_bytes(
+                &header.chain_id,
+                account.number,
+                account.sequence,
+                &body,
+                &fee,
+            )?,
+            "invalid legacy Amino signature",
+        ),
+        _ => anyhow::bail!("unsupported sign mode"),
     };
-    let digest = Sha256::digest(doc.encode_to_vec());
+    let digest = Sha256::digest(sign_bytes);
     let sig = Signature::from_compact(&raw.signatures[0])?;
     Secp256k1::verification_only()
         .verify_ecdsa(
@@ -178,9 +199,8 @@ pub(super) fn authenticate(
             &sig,
             &pubkey,
         )
-        .context("invalid direct signature")?;
+        .context(invalid)?;
 
-    let fee = auth.fee.context("missing fee")?;
     fee.check_payer(&account.address)?;
     ensure!(fee.amount.len() <= 1, "multiple fee tokens unsupported");
     if let Some(coin) = fee.amount.first() {

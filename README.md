@@ -203,6 +203,13 @@ The recording at 79,270,450 checks the bank writes, community pool and
 all three reward records for each of the 30 validators. The collector
 can hold up to 32 denominations in this implementation.
 
+A delegator can withdraw uosmo rewards from validators with positive
+token balances. Replay splits the accrual at recorded slash events
+(up to 128 per withdrawal), pays existing base accounts, credits fractional
+change to the community pool and updates period references. The two
+withdrawals at 79,271,442 compare response order and writes with the
+signed results and proven post-state.
+
 For IBC, replay supports Tendermint client updates from the latest stored
 consensus height to a higher one. It verifies the remote signed header and
 validator sets, records the new consensus state and host metadata, and
@@ -212,7 +219,8 @@ upgrades are outside this subset.
 
 Replay supports empty blocks and up to 64 successful
 single-signer transactions of at most 128 KiB each. Each transaction must
-use direct secp256k1 signing, native fees and up to eight ordered messages.
+use secp256k1 signing, native fees and up to eight ordered messages.
+Replay supports direct signatures and legacy Amino withdrawals.
 Supported messages include native uosmo sends between existing base accounts
 and exact-input and exact-output swaps. The swap handler accepts up to eight distinct pools
 across all paths, with the following limits.
@@ -268,6 +276,7 @@ The offline checkpoints matched both `rpc.osmosis.zone` and
 | 79,255,657 | `4CAEABC6E3A4FF611C8BAFB8370DEA2C51383311A203B63B76BF0E3E91409944` |
 | 79,256,000 | `D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA` |
 | 79,270,449 | `FAC64C97AEC5F74E3D45693F2F289E210291ECDC4D61D8F64082A314227B11DC` |
+| 79,271,441 | `0C9E7F7F4D267916BE04EA0C4FDA96CD2DF61A9702605FB0C661E94B51F2863C` |
 
 Only the offline tests use a fixed clock. The Go JSON responses are comparison
 data and never supply inputs to the verifier.
@@ -286,6 +295,7 @@ python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_exact_out.py https://rpc.osmosis.zone
 python3 scripts/record_rewards.py https://rpc.osmosis.zone
+python3 scripts/record_withdraw.py https://rpc.osmosis.zone
 ```
 
 ## License
