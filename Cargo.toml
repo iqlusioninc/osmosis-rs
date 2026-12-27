@@ -45,6 +45,11 @@ secp256k1 = "0.31"
 base64 = "0.23"
 ics23 = "0.12"
 clap = { version = "4", features = ["derive"] }
+# The versions used by wasmvm v2.2.11 in Osmosis v33.
+cosmwasm-std = { version = "=2.2.12", default-features = false, features = ["std", "staking", "stargate", "iterator", "cosmwasm_2_2"] }
+cosmwasm-vm = { version = "=2.2.12", features = ["staking", "stargate", "iterator"] }
+wasmer = { version = "=7.6.0", default-features = false, features = ["singlepass"] }
+wat = "1"
 hex = "0.4"
 num-bigint = "0.4"
 num-integer = "0.1"

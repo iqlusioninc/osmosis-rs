@@ -9,6 +9,11 @@ The snapshot reader adapts the format and tests in gaia-state at
 4931f28 (Copyright 2026 iqlusion, Apache-2.0 OR MIT). Osmosis requires
 its own store inventory, import checks and database facade.
 
+The Wasm host adapts the synchronous bridge in gaia-app at
+9976012f5fa8fc10c6aea4a84f45f1302573fef9 (Copyright 2026 iqlusion,
+Apache-2.0 OR MIT). The address format, database and query interface
+are specific to Osmosis.
+
 The module implementations follow the Osmosis v33.0.0 Go reference
 at https://github.com/osmosis-labs/osmosis/tree/v33.0.0 (Apache-2.0).
 The test recording contains public CometBFT replies from osmosis-1.

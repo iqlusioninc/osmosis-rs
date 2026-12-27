@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [features]
+wasm = ["osmosis-app/wasm"]
 rocksdb = ["osmosis-state/rocksdb"]
 
 [dependencies]

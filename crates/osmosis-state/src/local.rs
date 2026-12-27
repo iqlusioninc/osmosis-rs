@@ -86,6 +86,28 @@ impl Store for Local {
 }
 
 impl OrderedStore for Local {
+    fn first_in_range(
+        &self,
+        store: &str,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+    ) -> Result<Option<Leaf>> {
+        if start >= end {
+            return Ok(None);
+        }
+        let tree = self.store.get_store(store)?.tree();
+        let mut iter = if reverse {
+            tree.reverse_iter(Some(start), Some(end))
+        } else {
+            tree.iter(Some(start), Some(end))
+        };
+        Ok(iter.next().transpose()?.map(|e| Leaf {
+            key: e.key,
+            value: e.value,
+        }))
+    }
+
     fn neighbors(&self, store: &str, key: &[u8]) -> Result<Neighbors> {
         let tree = self.store.get_store(store)?.tree();
         ensure!(
