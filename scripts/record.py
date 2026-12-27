@@ -78,9 +78,12 @@ def record_chain(count=2):
             fetch(f"/block?height={h}")
             fetch(f"/consensus_params?height={h}")
             path = f"/block_results?height={h - 1}"
-            txs = fetch(path)["txs_results"] or []
+            answer = fetch(path)
+            if int(answer["height"]) != h - 1:
+                raise ValueError("wrong block results height")
+            txs = answer["txs_results"] or []
             fields = ("code", "data", "gas_used", "gas_wanted")
-            RESULTS[path] = {"txs_results": [{k: tx.get(k) for k in fields} for tx in txs]}
+            RESULTS[path] = {"height": answer["height"], "txs_results": [{k: tx.get(k) for k in fields} for tx in txs]}
 
 
 def record_pools():
@@ -264,9 +267,12 @@ def record_following_empty_block():
     fetch(f"/block?height={height + 1}")
     fetch(f"/consensus_params?height={height + 1}")
     path = f"/block_results?height={height}"
-    if fetch(path)["txs_results"]:
+    answer = fetch(path)
+    if int(answer["height"]) != height:
+        raise ValueError("wrong block results height")
+    if answer["txs_results"]:
         raise ValueError("expected an empty block")
-    RESULTS[path] = {"txs_results": []}
+    RESULTS[path] = {"height": answer["height"], "txs_results": []}
     query("staking", b"\x51", height - 1)
     query("staking", b"\x50" + (height - 1).to_bytes(8, "big"), height - 1)
     query("staking", b"\x50" + height.to_bytes(8, "big"), height)

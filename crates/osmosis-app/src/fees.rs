@@ -34,16 +34,20 @@ fn pair_rate(value: &[u8]) -> Result<LegacyDec> {
     Ok(rate)
 }
 
+pub(crate) fn validate_denom(denom: &str) -> Result<()> {
+    let pattern = DENOM.as_ref().map_err(|err| anyhow::anyhow!("{err}"))?;
+    ensure!((3..=128).contains(&denom.len()), "invalid denom length");
+    ensure!(pattern.is_match(denom), "invalid denom");
+    Ok(())
+}
+
 /// Read the effective rate for an ordered pair, before sender exemptions.
 ///
 /// Only absence of a pair override selects the default. A failed proof, a
 /// missing default, or malformed state returns an error.
 pub fn trading_pair_fee(store: &impl Store, token_in: &str, token_out: &str) -> Result<LegacyDec> {
-    let pattern = DENOM.as_ref().map_err(|err| anyhow::anyhow!("{err}"))?;
-    for denom in [token_in, token_out] {
-        ensure!((3..=128).contains(&denom.len()), "invalid denom length");
-        ensure!(pattern.is_match(denom), "invalid denom");
-    }
+    validate_denom(token_in)?;
+    validate_denom(token_out)?;
     ensure!(token_in != token_out, "denominations must differ");
 
     let key = format!("\x04|{token_in}|{token_out}");

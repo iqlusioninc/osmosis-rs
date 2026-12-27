@@ -6,6 +6,7 @@
 pub(crate) mod balances;
 mod begin;
 mod ibc;
+mod rewards;
 mod send;
 mod swaps;
 mod twap;
@@ -77,6 +78,7 @@ pub fn execute(
     );
     let mut changes = Changes::default();
     begin::apply(store, block, &mut changes)?;
+    rewards::allocate(store, &mut changes, block.header.height, previous)?;
     changes.extend(record_votes(store, block, previous)?);
     let mut receipts = Vec::new();
     let mut touched = std::collections::BTreeMap::new();
@@ -96,6 +98,13 @@ pub fn execute(
             let value = {
                 let parent = changes.overlay(store);
                 match message.type_url.as_str() {
+                    rewards::withdraw::WITHDRAW => rewards::withdraw::apply(
+                        &parent,
+                        block.header.height,
+                        &tx,
+                        &message.value,
+                        &mut writes,
+                    )?,
                     ibc::UPDATE => ibc::apply(
                         &parent,
                         &block.header,

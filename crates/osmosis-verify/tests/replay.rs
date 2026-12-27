@@ -79,8 +79,8 @@ fn check_writes(
             // ICS-23 does not accept empty values as membership proofs.
             // Check each index against its corresponding proven balance.
             // A full local replay also commits these leaves to the app hash.
-            assert_eq!(changed, Some(&[][..]));
-            indices.insert(key.to_vec());
+            assert!(changed.is_none_or(<[u8]>::is_empty));
+            indices.insert((key.to_vec(), changed.is_some()));
             continue;
         }
         let expected = after.get(name, key)?;
@@ -90,10 +90,10 @@ fn check_writes(
             "{name} key {}",
             hex::encode(key)
         );
-        if name == "bank" && changed.is_some() {
+        if name == "bank" {
             assert_eq!(key[0], 2);
             let (owner, denom) = key[1..].split_at(1 + usize::from(key[1]));
-            balances.insert([&[3][..], denom, &[0], owner].concat());
+            balances.insert(([&[3][..], denom, &[0], owner].concat(), changed.is_some()));
         }
     }
     assert_eq!(indices, balances);
@@ -143,9 +143,9 @@ fn invalid_signatures_and_unsupported_blocks_fail_closed() -> Result<()> {
     let mut missing = block.block().clone();
     missing.last_commit = None;
     assert!(replay::execute(&state, &missing, block.previous_validators()).is_err());
-    let mut distribution = block.block().clone();
-    distribution.header.height = 79_255_050;
-    assert!(replay::execute(&state, &distribution, block.previous_validators()).is_err());
+    let mut wrong_height = block.block().clone();
+    wrong_height.header.height += 1;
+    assert!(replay::execute(&state, &wrong_height, block.previous_validators()).is_err());
 
     Ok(())
 }
@@ -390,4 +390,64 @@ fn exact_output_matches_the_gamm_response_and_net_volume() -> Result<()> {
     result.check_results(next.previous_results())?;
     let after = State::new(&rpc, &next);
     check_writes(&result.changes, &after, 31, 8, 10)
+}
+
+#[test]
+fn distributes_fees_over_the_previous_validator_set() -> Result<()> {
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "fixtures/rewards-79270449.json"
+    ))?);
+    let height = 79_270_449;
+    let hash = hex::decode("FAC64C97AEC5F74E3D45693F2F289E210291ECDC4D61D8F64082A314227B11DC")?;
+    let now = Time::from_unix(1_798_393_380, 0);
+    let mut follower = Follower::new(&rpc, height, &hash, Config::default())?;
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    assert_eq!(block.previous_validators().validators.len(), 30);
+    let before = Before(&rpc, height);
+    let state = State::new(&before, &block);
+    let transition = replay::execute(&state, block.block(), block.previous_validators())?;
+    transition.check_results(next.previous_results())?;
+    let changes = &transition.changes;
+    let after = State::new(&rpc, &next);
+    // All 30 allocations update outstanding rewards, accrued commission
+    // and current rewards. The proposer and community pool are separate.
+    assert_eq!(
+        changes
+            .iter()
+            .filter(|(s, _, _)| *s == "distribution")
+            .count(),
+        92
+    );
+    check_writes(changes, &after, 99, 2, 4)
+}
+
+#[test]
+fn withdraws_from_two_validators_in_message_order() -> Result<()> {
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "fixtures/withdraw-79271441.json"
+    ))?);
+    let height = 79_271_441;
+    let hash = hex::decode("0C9E7F7F4D267916BE04EA0C4FDA96CD2DF61A9702605FB0C661E94B51F2863C")?;
+    let now = Time::from_unix(1_798_394_220, 0);
+    let mut follower = Follower::new(&rpc, height, &hash, Config::default())?;
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let before = Before(&rpc, height);
+    let state = State::new(&before, &block);
+    let transition = replay::execute(&state, block.block(), block.previous_validators())?;
+    // The signed results contain 70,220 and 59,044 uosmo in that order.
+    // Prove both the credited bank balance net of fees and the two closed
+    // reward periods against the state committed by the following header.
+    transition.check_results(next.previous_results())?;
+    let changes = &transition.changes;
+    let after = State::new(&rpc, &next);
+    assert_eq!(
+        changes
+            .iter()
+            .filter(|(s, _, v)| *s == "distribution" && v.is_none())
+            .count(),
+        2
+    );
+    check_writes(changes, &after, 25, 3, 6)
 }

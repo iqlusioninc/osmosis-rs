@@ -1,0 +1,195 @@
+//! Osmosis app/distrmodule invokes SDK allocation every 50 blocks.
+//! Keep the arithmetic in Celestia's sdk::dec_coins and math crates.
+
+pub(super) mod withdraw;
+
+use anyhow::{Context as _, Result, ensure};
+use bech32::{FromBase32 as _, Variant};
+use celestia_proto::cosmos::distribution::v1beta1::{
+    FeePool, Params, ValidatorAccumulatedCommission, ValidatorCurrentRewards,
+    ValidatorOutstandingRewards,
+};
+use celestia_proto::cosmos::staking::v1beta1::Validator;
+use ctypes::ValidatorSet;
+use math::LegacyDec;
+use osmosis_state::{Changes, OrderedStore, Store};
+use prost::Message;
+use sdk::dec_coins::{DecCoin, DecCoins};
+
+use super::{amount, balances, decode, read};
+
+const STORE: &str = "distribution";
+const REWARD_INTERVAL: i64 = 50;
+const MAX_FEE_DENOMS: usize = 32;
+
+fn fraction(raw: &str) -> Result<LegacyDec> {
+    let rate = LegacyDec::unmarshal(raw.as_bytes())?;
+    ensure!(
+        !rate.is_negative() && rate <= LegacyDec::one(),
+        "invalid distribution rate"
+    );
+    Ok(rate)
+}
+
+// Read the whole fee collector balance from the parent. A gap at the
+// bare address prefix authenticates the first entry. Appending a NUL
+// to each valid denomination proves the next entry or end of the range.
+fn collect(store: &impl OrderedStore, changes: &mut Changes) -> Result<DecCoins> {
+    let collector = balances::module("fee_collector");
+    let distribution = balances::module(STORE);
+    let prefix = [&[2, 20][..], &collector].concat();
+    let mut seek = prefix.clone();
+    let mut fees = DecCoins::new();
+    for _ in 0..=MAX_FEE_DENOMS {
+        let Some(leaf) = store.neighbors("bank", &seek)?.right else {
+            return Ok(fees);
+        };
+        ensure!(leaf.key > seek, "nonincreasing bank balance key");
+        let Some(suffix) = leaf.key.strip_prefix(prefix.as_slice()) else {
+            return Ok(fees);
+        };
+        ensure!(fees.0.len() < MAX_FEE_DENOMS, "too many fee tokens");
+        let denom = std::str::from_utf8(suffix)?;
+        crate::fees::validate_denom(denom)?;
+        let value = amount(&leaf.value)?;
+        ensure!(!value.is_zero(), "zero fee collector balance");
+        balances::transfer(store, changes, &collector, &distribution, denom, &value)?;
+        fees.0
+            .push(DecCoin::new(denom, LegacyDec::from_int(&value)));
+        seek = leaf.key;
+        seek.push(0);
+    }
+    anyhow::bail!("fee collector scan did not terminate")
+}
+
+fn validator(store: &impl Store, cons: &[u8]) -> Result<(Vec<u8>, LegacyDec)> {
+    ensure!(cons.len() == 20, "unexpected consensus address length");
+    let index = [&[0x22, 20][..], cons].concat();
+    let operator = read(store, "staking", &index)?;
+    ensure!(operator.len() == 20, "unexpected operator address length");
+    let key = [&[0x21, 20][..], &operator].concat();
+    let val = Validator::decode(read(store, "staking", &key)?.as_slice())?;
+    let (hrp, data, variant) = bech32::decode(&val.operator_address)?;
+    ensure!(
+        hrp == "osmovaloper" && variant == Variant::Bech32 && Vec::from_base32(&data)? == operator,
+        "staking operator mismatch"
+    );
+    let commission = val
+        .commission
+        .and_then(|c| c.commission_rates)
+        .context("missing commission")?;
+    Ok((operator, fraction(&commission.rate)?))
+}
+
+fn credit(
+    store: &impl Store,
+    changes: &mut Changes,
+    operator: &[u8],
+    rate: &LegacyDec,
+    reward: &DecCoins,
+) -> Result<()> {
+    // Commission uses SDK rounding, unlike the truncated power share.
+    let commission = reward.mul_dec(rate)?;
+    let shared = reward.sub(&commission)?;
+    let key = |prefix| [&[prefix, 20][..], operator].concat();
+    let prior =
+        |prefix| -> Result<Vec<u8>> { Ok(store.get(STORE, &key(prefix))?.unwrap_or_default()) };
+    let mut accrued: ValidatorAccumulatedCommission = decode(&prior(7)?)?;
+    accrued.commission = DecCoins::from_proto(&accrued.commission)?
+        .add(&commission)?
+        .to_proto();
+    changes.set(STORE, key(7), accrued.encode_to_vec());
+
+    let mut current: ValidatorCurrentRewards = decode(&prior(6)?)?;
+    current.rewards = DecCoins::from_proto(&current.rewards)?
+        .add(&shared)?
+        .to_proto();
+    changes.set(STORE, key(6), current.encode_to_vec());
+
+    let mut outstanding: ValidatorOutstandingRewards = decode(&prior(2)?)?;
+    outstanding.rewards = DecCoins::from_proto(&outstanding.rewards)?
+        .add(reward)?
+        .to_proto();
+    changes.set(STORE, key(2), outstanding.encode_to_vec());
+    Ok(())
+}
+
+pub(super) fn allocate(
+    store: &impl OrderedStore,
+    changes: &mut Changes,
+    height: i64,
+    previous: &ValidatorSet,
+) -> Result<()> {
+    if height % REWARD_INTERVAL != 0 {
+        return Ok(());
+    }
+    // Allocate by previous voting power, including absent votes. The
+    // validator set comes from the already verified previous header.
+    let mut total = 0_i64;
+    for v in &previous.validators {
+        ensure!(v.voting_power > 0, "nonpositive validator power");
+        total = total
+            .checked_add(v.voting_power)
+            .context("voting power overflow")?;
+    }
+    ensure!(total > 0, "allocation with no voting power");
+    let fees = collect(store, changes)?;
+    let mut remaining = fees.clone();
+    let params = Params::decode(read(store, STORE, &[9])?.as_slice())?;
+    let tax = fraction(&params.community_tax)?;
+    let net = fees.mul_dec_truncate(&LegacyDec::one().checked_sub(&tax)?)?;
+    let total = LegacyDec::new(total);
+    let mut operators = std::collections::BTreeSet::new();
+    for v in &previous.validators {
+        let (operator, rate) = validator(store, &v.address)?;
+        let share = LegacyDec::new(v.voting_power).checked_quo_truncate(&total)?;
+        let reward = net.mul_dec_truncate(&share)?;
+        credit(store, changes, &operator, &rate, &reward)?;
+        ensure!(operators.insert(operator), "duplicate validator operator");
+        remaining = remaining.sub(&reward)?;
+    }
+    let mut pool: FeePool = decode(&read(store, STORE, &[0])?)?;
+    pool.community_pool = DecCoins::from_proto(&pool.community_pool)?
+        .add(&remaining)?
+        .to_proto();
+    changes.set(STORE, vec![0], pool.encode_to_vec());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Empty;
+    impl Store for Empty {
+        fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn split_rounds_commission_once_and_conserves_atoms() -> Result<()> {
+        let mut changes = Changes::default();
+        let operator = [7; 20];
+        let commission = fraction("100000000000000000")?;
+        let rewards = DecCoins(vec![
+            DecCoin::new("uabc", LegacyDec::unmarshal(b"25")?),
+            DecCoin::new("uosmo", LegacyDec::unmarshal(b"35")?),
+        ]);
+        credit(&Empty, &mut changes, &operator, &commission, &rewards)?;
+        let get = |prefix| {
+            let key = [&[prefix, 20][..], &operator].concat();
+            changes.get(&Empty, STORE, &key)?.context("missing record")
+        };
+        let earned: ValidatorAccumulatedCommission = decode(&get(7)?)?;
+        assert_eq!(earned.commission[0].amount, "2");
+        assert_eq!(earned.commission[1].amount, "4");
+        let current: ValidatorCurrentRewards = decode(&get(6)?)?;
+        let total: ValidatorOutstandingRewards = decode(&get(2)?)?;
+        let sum = DecCoins::from_proto(&current.rewards)?
+            .add(&DecCoins::from_proto(&earned.commission)?)?;
+        assert_eq!(sum, rewards);
+        assert_eq!(total.rewards, rewards.to_proto());
+        Ok(())
+    }
+}

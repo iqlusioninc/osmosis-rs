@@ -3,7 +3,6 @@
 mod changes;
 mod local;
 mod restore;
-mod stream;
 
 pub use changes::{Candidate, Changes};
 pub use local::Local;

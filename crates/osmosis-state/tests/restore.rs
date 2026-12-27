@@ -196,12 +196,12 @@ fn incomplete_or_extra_data_even_with_new_chunk_hashes() -> Result<()> {
     let (mut stream, commit) = fixture()?;
     reject(&stream[..stream.len() - 1], &commit.hash)?;
     stream.extend_from_slice(&[0, 1, 2, 3]);
-    assert!(reject(&stream, &commit.hash)?.contains("trailing checksum"));
+    assert!(reject(&stream, &commit.hash)?.contains("trailing bytes"));
     stream.push(4);
-    assert!(reject(&stream, &commit.hash)?.contains("extra data"));
+    assert!(reject(&stream, &commit.hash)?.contains("more than 4 trailing bytes"));
     let (mut items, _) = source()?;
     items.extend_from_slice(&[0x80; 10]);
-    assert!(reject(&compressed(&items)?, &commit.hash)?.contains("item length overflow"));
+    assert!(reject(&compressed(&items)?, &commit.hash)?.contains("length prefix overflow"));
     Ok(())
 }
 
@@ -217,7 +217,19 @@ fn refuses_incomplete_or_existing_destination() -> Result<()> {
 }
 
 #[test]
-fn rejects_inconsistent_iavl_separator() -> Result<()> {
+fn rejects_inconsistent_iavl_inner_records() -> Result<()> {
+    for edit in [InnerEdit::Separator, InnerEdit::Value] {
+        reject_inner(edit)?;
+    }
+    Ok(())
+}
+
+enum InnerEdit {
+    Separator,
+    Value,
+}
+
+fn reject_inner(edit: InnerEdit) -> Result<()> {
     let (mut items, commit) = source()?;
     extension(&mut items, "wasm", CONTRACT)?;
     extension(&mut items, "08-wasm", CLIENT)?;
@@ -230,7 +242,10 @@ fn rejects_inconsistent_iavl_separator() -> Result<()> {
             && node.height > 0
             && !changed
         {
-            node.key = vec![255; 4];
+            match edit {
+                InnerEdit::Separator => node.key = vec![255; 4],
+                InnerEdit::Value => node.value = vec![1],
+            }
             changed = true;
         }
         msg.encode_length_delimited(&mut rewritten)?;

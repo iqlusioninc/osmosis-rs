@@ -153,11 +153,17 @@ osmo restore --snapshot snapshot --output osmosis-state
 ```
 
 The restore command verifies the header at H + 1 over HTTPS. It streams the
-snapshot into a temporary directory beside the requested output, checks
+snapshot into a private directory beside the requested output, checks
 chunk and stream digests, imports all 39 IAVL stores and compares their app
 hash to that header. It also checks the Wasm and IBC client binaries against
 checksums in the restored state. The output path must be new. Keep enough
 disk space for both the input dump and the resulting database.
+
+The SDK reader in `celestia-rs` handles the format-3 framing and checks
+the compressed stream. The `gaia-verify` library validates ABCI responses
+and store proofs. Osmosis supplies its own trusted header, expected stores
+and code inventory. Linux and macOS use an exclusive rename to publish the
+database, so a directory created during restore is preserved.
 
 Subsequent `--state` queries use a trusted local directory and make no
 network requests. Opening the database checks the root metadata. It does
@@ -209,6 +215,20 @@ order comes from the previous verified header. The slashing test compares
 the bitmaps and counters for a new absence and an expired miss at
 79,255,003 with the next committed state. Blocks that would jail a validator remain unsupported.
 
+Every 50th block distributes accumulated fees using the prior validator
+set, including absent voters. Replay uses the shared SDK decimal coin
+operations for power shares, commission and community pool rounding.
+The recording at 79,270,450 checks the bank writes, community pool and
+all three reward records for each of the 30 validators. The collector
+can hold up to 32 denominations in this implementation.
+
+A delegator can withdraw uosmo rewards from validators with positive
+token balances. Replay splits the accrual at recorded slash events
+(up to 128 per withdrawal), pays existing base accounts, credits fractional
+change to the community pool and updates period references. The two
+withdrawals at 79,271,442 compare response order and writes with the
+signed results and proven post-state.
+
 For IBC, replay supports Tendermint client updates from the latest stored
 consensus height to a higher one. It verifies the remote signed header and
 validator sets, records the new consensus state and host metadata, and
@@ -218,7 +238,11 @@ upgrades are outside this subset.
 
 Replay supports empty blocks and up to 64 successful
 single-signer transactions of at most 128 KiB each. Each transaction must
-use direct secp256k1 signing, native fees and up to eight ordered messages.
+use secp256k1 signing, native fees and up to eight ordered messages.
+Replay supports direct signatures and legacy Amino signatures for
+withdrawals and exact-input swaps along a single route. The signed
+two-hop swap from block 79,255,089 checks the Amino name, memo and
+timeout height. Its fee balance is modeled in the test.
 Supported messages include native uosmo sends between existing base accounts
 and exact-input and exact-output swaps. The swap handler accepts up to eight distinct pools
 across all paths, with the following limits.
@@ -236,7 +260,7 @@ account sequences and signatures, charges the transaction and taker fees,
 updates balances, pool state, spread rewards, tracked volume and TWAP, and
 applies a subset of the begin-block writes.
 
-Distribution intervals, validator changes, arbitrage, contract execution
+Validator changes, arbitrage, contract execution
 and many other transitions are outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
 response bytes and gas wanted with authenticated transaction results. It
@@ -253,11 +277,12 @@ Only use it to reproduce blocks already finalized by the chain.
 | `osmosis-app` | Pool math, fee logic and finalized block execution |
 
 The verifier uses [gaia-rs](https://github.com/iqlusioninc/gaia-rs) for RPC
-decoding and state proofs. Its block follower adapts Gaia's chain-specific
-checks. [celestia-rs](https://github.com/celestiaorg/celestia-rs) supplies
+decoding, adjacent header and block verification, result checks and
+state proofs. Osmosis supplies its chain ID and trust settings. [celestia-rs](https://github.com/celestiaorg/celestia-rs) supplies
 CometBFT types, light verification and SDK integer and decimal arithmetic.
-The verifier shares a pinned Celestia revision with Gaia. Persistent storage
-and arithmetic use a newer pinned Celestia revision.
+Osmosis pins a single upstream Celestia revision for application state,
+arithmetic and verification. The workspace patch keeps Gaia's verifier
+on that same revision without pulling in the Hub application registry.
 
 The offline checkpoints matched both `rpc.osmosis.zone` and
 `osmosis-rpc.publicnode.com` at capture.
@@ -272,6 +297,8 @@ The offline checkpoints matched both `rpc.osmosis.zone` and
 | 79,255,336 | `51F2AB8F1BA13CB83925EF8E3B2D07FCE0928AC6DBC159A949AC9395F5C5B9E3` |
 | 79,255,657 | `4CAEABC6E3A4FF611C8BAFB8370DEA2C51383311A203B63B76BF0E3E91409944` |
 | 79,256,000 | `D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA` |
+| 79,270,449 | `FAC64C97AEC5F74E3D45693F2F289E210291ECDC4D61D8F64082A314227B11DC` |
+| 79,271,441 | `0C9E7F7F4D267916BE04EA0C4FDA96CD2DF61A9702605FB0C661E94B51F2863C` |
 
 Only the offline tests use a fixed clock. The Go JSON responses are comparison
 data and never supply inputs to the verifier.
@@ -289,6 +316,8 @@ python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_exact_out.py https://rpc.osmosis.zone
+python3 scripts/record_rewards.py https://rpc.osmosis.zone
+python3 scripts/record_withdraw.py https://rpc.osmosis.zone
 ```
 
 ## License

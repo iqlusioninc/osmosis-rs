@@ -1,243 +1,107 @@
-//! Osmosis block verification adapted from gaia-verify (see NOTICE).
+//! The shared CometBFT follower with Osmosis mainnet trust parameters.
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
-pub use ctypes::Time;
+use anyhow::Result;
 use ctypes::proto::abci::ExecTxResult;
-use ctypes::{
-    BLOCK_PART_SIZE_BYTES, Block, BlockId, Header, LightBlock, SignedHeader, ValidatorSet,
-};
-pub use light::verifier::now;
+use ctypes::{Block, Header, ValidatorSet};
+use gaia_verify::chain::{self, Network};
+pub use gaia_verify::chain::{Time, now};
 
-use crate::CHAIN_ID;
-use crate::source::{self, Source};
+use crate::{CHAIN_ID, source::Source};
 
-/// Nanoseconds per second.
 const SECOND_NS: i64 = 1_000_000_000;
+const DAY_NS: i64 = 24 * 3600 * SECOND_NS;
+const OSMOSIS: Network<'static> = Network {
+    chain_id: CHAIN_ID,
+    unbonding_period_ns: 14 * DAY_NS,
+};
 
-/// Light client settings.
+/// Local trust policy. The chain identity and its upper bound are fixed.
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
-    /// How long a verified header stays trusted, in nanoseconds. Must be
-    /// shorter than Osmosis's 14 day unbonding period.
+    /// Positive and strictly shorter than Osmosis's 14-day unbonding period.
     pub trusting_period_ns: i64,
-    /// How far a header may be ahead of the local clock, in nanoseconds.
+    /// How far the next header may be ahead of the local clock.
     pub max_clock_drift_ns: i64,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            trusting_period_ns: 7 * 24 * 3600 * SECOND_NS,
+            trusting_period_ns: 7 * DAY_NS,
             max_clock_drift_ns: 10 * SECOND_NS,
         }
     }
 }
 
-/// What [`Follower::advance`] verified.
+/// A block checked against an Osmosis checkpoint. The state root and
+/// validator set remain read-only, including for callers of the library.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Verified {
-    /// The block's height.
-    pub(crate) height: i64,
-    /// Its header hash.
+    /// Header hash for display.
     pub hash: Vec<u8>,
-    /// The app hash of the state after block `height - 1`.
-    pub(crate) app_hash: Vec<u8>,
-    /// Transactions in the block.
+    /// Number of transactions.
     pub txs: usize,
-    block: Block,
-    previous_results: Vec<ExecTxResult>,
-    previous_validators: ValidatorSet,
+    checked: chain::Verified,
 }
 
 impl Verified {
-    /// The exact block that matched the signed header and part set.
+    /// The block that matched the signed header and part set.
     pub fn block(&self) -> &Block {
-        &self.block
+        &self.checked.block
     }
 
-    /// Transaction results from the preceding block, checked against
-    /// this header's LastResultsHash. Only deterministic fields are covered.
+    /// The previous block's results. Only deterministic fields are signed.
     pub fn previous_results(&self) -> &[ExecTxResult] {
-        &self.previous_results
+        self.checked.previous_results()
     }
 
-    /// Validators that voted on the preceding height in last-commit order.
+    /// Previous validators in last-commit order.
     pub fn previous_validators(&self) -> &ValidatorSet {
-        &self.previous_validators
+        &self.checked.last_validators
     }
 
     /// Height of the signed block.
     pub fn height(&self) -> i64 {
-        self.height
+        self.checked.height
     }
 
     /// Root committed for the previous height.
     pub fn app_hash(&self) -> &[u8] {
-        &self.app_hash
+        &self.checked.app_hash
     }
 }
 
-/// Follows the chain, one verified block at a time.
+/// Follows osmosis-1 one verified block at a time.
 #[derive(Debug)]
-pub struct Follower {
-    config: Config,
-    trusted: SignedHeader,
-    trusted_validators: ValidatorSet,
-    /// The last consensus hash whose params were checked.
-    consensus_hash: Vec<u8>,
-}
-
-fn split(block: LightBlock) -> Result<(SignedHeader, ValidatorSet)> {
-    Ok((
-        block.signed_header.context("no signed header")?,
-        block.validator_set.context("no validator set")?,
-    ))
-}
-
-fn header(signed: &SignedHeader) -> Result<&Header> {
-    signed.header.as_ref().context("no header")
-}
+pub struct Follower(chain::Follower);
 
 impl Follower {
-    /// Starts from the header at `height`, which must have the hash
-    /// `trusted_hash`. Get that hash from somewhere other than `source`.
+    /// Start from an independently acquired header hash at this height.
     pub fn new(
         source: &dyn Source,
         height: i64,
         trusted_hash: &[u8],
         config: Config,
     ) -> Result<Self> {
-        ensure!(height > 0, "trust height must be positive");
-        ensure!(
-            trusted_hash.len() == 32,
-            "expected a 32-byte checkpoint hash"
-        );
-        ensure!(
-            (1..14 * 24 * 3600 * SECOND_NS).contains(&config.trusting_period_ns),
-            "trust period must be positive and below 14 days"
-        );
-        ensure!(config.max_clock_drift_ns >= 0, "negative clock drift");
-        let block = source::light_block(source, height)?;
-        block
-            .validate_basic(CHAIN_ID)
-            .map_err(|e| anyhow!("trusted block {height}: {e}"))?;
-        let (trusted, validators) = split(block)?;
-        let hash = header(&trusted)?.hash().context("header hash")?;
-        ensure!(
-            hash == trusted_hash,
-            "header {height} has hash {}, not the trusted {}",
-            hex::encode_upper(&hash),
-            hex::encode_upper(trusted_hash)
-        );
-        let commit = trusted.commit.as_ref().context("no commit")?;
-        ctypes::verify_commit_light(CHAIN_ID, &validators, &commit.block_id, height, commit)
-            .map_err(|e| anyhow!("commit of trusted block {height}: {e}"))?;
-        Ok(Self {
-            config,
-            trusted,
-            trusted_validators: validators,
-            consensus_hash: Vec::new(),
-        })
+        let settings = chain::Config {
+            trusting_period_ns: config.trusting_period_ns,
+            max_clock_drift_ns: config.max_clock_drift_ns,
+        };
+        chain::Follower::for_network(OSMOSIS, source, height, trusted_hash, settings).map(Self)
     }
 
     /// The last verified header.
     pub fn trusted_header(&self) -> Result<&Header> {
-        header(&self.trusted)
+        self.0.trusted_header()
     }
 
-    /// Fetches and verifies the next block. On an error the follower stays
-    /// at its last verified height.
-    ///
-    /// Checks that:
-    /// 1. more than 2/3 of the validators the previous header announced
-    ///    signed the header;
-    /// 2. the block encodes to the part set, and has the header, that they
-    ///    signed, with matching transaction, commit and evidence roots;
-    /// 3. the previous block's transaction results have the root the header
-    ///    commits to;
-    /// 4. the consensus params match the header, when their hash changes.
+    /// Verify one block, leaving the checkpoint unchanged on error.
     pub fn advance(&mut self, source: &dyn Source, now: Time) -> Result<Verified> {
-        let height = self
-            .trusted_header()?
-            .height
-            .checked_add(1)
-            .context("height")?;
-        let (next, validators) = split(source::light_block(source, height)?)?;
-        light::verifier::verify_adjacent(
-            &self.trusted,
-            &next,
-            &validators,
-            self.config.trusting_period_ns,
-            now,
-            self.config.max_clock_drift_ns,
-        )
-        .map_err(|e| anyhow!("header {height}: {e}"))?;
-        let head = header(&next)?;
-        let parent = self
-            .trusted
-            .commit
-            .as_ref()
-            .context("missing trusted commit")?;
-        ensure!(
-            head.last_block_id == parent.block_id,
-            "block {height} does not extend the trusted block"
-        );
-        ensure!(head.app_hash.len() == 32, "invalid app hash at {height}");
-        let signed_id = &next.commit.as_ref().context("no commit")?.block_id;
-
-        let block = check_block(source, height, signed_id)?;
-
-        let results = source::tx_results(source, height - 1)?;
-        ensure!(
-            ctypes::results_hash(&results) == head.last_results_hash,
-            "transaction results of block {} do not match header {height}",
-            height - 1
-        );
-
-        if head.consensus_hash != self.consensus_hash {
-            let params = source::consensus_params(source, height)?;
-            ensure!(
-                params.hash() == head.consensus_hash,
-                "consensus params do not match header {height}"
-            );
-            self.consensus_hash.clone_from(&head.consensus_hash);
-        }
-
-        let verified = Verified {
-            height,
-            hash: signed_id.hash.clone(),
-            app_hash: head.app_hash.clone(),
-            txs: block.data.txs.len(),
-            block,
-            previous_results: results,
-            previous_validators: std::mem::replace(&mut self.trusted_validators, validators),
-        };
-        self.trusted = next;
-        Ok(verified)
+        let checked = self.0.advance(source, now)?;
+        Ok(Verified {
+            hash: checked.hash.clone(),
+            txs: checked.block.data.txs.len(),
+            checked,
+        })
     }
-}
-
-/// Checks the block at `height` against the ID its validators signed.
-fn check_block(source: &dyn Source, height: i64, signed_id: &BlockId) -> Result<Block> {
-    let (reported_id, mut block) = source::block(source, height)?;
-    if reported_id != *signed_id {
-        bail!("server reports another ID for block {height} than its commit signs");
-    }
-    // Before `validate_basic`, which memoizes `Data.hash` and so changes the
-    // encoding (a celestia-core field).
-    let parts = block
-        .make_part_set(BLOCK_PART_SIZE_BYTES)
-        .map_err(|e| anyhow!("block {height}: {e}"))?;
-    ensure!(
-        parts.header() == signed_id.part_set_header,
-        "block {height} does not encode to the signed part set"
-    );
-    block
-        .validate_basic()
-        .map_err(|e| anyhow!("block {height}: {e}"))?;
-    ensure!(
-        block.hash().as_deref() == Some(signed_id.hash.as_slice()),
-        "block {height} does not have the signed hash"
-    );
-    Ok(block)
 }

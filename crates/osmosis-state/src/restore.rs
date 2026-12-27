@@ -12,11 +12,11 @@ use prost::Message as _;
 use sha2::{Digest as _, Sha256};
 use snapshots::proto::snapshot_item::Item;
 
-use crate::{Local, stream::Items};
+use crate::Local;
 
 const CODE_EXTENSIONS: [&str; 2] = ["08-wasm", "wasm"];
 const MAX_CODE_BYTES: u64 = 64 << 20;
-const MAX_PENDING_SUBTREES: usize = 128;
+const MAX_DECODED_BYTES: u64 = 256 << 30;
 
 /// Contents installed by a successful restore.
 #[derive(Debug)]
@@ -33,47 +33,73 @@ pub struct Restored {
 /// verified height + 1 header. Only publish the database after checking
 /// the entire snapshot, the app hash and the associated code files.
 pub fn restore(snapshot: &Path, height: i64, app_hash: &[u8], state: &Path) -> Result<Restored> {
+    ensure!(!state.try_exists()?, "{} already exists", state.display());
     ensure!(height > 0, "invalid snapshot height");
     ensure!(app_hash.len() == 32, "invalid app hash");
-    ensure!(!state.try_exists()?, "{} already exists", state.display());
     let parent = state.parent().context("state directory needs a parent")?;
     let parent = if parent.as_os_str().is_empty() {
         Path::new(".")
     } else {
         parent
     };
-    let staging = tempfile::Builder::new()
-        .prefix(".osmosis-restore-")
-        .tempdir_in(parent)?;
+    let mut temp = tempfile::Builder::new();
+    temp.prefix(".osmosis-restore-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        temp.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let staging = temp.tempdir_in(parent)?;
     let result = restore_into(snapshot, height, app_hash, staging.path())?;
+    // Reopen the staged database and recompute its mounted root before
+    // it can appear at the requested path.
+    let persisted = Local::open(staging.path())?.commit_id()?;
     ensure!(
-        !state.try_exists()?,
-        "{} appeared during restore",
-        state.display()
+        persisted == result.commit,
+        "restored commit changed on reopen"
     );
-    fs::rename(staging.path(), state)?;
-    // The directory now belongs to the caller under its final name.
-    let _ = staging.keep();
+    publish(staging.path(), state)?;
+    drop(staging.keep());
     Ok(result)
 }
 
+// Preserve an output directory created while the import was running, even
+// if it is still empty when we go to publish the verified state.
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn publish(from: &Path, to: &Path) -> Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
+        .with_context(|| format!("publish state in {}", to.display()))?;
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn publish(from: &Path, to: &Path) -> Result<()> {
+    ensure!(
+        !to.try_exists()?,
+        "{} appeared during restore",
+        to.display()
+    );
+    fs::rename(from, to)?;
+    Ok(())
+}
+
 fn restore_into(snapshot: &Path, height: i64, app_hash: &[u8], dir: &Path) -> Result<Restored> {
-    let mut items = Items::open(snapshot, height)?;
+    let mut items =
+        snapshots::SnapshotItems::open_dump(snapshot, u64::try_from(height)?, MAX_DECODED_BYTES)?;
     let mut local = Local::create(dir)?;
     let mut restorer = local.store.restore(height)?;
     let mut nodes: BTreeMap<String, u64> = BTreeMap::new();
     let mut codes: BTreeMap<String, BTreeSet<[u8; 32]>> = BTreeMap::new();
     let mut current = None;
-    let mut pending = 0usize;
 
-    while let Some(item) = items.next()? {
+    while let Some(item) = items.next_item()? {
         match item {
             Item::Store(s) => {
                 ensure!(codes.is_empty(), "store after an extension");
                 restorer.start_store(&s.name)?;
                 nodes.insert(s.name.clone(), 0);
                 current = Some(s.name);
-                pending = 0;
             }
             Item::Iavl(node) => {
                 ensure!(codes.is_empty(), "IAVL node in a code extension");
@@ -81,19 +107,6 @@ fn restore_into(snapshot: &Path, height: i64, app_hash: &[u8], dir: &Path) -> Re
                     .as_ref()
                     .and_then(|name| nodes.get_mut(name))
                     .context("node before store")?;
-                // A post-order traversal holds at most one completed left
-                // subtree per ancestor plus the current leaf.
-                if node.height == 0 {
-                    pending += 1;
-                    ensure!(
-                        pending <= MAX_PENDING_SUBTREES,
-                        "excessive IAVL stack depth"
-                    );
-                } else {
-                    ensure!(node.height > 0 && pending >= 2, "invalid inner node");
-                    ensure!(node.value.is_empty(), "unexpected inner value");
-                    pending -= 1;
-                }
                 restorer.add_node(iavl::ExportNode {
                     key: node.key,
                     value: node.value,
@@ -189,4 +202,26 @@ fn code_hashes(local: &Local, name: &str) -> Result<BTreeSet<[u8; 32]>> {
                 .map_err(|_| anyhow!("invalid {name} checksum"))
         })
         .collect()
+}
+
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
+mod publish_tests {
+    use super::*;
+
+    #[test]
+    fn preserves_a_new_empty_destination() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let source = tmp.path().join("staging");
+        let destination = tmp.path().join("state");
+        fs::create_dir(&source)?;
+        fs::write(source.join("marker"), [])?;
+        fs::create_dir(&destination)?;
+        assert!(publish(&source, &destination).is_err());
+        assert!(source.join("marker").is_file());
+        assert!(fs::read_dir(destination)?.next().is_none());
+        Ok(())
+    }
 }
