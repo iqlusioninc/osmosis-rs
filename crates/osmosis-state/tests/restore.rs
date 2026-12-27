@@ -239,3 +239,77 @@ fn rejects_inconsistent_iavl_separator() -> Result<()> {
     reject(&compressed(&rewritten)?, &commit.hash)?;
     Ok(())
 }
+
+#[test]
+fn candidate_isolated_until_verified_and_survives_reopen() -> Result<()> {
+    use osmosis_state::Changes;
+
+    let (stream, commit) = fixture()?;
+    let tmp = tempfile::tempdir()?;
+    let (dir, dest) = (tmp.path().join("dump"), tmp.path().join("state"));
+    dump(&dir, &stream)?;
+    restore(&dir, 2, &commit.hash, &dest)?;
+    let mut db = Local::open(&dest)?;
+    let mut changes = Changes::default();
+    changes.set("poolmanager", vec![1], vec![99]);
+    changes.set("poolmanager", vec![1], vec![42]);
+    changes.remove("bank", 8u32.to_be_bytes().to_vec());
+    changes.set("bank", 100u32.to_be_bytes().to_vec(), Vec::new());
+    assert_eq!(changes.iter().count(), 3);
+    assert_eq!(changes.get(&db, "poolmanager", &[1])?, Some(vec![42]));
+    assert_eq!(changes.get(&db, "bank", &8u32.to_be_bytes())?, None);
+    assert!(db.prepare(4, &commit.hash, &changes).is_err());
+    assert!(db.prepare(3, &[0; 32], &changes).is_err());
+    let candidate = db.prepare(3, &commit.hash, &changes)?;
+    assert_eq!(candidate.view().get("bank", &8u32.to_be_bytes())?, None);
+    let expected = candidate.hash()?;
+    assert_ne!(expected, commit.hash);
+    assert!(candidate.commit(&[0; 32]).is_err());
+    assert_eq!(db.commit_id()?, commit);
+    assert_eq!(db.get("bank", &8u32.to_be_bytes())?, Some(vec![42]));
+    drop(db);
+    let mut db = Local::open(&dest)?;
+    assert_eq!(db.commit_id()?, commit);
+    let new = db.prepare(3, &commit.hash, &changes)?.commit(&expected)?;
+    drop(db);
+    let db = Local::open(&dest)?;
+    assert_eq!(db.commit_id()?, new);
+    assert_eq!(new.version, 3);
+    assert_eq!(new.hash, expected);
+    assert_eq!(db.get("poolmanager", &[1])?, Some(vec![42]));
+    assert_eq!(db.get("bank", &100u32.to_be_bytes())?, Some(vec![]));
+    assert_eq!(db.get("bank", &8u32.to_be_bytes())?, None);
+    Ok(())
+}
+
+#[test]
+fn pending_writes_invalidate_neighbor_proofs_in_the_affected_interval() -> Result<()> {
+    use osmosis_state::Changes;
+    let (stream, commit) = fixture()?;
+    let tmp = tempfile::tempdir()?;
+    let (dir, dest) = (tmp.path().join("dump"), tmp.path().join("state"));
+    dump(&dir, &stream)?;
+    restore(&dir, 2, &commit.hash, &dest)?;
+    let parent = Local::open(&dest)?;
+    let mut pending = Changes::default();
+    let probe = [&10u32.to_be_bytes()[..], &[0]].concat();
+    pending.set("bank", 12u32.to_be_bytes().to_vec(), vec![77]);
+    assert_eq!(
+        pending.overlay(&parent).neighbors("bank", &probe)?,
+        parent.neighbors("bank", &probe)?
+    );
+    pending.remove("bank", 11u32.to_be_bytes().to_vec());
+    assert!(pending.overlay(&parent).neighbors("bank", &probe).is_err());
+    assert_eq!(
+        pending.overlay(&parent).get("bank", &11u32.to_be_bytes())?,
+        None
+    );
+    let mut newer = Changes::default();
+    newer.set("bank", 12u32.to_be_bytes().to_vec(), vec![200]);
+    pending.extend(newer);
+    assert_eq!(
+        pending.overlay(&parent).get("bank", &12u32.to_be_bytes())?,
+        Some(vec![200])
+    );
+    Ok(())
+}

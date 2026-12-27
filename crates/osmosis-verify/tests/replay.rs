@@ -1,0 +1,214 @@
+//! Compare Rust execution with separate pre- and post-state proofs.
+
+use anyhow::{Context as _, Result, ensure};
+use osmosis_app::{Store as _, replay};
+use osmosis_verify::chain::{Config, Follower, Time, Verified};
+use osmosis_verify::source::Source;
+use osmosis_verify::state::State;
+use serde_json::Value;
+
+const HEIGHT: i64 = 79_255_001;
+const TRUSTED: &str = "F4E4400B99D87B4A9B3821EDDEB27558AAADCBA48A5C55EFC1300B204FAB229A";
+const NOW: Time = Time {
+    seconds: 1_798_380_060,
+    nanos: 0,
+};
+
+struct Recording(Value);
+
+impl Recording {
+    fn load() -> Result<Self> {
+        let mut base: Value = serde_json::from_str(include_str!("fixtures/osmosis-79255001.json"))?;
+        let extra: serde_json::Map<String, Value> =
+            serde_json::from_str(include_str!("fixtures/replay-79255001.json"))?;
+        base.as_object_mut()
+            .context("expected RPC recording")?
+            .extend(extra);
+        Ok(Self(base))
+    }
+
+    fn pair(&self) -> Result<(Verified, Verified)> {
+        let mut follower = Follower::new(self, HEIGHT, &hex::decode(TRUSTED)?, Config::default())?;
+        Ok((follower.advance(self, NOW)?, follower.advance(self, NOW)?))
+    }
+}
+
+impl Source for Recording {
+    fn get(&self, path: &str) -> Result<Value> {
+        self.0
+            .get(path)
+            .cloned()
+            .with_context(|| format!("missing recording for {path}"))
+    }
+}
+
+// An accidental read of the post-state in the execution path must fail.
+struct Before<'a>(&'a Recording);
+impl Source for Before<'_> {
+    fn get(&self, path: &str) -> Result<Value> {
+        ensure!(
+            path.starts_with("/abci_query?") && path.contains("&height=79255001&"),
+            "untrusted execution input"
+        );
+        self.0.get(path)
+    }
+}
+
+fn check_writes(
+    changes: &osmosis_state::Changes,
+    after: &State<'_>,
+    count: usize,
+    index_count: usize,
+    store_count: usize,
+) -> Result<()> {
+    let mut stores = std::collections::BTreeSet::new();
+    let mut indices = std::collections::BTreeSet::new();
+    let mut balances = std::collections::BTreeSet::new();
+    for (name, key, changed) in changes.iter() {
+        stores.insert(name);
+        if name == "bank" && key.first() == Some(&3) {
+            // ICS-23 does not accept empty values as membership proofs.
+            // Check each index against its corresponding proven balance.
+            // A full local replay also commits these leaves to the app hash.
+            assert_eq!(changed, Some(&[][..]));
+            indices.insert(key.to_vec());
+            continue;
+        }
+        let expected = after.get(name, key)?;
+        assert_eq!(
+            changed,
+            expected.as_deref(),
+            "{name} key {}",
+            hex::encode(key)
+        );
+        if name == "bank" && changed.is_some() {
+            assert_eq!(key[0], 2);
+            let (owner, denom) = key[1..].split_at(1 + usize::from(key[1]));
+            balances.insert([&[3][..], denom, &[0], owner].concat());
+        }
+    }
+    assert_eq!(indices, balances);
+    assert_eq!(indices.len(), index_count);
+    assert_eq!(changes.iter().count(), count);
+    assert_eq!(stores.len(), store_count);
+    Ok(())
+}
+
+#[test]
+fn matches_transaction_response_and_every_proposed_write() -> Result<()> {
+    let rpc = Recording::load()?;
+    let (block, next) = rpc.pair()?;
+    let before = Before(&rpc);
+    let parent = State::new(&before, &block);
+    let transition = replay::execute(&parent, block.block())?;
+    transition.check_results(next.previous_results())?;
+    let mut altered = next.previous_results().to_vec();
+    altered[0].data.push(0);
+    assert!(transition.check_results(&altered).is_err());
+    assert!(transition.check_results(&[]).is_err());
+    let mut failed = next.previous_results().to_vec();
+    failed[0].code = 1;
+    assert!(transition.check_results(&failed).is_err());
+    let mut wrong_limit = next.previous_results().to_vec();
+    wrong_limit[0].gas_wanted += 1;
+    assert!(transition.check_results(&wrong_limit).is_err());
+    let after = State::new(&rpc, &next);
+    check_writes(&transition.changes, &after, 29, 7, 10)
+}
+
+#[test]
+fn invalid_signatures_and_unsupported_blocks_fail_closed() -> Result<()> {
+    let rpc = Recording::load()?;
+    let (block, _) = rpc.pair()?;
+    let state = State::new(&rpc, &block);
+    let mut altered = block.block().clone();
+    let last = altered.data.txs[0].0.last_mut().context("transaction")?;
+    *last ^= 1;
+    let error = replay::execute(&state, &altered)
+        .err()
+        .context("accepted bad signature")?;
+    assert!(error.to_string().contains("invalid direct signature"));
+    let mut multiple = block.block().clone();
+    multiple.data.txs.push(block.block().data.txs[0].clone());
+    assert!(replay::execute(&state, &multiple).is_err());
+    let mut missing = block.block().clone();
+    missing.last_commit = None;
+    assert!(replay::execute(&state, &missing).is_err());
+    let mut distribution = block.block().clone();
+    distribution.header.height = 79_255_050;
+    assert!(replay::execute(&state, &distribution).is_err());
+
+    Ok(())
+}
+
+#[test]
+fn two_sequential_legacy_swaps_then_an_empty_block() -> Result<()> {
+    let mut base: Value = serde_json::from_str(include_str!("fixtures/osmosis-79256000.json"))?;
+    let extra: serde_json::Map<String, Value> =
+        serde_json::from_str(include_str!("fixtures/replay-79256000.json"))?;
+    base.as_object_mut()
+        .context("expected recording")?
+        .extend(extra);
+    let source = Recording(base);
+    let hash = hex::decode("D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA")?;
+    let mut follower = Follower::new(&source, 79_256_000, &hash, Config::default())?;
+    let now = Time::from_unix(1_798_380_900, 0);
+    let swaps = follower.advance(&source, now)?;
+    let empty = follower.advance(&source, now)?;
+    let next = follower.advance(&source, now)?;
+    assert_eq!(empty.txs, 0);
+    let before = State::new(&source, &empty);
+    let parent = State::new(&source, &swaps);
+    assert_eq!(swaps.txs, 2);
+    let pair = replay::execute(&parent, swaps.block())?;
+    pair.check_results(empty.previous_results())?;
+    check_writes(&pair.changes, &before, 31, 8, 10)?;
+    let mut reversed = swaps.block().clone();
+    reversed.data.txs.reverse();
+    let error = replay::execute(&parent, &reversed)
+        .err()
+        .context("transaction sequence accepted")?;
+    assert!(error.to_string().contains("sequence mismatch"));
+    let after = State::new(&source, &next);
+    let transition = replay::execute(&before, empty.block())?;
+    transition.check_results(next.previous_results())?;
+    assert_eq!(transition.changes.iter().count(), 4);
+    for (name, key, value) in transition.changes.iter() {
+        assert_eq!(
+            after.get(name, key)?.as_deref(),
+            value,
+            "{name} {}",
+            hex::encode(key)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()> {
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "fixtures/bank-79255336.json"
+    ))?);
+    let hash = hex::decode("51F2AB8F1BA13CB83925EF8E3B2D07FCE0928AC6DBC159A949AC9395F5C5B9E3")?;
+    let mut follower = Follower::new(&rpc, 79_255_336, &hash, Config::default())?;
+    let now = Time::from_unix(1_798_380_600, 0);
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let parent = State::new(&rpc, &block);
+    let after = State::new(&rpc, &next);
+    let transition = replay::execute(&parent, block.block())?;
+    transition.check_results(next.previous_results())?;
+    check_writes(&transition.changes, &after, 12, 3, 6)?;
+    let recipient = hex::decode("02142584d335c1e3504aff2ef6c3dc9709e92d5d97e3756f736d6f")?;
+    assert_eq!(parent.get("bank", &recipient)?, None);
+    assert_eq!(after.get("bank", &recipient)?, Some(b"20000000".to_vec()));
+    let sender = hex::decode("01356415b489447d891852c156807be982b5388452")?;
+    let before = parent.get("acc", &sender)?.context("sender account")?;
+    let updated = after
+        .get("acc", &sender)?
+        .context("updated sender account")?;
+    let pubkey = b"/cosmos.crypto.secp256k1.PubKey";
+    assert!(!before.windows(pubkey.len()).any(|w| w == pubkey));
+    assert!(updated.windows(pubkey.len()).any(|w| w == pubkey));
+    Ok(())
+}

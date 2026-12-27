@@ -1,0 +1,206 @@
+//! A bounded subset of the Cosmos SDK direct-sign transaction format.
+
+use anyhow::{Context as _, Result, ensure};
+use ctypes::Header;
+use osmosis_state::{Changes, Store};
+use prost::Message;
+use ripemd::Ripemd160;
+use secp256k1::{PublicKey, Secp256k1, ecdsa::Signature};
+use sha2::{Digest as _, Sha256};
+
+use super::{Any, Coin, amount, balances, decode, read};
+
+const BASE_ACCOUNT: &str = "/cosmos.auth.v1beta1.BaseAccount";
+const SECP256K1: &str = "/cosmos.crypto.secp256k1.PubKey";
+// ModeInfo.single.mode = SIGN_MODE_DIRECT
+const DIRECT: &[u8] = &[0x0a, 2, 8, 1];
+
+#[derive(Clone, Message)]
+struct Raw {
+    #[prost(bytes, tag = "1")]
+    body: Vec<u8>,
+    #[prost(bytes, tag = "2")]
+    auth: Vec<u8>,
+    #[prost(bytes, repeated, tag = "3")]
+    signatures: Vec<Vec<u8>>,
+}
+
+#[derive(Clone, Message)]
+struct Body {
+    #[prost(message, repeated, tag = "1")]
+    messages: Vec<Any>,
+    #[prost(string, tag = "2")]
+    memo: String,
+    #[prost(uint64, tag = "3")]
+    timeout: u64,
+}
+
+#[derive(Clone, Message)]
+struct Auth {
+    #[prost(message, repeated, tag = "1")]
+    signers: Vec<Signer>,
+    #[prost(message, optional, tag = "2")]
+    fee: Option<Fee>,
+}
+
+#[derive(Clone, Message)]
+struct Signer {
+    #[prost(message, optional, tag = "1")]
+    public_key: Option<Any>,
+    #[prost(bytes, tag = "2")]
+    mode: Vec<u8>,
+    #[prost(uint64, tag = "3")]
+    sequence: u64,
+}
+
+#[derive(Clone, Message)]
+struct Fee {
+    #[prost(message, repeated, tag = "1")]
+    amount: Vec<Coin>,
+    #[prost(uint64, tag = "2")]
+    gas_limit: u64,
+}
+
+#[derive(Clone, Message)]
+struct Account {
+    #[prost(string, tag = "1")]
+    address: String,
+    #[prost(message, optional, tag = "2")]
+    public_key: Option<Any>,
+    #[prost(uint64, tag = "3")]
+    number: u64,
+    #[prost(uint64, tag = "4")]
+    sequence: u64,
+}
+
+#[derive(Clone, Message)]
+struct SignDoc {
+    #[prost(bytes, tag = "1")]
+    body: Vec<u8>,
+    #[prost(bytes, tag = "2")]
+    auth: Vec<u8>,
+    #[prost(string, tag = "3")]
+    chain_id: String,
+    #[prost(uint64, tag = "4")]
+    account: u64,
+}
+
+pub(super) struct Authenticated {
+    pub sender: String,
+    pub address: Vec<u8>,
+    pub messages: Vec<Any>,
+    pub gas_wanted: i64,
+}
+
+fn base_account(store: &impl Store, address: &[u8]) -> Result<Account> {
+    let key = [&[1][..], address].concat();
+    let wrapper: Any = decode(&read(store, "acc", &key)?)?;
+    ensure!(wrapper.type_url == BASE_ACCOUNT, "expected base account");
+    let account: Account = decode(&wrapper.value)?;
+    ensure!(
+        balances::address(&account.address)? == address,
+        "account address mismatch"
+    );
+    Ok(account)
+}
+
+pub(super) fn existing_recipient(store: &impl Store, address: &[u8]) -> Result<()> {
+    base_account(store, address).map(|_| ())
+}
+
+pub(super) fn authenticate(
+    store: &impl Store,
+    header: &Header,
+    bytes: &[u8],
+    count: u32,
+    changes: &mut Changes,
+) -> Result<Authenticated> {
+    ensure!(
+        bytes.len() <= 128 * 1024,
+        "transaction outside replay size limit"
+    );
+    let raw: Raw = decode(bytes)?;
+    let body: Body = decode(&raw.body)?;
+    let auth: Auth = decode(&raw.auth)?;
+    ensure!(
+        (1..=8).contains(&body.messages.len()),
+        "expected one to eight messages"
+    );
+    ensure!(
+        body.timeout == 0 || body.timeout >= u64::try_from(header.height)?,
+        "transaction expired"
+    );
+    ensure!(
+        auth.signers.len() == 1 && raw.signatures.len() == 1,
+        "expected one signer and signature"
+    );
+    let signer = &auth.signers[0];
+    ensure!(signer.mode == DIRECT, "unsupported sign mode");
+    let public = signer.public_key.as_ref().context("missing signer key")?;
+    ensure!(public.type_url == SECP256K1, "unsupported public key");
+    let key: Vec<u8> = decode(&public.value)?;
+    let pubkey = PublicKey::from_byte_array_compressed(key.as_slice().try_into()?)?;
+    let address = Ripemd160::digest(Sha256::digest(&key)).to_vec();
+    let account_key = [&[1][..], &address].concat();
+    let mut account = base_account(store, &address)?;
+    ensure!(
+        account.sequence == signer.sequence,
+        "account sequence mismatch"
+    );
+    if let Some(existing) = &account.public_key {
+        ensure!(existing == public, "account key mismatch");
+    } else {
+        account.public_key = Some(public.clone());
+    }
+    let doc = SignDoc {
+        body: raw.body,
+        auth: raw.auth,
+        chain_id: header.chain_id.clone(),
+        account: account.number,
+    };
+    let digest = Sha256::digest(doc.encode_to_vec());
+    let sig = Signature::from_compact(&raw.signatures[0])?;
+    Secp256k1::verification_only()
+        .verify_ecdsa(
+            secp256k1::Message::from_digest(digest.into()),
+            &sig,
+            &pubkey,
+        )
+        .context("invalid direct signature")?;
+
+    let fee = auth.fee.context("missing fee")?;
+    ensure!(fee.amount.len() <= 1, "multiple fee tokens unsupported");
+    if let Some(coin) = fee.amount.first() {
+        ensure!(
+            coin.denom == "uosmo",
+            "non-native transaction fees unsupported"
+        );
+        balances::transfer(
+            store,
+            changes,
+            &address,
+            &balances::module("fee_collector"),
+            &coin.denom,
+            &amount(&coin.amount)?,
+        )?;
+    }
+    account.sequence = account
+        .sequence
+        .checked_add(1)
+        .context("sequence overflow")?;
+    let wrapper = Any {
+        type_url: BASE_ACCOUNT.to_owned(),
+        value: account.encode_to_vec(),
+    };
+    changes.set("acc", account_key, wrapper.encode_to_vec());
+    // The Wasm keeper counts delivered transactions per height even if the
+    // tx has no contract messages.
+    let counter = [&header.height.to_be_bytes()[..], &count.to_be_bytes()].concat();
+    changes.set("wasm", vec![8], counter);
+    Ok(Authenticated {
+        sender: account.address,
+        address,
+        messages: body.messages,
+        gas_wanted: i64::try_from(fee.gas_limit)?,
+    })
+}

@@ -1,10 +1,11 @@
 # osmosis-rs
 
-An early, read-only Rust port of [Osmosis v33.0.0](https://github.com/osmosis-labs/osmosis/tree/v33.0.0).
-It follows `osmosis-1` from a trusted header, verifies state proofs, and reads
-pool and fee data over RPC or from a restored database. It can also quote
-concentrated liquidity swaps. It cannot execute blocks, sign transactions,
-join the P2P network, or run as a validator.
+An experimental Rust port of [Osmosis v33.0.0](https://github.com/osmosis-labs/osmosis/tree/v33.0.0).
+It follows `osmosis-1` from a trusted header, verifies state proofs, restores
+snapshots, and quotes concentrated liquidity swaps. It can replay a limited
+set of finalized blocks and compare its computed app hash with the next
+signed header. It cannot validate proposals, sign transactions, participate
+in P2P consensus or operate as a validator.
 
 ## Try the recorded blocks
 
@@ -26,6 +27,16 @@ It covers both swap directions, exact inputs and outputs, and four orders
 that cross an initialized tick. The next block executed a single swap.
 The tests compare the computed price, tick and active liquidity to proofs
 of the resulting pool state under the following header.
+
+The replay tests use parent state proofs to compute writes for blocks
+79,255,002, 79,255,337, 79,256,001 and 79,256,002. The bank transfer sets
+the sender’s key for the first time and credits a previously empty uosmo
+balance. The tests check transaction responses,
+new nonempty values and deletions against the next signed commitment.
+Empty bank index entries are checked against their corresponding balance
+keys because ICS-23 membership verification requires a nonempty value.
+Replaying on a full local database also checks the shape of all 39 IAVL
+trees and includes the empty values in the app hash.
 
 ## Read live data
 
@@ -121,14 +132,49 @@ The default backend is redb. To create RocksDB databases, build with
 `target/release` for both restore and queries. This requires a C++ compiler
 and libclang.
 
+## Replay a finalized block
+
+Use a database restored at H, a trusted header at H and an RPC that retains
+the blocks through H + 2. The first replayed block is H + 1. The next header
+commits to its results and state. Use the same build of the CLI as for restore.
+
+```sh
+osmo replay --database osmosis-state
+osmo replay --database osmosis-state --commit
+```
+
+By default the command drops the candidate writes after verification. With
+`--commit`, it persists each verified block. For multiple consecutive blocks
+use `--commit --blocks N`. If a later block fails, earlier successful commits
+remain. Use a checkpoint matching the resulting local height when resuming.
+Add `--trace-roots` to print proposed per-store roots to stderr.
+
+Replay currently handles some ordinary heights with stable validator sets
+and no missed votes. It supports empty blocks and up to 64 successful
+single-signer transactions of at most 128 KiB each. Each transaction must
+use direct secp256k1 signing, native fees and up to eight ordered messages.
+Supported messages are native uosmo sends between existing base accounts
+and single-hop exact-input swaps on concentrated liquidity pools with no
+tick crossing. Both the poolmanager and legacy GAMM swap names work. The implementation checks
+account sequences and signatures, charges the transaction and taker fees,
+updates balances, pool state, spread rewards, tracked volume and TWAP, and
+applies a subset of the begin-block writes.
+
+Distribution intervals, validator changes, arbitrage, contract execution
+and many other transitions are outside this subset. An unsupported block
+may fail during execution or at the final root check. Replay compares codes,
+response bytes and gas wanted with authenticated transaction results. It
+does not compute gas used or validate every rule for transaction admission.
+Only use it to reproduce blocks already finalized by the chain.
+
 ## Crates and reference data
 
 | Crate | Responsibility |
 | --- | --- |
 | `osmosis-rs` | Command line and JSON output |
 | `osmosis-verify` | Osmosis block follower, store inventory and authenticated reads |
-| `osmosis-state` | Store names, point and neighboring reads, snapshot import and local databases |
-| `osmosis-app` | Storage keys, protobuf projections and fixed-point fees and concentrated liquidity swaps |
+| `osmosis-state` | Store names, point and neighboring reads, snapshot import and guarded local commits |
+| `osmosis-app` | Pool math, fee logic and finalized block execution |
 
 The verifier uses [gaia-rs](https://github.com/iqlusioninc/gaia-rs) for RPC
 decoding and state proofs. Its block follower adapts Gaia's chain-specific
@@ -143,6 +189,7 @@ The offline checkpoints matched both `rpc.osmosis.zone` and
 | Height | Header hash |
 | --- | --- |
 | 79,255,001 | `F4E4400B99D87B4A9B3821EDDEB27558AAADCBA48A5C55EFC1300B204FAB229A` |
+| 79,255,336 | `51F2AB8F1BA13CB83925EF8E3B2D07FCE0928AC6DBC159A949AC9395F5C5B9E3` |
 | 79,256,000 | `D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA` |
 
 Only the offline tests use a fixed clock. The Go JSON responses are comparison
@@ -154,6 +201,7 @@ the historical blocks, proofs and Go queries.
 ```sh
 python3 scripts/record.py https://rpc.osmosis.zone https://lcd.osmosis.zone
 python3 scripts/record.py https://rpc.osmosis.zone https://lcd.osmosis.zone --swaps
+python3 scripts/record_bank.py https://rpc.osmosis.zone
 ```
 
 ## License

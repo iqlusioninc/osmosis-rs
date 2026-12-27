@@ -49,6 +49,21 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Execute finalized blocks and check each resulting root against its signed successor.
+    Replay {
+        /// Local database at the trusted height.
+        #[arg(long)]
+        database: PathBuf,
+        /// Persist each block after its results and app hash match.
+        #[arg(long)]
+        commit: bool,
+        /// Include each proposed IAVL root on stderr for diagnosis.
+        #[arg(long)]
+        trace_roots: bool,
+        /// Number of consecutive blocks. Multiple blocks require --commit.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        blocks: u32,
+    },
     /// Rebuild the app hash from all v33 store roots.
     Stores,
     /// Read a pool and the number of allocated pool IDs.
@@ -156,6 +171,54 @@ fn main() -> Result<()> {
             result["codes"] = json!(restored.codes);
             println!("{result}");
         }
+        Command::Replay {
+            database,
+            commit,
+            blocks,
+            trace_roots,
+        } => {
+            ensure!(commit || blocks == 1, "multiple blocks require --commit");
+            let mut local = Local::open(&database)?;
+            let mut current = block;
+            for _ in 0..blocks {
+                let prior = local.commit_id()?;
+                ensure!(
+                    prior.version == current.height() - 1 && prior.hash == current.app_hash(),
+                    "database must match the verified parent state at {}",
+                    current.height() - 1
+                );
+                let transition = osmosis_app::replay::execute(&local, current.block())
+                    .with_context(|| format!("executing block {}", current.height()))?;
+                let next = follower.advance(&rpc, now())?;
+                transition.check_results(next.previous_results())?;
+                let candidate =
+                    local.prepare(current.height(), current.app_hash(), &transition.changes)?;
+                let hash = candidate.hash()?;
+                if trace_roots {
+                    for (name, root) in candidate.view().roots()? {
+                        eprintln!("{} {name} {}", current.height(), hex::encode_upper(root));
+                    }
+                }
+                ensure!(
+                    hash == next.app_hash(),
+                    "app hash mismatch at {}: computed {}, expected {}",
+                    current.height(),
+                    hex::encode_upper(hash),
+                    hex::encode_upper(next.app_hash())
+                );
+                if commit {
+                    candidate.commit(next.app_hash())?;
+                }
+                let mut report = summary(&current);
+                report["parent_app_hash"] = json!(hex::encode_upper(current.app_hash()));
+                report["app_hash"] = json!(hex::encode_upper(hash));
+                report["writes"] = json!(transition.changes.iter().count());
+                report["verified_by_height"] = json!(next.height());
+                report["committed"] = json!(commit);
+                println!("{report}");
+                current = next;
+            }
+        }
         command => return query(&state, command, result),
     }
     Ok(())
@@ -163,7 +226,7 @@ fn main() -> Result<()> {
 
 fn query(state: &impl View, command: Command, mut result: Value) -> Result<()> {
     match command {
-        Command::Follow { .. } | Command::Restore { .. } => {
+        Command::Follow { .. } | Command::Restore { .. } | Command::Replay { .. } => {
             anyhow::bail!("this command requires a trusted RPC checkpoint")
         }
         Command::Stores => {
@@ -266,6 +329,36 @@ mod tests {
             Cli::try_parse_from(args)?.command,
             Command::Restore { .. }
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn replay_is_a_single_dry_run_by_default() -> Result<()> {
+        let mut args = vec![
+            "osmo",
+            "--trust-height",
+            "1",
+            "--trust-hash",
+            "01",
+            "replay",
+            "--database",
+            "db",
+        ];
+        let cli = Cli::try_parse_from(&args)?;
+        let Command::Replay {
+            blocks,
+            commit,
+            trace_roots,
+            ..
+        } = cli.command
+        else {
+            anyhow::bail!("expected replay");
+        };
+        assert_eq!(blocks, 1);
+        assert!(!commit);
+        assert!(!trace_roots);
+        args.extend(["--blocks", "0"]);
+        assert!(Cli::try_parse_from(&args).is_err());
         Ok(())
     }
 

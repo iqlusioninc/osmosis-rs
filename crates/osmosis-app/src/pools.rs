@@ -46,10 +46,8 @@ pub fn pool(store: &impl Store, id: u64) -> Result<Pool> {
     ensure!(id != 0, "pool IDs start at one");
     // Balancer is route zero, which the Go keeper serializes as an empty
     // protobuf. Read the typed GAMM record directly to avoid an empty proof.
-    let mut key = [2; 9];
-    key[1..].copy_from_slice(&id.to_be_bytes());
-    let fields = match store.get("gamm", &key)? {
-        Some(bytes) => gamm(&bytes, id)?,
+    let fields = match gamm_record(store, id)? {
+        Some(fields) => fields,
         None => routed(store, id)?,
     };
     let kind = match &fields {
@@ -63,6 +61,15 @@ pub fn pool(store: &impl Store, id: u64) -> Result<Pool> {
         kind: kind.to_owned(),
         fields,
     })
+}
+
+fn gamm_record(store: &impl Store, id: u64) -> Result<Option<Fields>> {
+    let mut key = [2; 9];
+    key[1..].copy_from_slice(&id.to_be_bytes());
+    store
+        .get("gamm", &key)?
+        .map(|bytes| gamm(&bytes, id))
+        .transpose()
 }
 
 fn gamm(bytes: &[u8], id: u64) -> Result<Fields> {
@@ -176,6 +183,9 @@ struct Params {
     swap_fee: String,
     #[prost(string, tag = "2")]
     exit_fee: String,
+    #[prost(bytes, optional, tag = "3")]
+    #[serde(skip)]
+    smooth_weight_change: Option<Vec<u8>>,
 }
 
 impl Params {
@@ -265,6 +275,70 @@ pub(crate) struct Concentrated {
     pub(crate) last_liquidity_update: Vec<u8>,
 }
 
+impl Balancer {
+    fn asset(&self, denom: &str) -> Result<(crate::fees::LegacyDec, crate::fees::LegacyDec)> {
+        ensure!(
+            self.pool_params.smooth_weight_change.is_none(),
+            "time-varying pool weights unsupported"
+        );
+        let item = self
+            .pool_assets
+            .iter()
+            .find(|asset| asset.token.denom == denom)
+            .context("missing Balancer asset")?;
+        let amount = positive(&item.token.amount)?;
+        let weight = positive(&item.weight)?;
+        Ok((amount.to_legacy_dec(), weight.to_legacy_dec()))
+    }
+}
+
+fn positive(s: &str) -> Result<crate::fees::Int> {
+    ensure!(
+        (1..=78).contains(&s.len()) && s.bytes().all(|d| d.is_ascii_digit()),
+        "invalid GAMM amount"
+    );
+    let value = crate::fees::Int::unmarshal(s.as_bytes())?;
+    ensure!(
+        value.is_positive() && value.marshal() == s.as_bytes(),
+        "invalid GAMM reserve or weight"
+    );
+    Ok(value)
+}
+
+/// GAMM keeper spot price of a Balancer reference pool for volume tracking.
+pub(crate) fn balancer_spot(
+    store: &impl Store,
+    id: u64,
+    quote: &str,
+    base: &str,
+) -> Result<Option<crate::fees::LegacyDec>> {
+    use crate::fees::{Int, LegacyDec};
+    let Some(record) = gamm_record(store, id)? else {
+        return Ok(None);
+    };
+    let Fields::Balancer(pool) = record else {
+        bail!("reference pool is not Balancer");
+    };
+    let (q, qw) = pool.asset(quote)?;
+    let (b, bw) = pool.asset(base)?;
+    let price = q.checked_quo(&b)?.checked_mul(&bw.checked_quo(&qw)?)?;
+    ensure!(price > LegacyDec::zero(), "empty spot price");
+    // osmomath.SigFigRound uses eight decimal places with extra leading
+    // zeros below 0.1. Match its intermediate SDK banker's rounding.
+    let mut scaled = price;
+    let tenth: LegacyDec = "0.1".parse()?;
+    let mut factor = Int::from_u64(100_000_000);
+    for _ in 0..18 {
+        if scaled >= tenth {
+            break;
+        }
+        scaled = scaled.checked_mul_int64(10)?;
+        factor = factor.checked_mul_raw(10)?;
+    }
+    let rounded = scaled.checked_mul_int64(100_000_000)?.round_int()?;
+    Ok(Some(rounded.to_legacy_dec().checked_quo_int(&factor)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +380,7 @@ mod tests {
         Params {
             swap_fee: "1000000000000000".to_owned(),
             exit_fee: "0".to_owned(),
+            smooth_weight_change: None,
         }
     }
 

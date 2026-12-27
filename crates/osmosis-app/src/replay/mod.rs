@@ -1,0 +1,173 @@
+//! Reconstruct the writes of a narrow subset of finalized osmosis-1 blocks.
+//!
+//! A computed write set is a candidate. Only the next signed app hash can
+//! authenticate it as complete. This is not an ABCI proposal validator.
+
+mod balances;
+mod begin;
+mod send;
+mod swaps;
+mod twap;
+mod tx;
+
+use anyhow::{Context as _, Result, ensure};
+use ctypes::{Block, proto::abci::ExecTxResult};
+use osmosis_state::{Changes, OrderedStore, Store};
+use prost::Message;
+
+use crate::fees::Int;
+
+/// All writes computed for a height and the transaction outputs available
+/// for comparison with the next header's results commitment.
+pub struct Transition {
+    /// Final values in SDK cache-store order.
+    pub changes: Changes,
+    receipts: Vec<Receipt>,
+}
+
+struct Receipt {
+    gas_wanted: i64,
+    data: Vec<u8>,
+}
+
+impl Transition {
+    /// Compare successful execution, response data and requested gas with
+    /// independently authenticated ABCI results. Gas used is not simulated.
+    pub fn check_results(&self, results: &[ExecTxResult]) -> Result<()> {
+        ensure!(
+            self.receipts.len() == results.len(),
+            "wrong transaction result count"
+        );
+        for (index, (receipt, result)) in self.receipts.iter().zip(results).enumerate() {
+            ensure!(result.code == 0, "unsupported failed transaction {index}");
+            ensure!(
+                result.gas_wanted == receipt.gas_wanted,
+                "gas wanted mismatch for transaction {index}"
+            );
+            ensure!(
+                result.data == receipt.data,
+                "response mismatch for transaction {index}"
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Compute block writes using only the parent state and authenticated block
+/// bytes. Reject unsupported block shapes. Compare the resulting IAVL root
+/// with the next verified app hash before committing any changes.
+pub fn execute(store: &impl OrderedStore, block: &Block) -> Result<Transition> {
+    ensure!(block.header.chain_id == "osmosis-1", "expected osmosis-1");
+    ensure!(block.header.height > 1, "cannot replay genesis");
+    ensure!(
+        block.data.txs.len() <= 64,
+        "block exceeds the replay transaction limit"
+    );
+    ensure!(
+        block.evidence.evidence.is_empty(),
+        "evidence handling unsupported"
+    );
+    let mut changes = Changes::default();
+    begin::apply(store, block, &mut changes)?;
+    let mut receipts = Vec::new();
+    let mut touched = std::collections::BTreeMap::new();
+    for (index, raw) in block.data.txs.iter().enumerate() {
+        let mut ante = Changes::default();
+        let tx = tx::authenticate(
+            &changes.overlay(store),
+            &block.header,
+            &raw.0,
+            u32::try_from(index + 1)?,
+            &mut ante,
+        )?;
+        changes.extend(ante);
+        let mut responses = Vec::with_capacity(tx.messages.len());
+        for message in &tx.messages {
+            let mut writes = Changes::default();
+            let value = {
+                let parent = changes.overlay(store);
+                match message.type_url.as_str() {
+                    send::MSG_SEND => send::apply(&parent, &tx, &message.value, &mut writes)?,
+                    swaps::EXACT_IN | swaps::GAMM_EXACT_IN => {
+                        let (response, pool) =
+                            swaps::apply(&parent, &block.header, &tx, &message.value, &mut writes)?;
+                        touched.insert(pool.id, pool);
+                        response
+                    }
+                    other => anyhow::bail!("unsupported message {other}"),
+                }
+            };
+            changes.extend(writes);
+            responses.push(Any {
+                type_url: format!("{}Response", message.type_url),
+                value,
+            });
+        }
+        // Each response keeps the message's type URL prefix and wire order.
+        receipts.push(Receipt {
+            gas_wanted: tx.gas_wanted,
+            data: Responses { responses }.encode_to_vec(),
+        });
+    }
+
+    // TWAP's EndBlock writes once per pool at its final price.
+    for pool in touched.into_values() {
+        twap::update(
+            store,
+            &mut changes,
+            &block.header,
+            &pool,
+            &pool.current_sqrt_price.parse()?,
+        )?;
+    }
+    Ok(Transition { changes, receipts })
+}
+
+fn read(store: &impl Store, name: &str, key: &[u8]) -> Result<Vec<u8>> {
+    store
+        .get(name, key)?
+        .with_context(|| format!("missing {name} key {}", hex::encode(key)))
+}
+
+fn decode<M: Message + Default>(bytes: &[u8]) -> Result<M> {
+    let record = M::decode(bytes)?;
+    // Refuse to drop unmodeled fields when writing the record back.
+    ensure!(
+        record.encode_to_vec() == bytes,
+        "noncanonical or unsupported {} fields",
+        std::any::type_name::<M>()
+    );
+    Ok(record)
+}
+
+fn amount(value: &[u8]) -> Result<Int> {
+    ensure!(
+        (1..=78).contains(&value.len()) && value.iter().all(u8::is_ascii_digit),
+        "invalid token amount"
+    );
+    let amount = Int::unmarshal(value)?;
+    ensure!(amount.marshal() == value, "noncanonical token amount");
+    Ok(amount)
+}
+
+#[derive(Clone, Message)]
+struct Coin {
+    #[prost(string, tag = "1")]
+    denom: String,
+    #[prost(bytes, tag = "2")]
+    amount: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct Any {
+    #[prost(string, tag = "1")]
+    type_url: String,
+    #[prost(bytes, tag = "2")]
+    value: Vec<u8>,
+}
+
+#[derive(Clone, Message)]
+struct Responses {
+    #[prost(message, repeated, tag = "2")]
+    responses: Vec<Any>,
+}
