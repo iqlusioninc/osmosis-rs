@@ -31,7 +31,7 @@ impl<'a> State<'a> {
     /// Verify all v33 store roots and recompute the multistore app hash.
     pub fn roots(&self) -> Result<BTreeMap<String, [u8; 32]>> {
         state::store_roots(
-            &CheckedQuery(self),
+            self.source,
             &STORES_V33,
             self.height(),
             self.block.app_hash(),
@@ -51,42 +51,12 @@ impl Store for State<'_> {
     fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
         ensure!(STORES_V33.contains(&store), "unknown v33 store {store}");
         state::get(
-            &CheckedQuery(self),
+            self.source,
             store,
             key,
             self.height(),
             self.block.app_hash(),
         )
-    }
-}
-
-// Check the ABCI envelope here. Gaia checks both proof keys, membership or
-// absence, and the computed root against the signed app hash.
-struct CheckedQuery<'a>(&'a State<'a>);
-
-impl Source for CheckedQuery<'_> {
-    fn get(&self, path: &str) -> Result<Value> {
-        let answer = self.0.source.get(path)?;
-        let response = &answer["response"];
-        ensure!(
-            response["code"] == 0,
-            "ABCI query failed at {}",
-            self.0.height()
-        );
-        ensure!(
-            response["height"]
-                .as_str()
-                .and_then(|h| h.parse::<i64>().ok())
-                == Some(self.0.height()),
-            "wrong ABCI response height"
-        );
-        let ops = &response["proofOps"]["ops"];
-        ensure!(ops[0]["type"] == "ics23:iavl", "expected IAVL proof");
-        ensure!(
-            ops[1]["type"] == "ics23:simple",
-            "expected multistore proof"
-        );
-        Ok(answer)
     }
 }
 
@@ -99,7 +69,7 @@ impl View for State<'_> {
 // Capture the very same response verified by Gaia. Asking the server a
 // second time would make the returned neighbors unauthenticated.
 struct Point<'a> {
-    source: CheckedQuery<'a>,
+    source: &'a dyn Source,
     proof: OnceCell<String>,
 }
 
@@ -122,7 +92,7 @@ impl OrderedStore for State<'_> {
         ensure!(STORES_V33.contains(&store), "unknown v33 store {store}");
         ensure!(!key.is_empty(), "expected a nonempty key");
         let point = Point {
-            source: CheckedQuery(self),
+            source: self.source,
             proof: OnceCell::new(),
         };
         let value = state::get(&point, store, key, self.height(), self.block.app_hash())?;
