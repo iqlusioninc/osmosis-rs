@@ -123,6 +123,10 @@ fn restores_and_reopens_v33_state() -> Result<()> {
                 bytes
             );
         }
+        let checksum: [u8; 32] = Sha256::digest(CONTRACT).into();
+        let read = |limit| osmosis_state::read_contract(&dest, &checksum, limit);
+        assert!(read(CONTRACT.len() - 1).is_err());
+        assert_eq!(read(CONTRACT.len())?, CONTRACT);
         let db = Local::open(&dest)?;
         assert_eq!(db.commit_id()?, commit);
         assert_eq!(db.roots()?.len(), 39);
@@ -189,7 +193,7 @@ fn checks_code_against_both_committed_stores() -> Result<()> {
     extension(&mut items, "wasm", b"another contract")?;
     assert!(reject(&compressed(&items)?, &commit.hash)?.contains("wasm code"));
     extension(&mut items, "other", CLIENT)?;
-    assert!(reject(&compressed(&items)?, &commit.hash)?.contains("unknown snapshot extension"));
+    assert!(reject(&compressed(&items)?, &commit.hash)?.contains("unknown extension"));
     Ok(())
 }
 
