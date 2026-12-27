@@ -2,8 +2,9 @@
 
 An early, read-only Rust port of [Osmosis v33.0.0](https://github.com/osmosis-labs/osmosis/tree/v33.0.0).
 It follows `osmosis-1` from a trusted header, verifies state proofs, and reads
-pool and fee data over RPC or from a restored database. It cannot execute blocks, sign transactions, join the P2P
-network, or run as a validator.
+pool and fee data over RPC or from a restored database. It can also quote
+concentrated liquidity swaps. It cannot execute blocks, sign transactions,
+join the P2P network, or run as a validator.
 
 ## Try the recorded blocks
 
@@ -19,6 +20,12 @@ v33 stores at height 79,256,000, and compare three pools and two fee queries
 with the Go service at the same height. The recording includes a block with
 two transactions followed by an empty block. The second header commits to
 the results of both transactions.
+
+A second recording checks 12 Go quotes against pool 1092 at height 79,255,001.
+It covers both swap directions, exact inputs and outputs, and four orders
+that cross an initialized tick. The next block executed a single swap.
+The tests compare the computed price, tick and active liquidity to proofs
+of the resulting pool state under the following header.
 
 ## Read live data
 
@@ -57,6 +64,29 @@ using the app hash in header H + 1. Invalid proofs stop the read.
   units. With `--exact-out`, supply the net input the pool must receive.
   The calculation assumes a non-exempt sender and excludes swap pricing,
   pool spreads and transaction fees. It does not check that a trading route exists.
+
+## Quote a concentrated liquidity swap
+
+Specify amounts as integers in the smallest token units. The same command
+works with a local database in place of the RPC checkpoint.
+
+```sh
+asset=ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1
+osmo quote --id 1092 --token-in "$asset" --token-out uosmo --amount 17841464150
+osmo quote --id 1092 --token-in "$asset" --token-out uosmo --amount 252609623 --exact-out
+```
+
+By default `--amount` is gross input, including the directional taker fee.
+With `--exact-out`, it is the desired output. The JSON includes the fee,
+net input, pool spread, output and projected pool state. Quotes assume a
+non-exempt sender and exclude transaction fees, contract hooks and other
+transactions. They are read-only estimates at the stated height.
+
+The calculation uses 36-place square root prices and 18-place liquidity.
+Each range uses adjacent IAVL leaves to locate its next initialized tick.
+A quote fails if any required proof is missing, if the full amount cannot
+be filled, or if it needs more than 256 steps. This work limit belongs to
+the client.
 
 ## Restore a snapshot and query it offline
 
@@ -98,7 +128,7 @@ and libclang.
 | `osmosis-rs` | Command line and JSON output |
 | `osmosis-verify` | Osmosis block follower, store inventory and authenticated reads |
 | `osmosis-state` | Store names, point and neighboring reads, snapshot import and local databases |
-| `osmosis-app` | Storage keys, protobuf projections and fixed-point fee arithmetic |
+| `osmosis-app` | Storage keys, protobuf projections and fixed-point fees and concentrated liquidity swaps |
 
 The verifier uses [gaia-rs](https://github.com/iqlusioninc/gaia-rs) for RPC
 decoding and state proofs. Its block follower adapts Gaia's chain-specific
@@ -107,9 +137,14 @@ CometBFT types, light verification and SDK integer and decimal arithmetic.
 The verifier shares a pinned Celestia revision with Gaia. Persistent storage
 and arithmetic use a newer pinned Celestia revision.
 
-The fixture checkpoint hash is
-`D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA`.
-It matched both `rpc.osmosis.zone` and `osmosis-rpc.publicnode.com` at capture.
+The offline checkpoints matched both `rpc.osmosis.zone` and
+`osmosis-rpc.publicnode.com` at capture.
+
+| Height | Header hash |
+| --- | --- |
+| 79,255,001 | `F4E4400B99D87B4A9B3821EDDEB27558AAADCBA48A5C55EFC1300B204FAB229A` |
+| 79,256,000 | `D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA` |
+
 Only the offline tests use a fixed clock. The Go JSON responses are comparison
 data and never supply inputs to the verifier.
 
@@ -118,6 +153,7 @@ the historical blocks, proofs and Go queries.
 
 ```sh
 python3 scripts/record.py https://rpc.osmosis.zone https://lcd.osmosis.zone
+python3 scripts/record.py https://rpc.osmosis.zone https://lcd.osmosis.zone --swaps
 ```
 
 ## License

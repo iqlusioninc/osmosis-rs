@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use clap::{Parser, Subcommand};
-use osmosis_app::{fees, pools};
+use osmosis_app::{concentrated, fees, pools};
 use osmosis_state::{Local, View};
 use osmosis_verify::CHAIN_ID;
 use osmosis_verify::chain::{Config, Follower, Verified, now};
@@ -56,6 +56,24 @@ enum Command {
         /// Positive Osmosis pool ID.
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
         id: u64,
+    },
+    /// Quote one concentrated liquidity pool for a non-exempt sender.
+    Quote {
+        /// Concentrated liquidity pool ID.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        id: u64,
+        /// Input token base denomination.
+        #[arg(long)]
+        token_in: String,
+        /// Output token base denomination.
+        #[arg(long)]
+        token_out: String,
+        /// Gross input or, with --exact-out, desired output in base units.
+        #[arg(long, value_parser = amount)]
+        amount: fees::Int,
+        /// Treat amount as the desired output.
+        #[arg(long)]
+        exact_out: bool,
     },
     /// Calculate the input-token taker fee for a non-exempt sender.
     Fee {
@@ -159,6 +177,34 @@ fn query(state: &impl View, command: Command, mut result: Value) -> Result<()> {
         Command::Pool { id } => {
             result["pool_count"] = json!(pools::count(state)?);
             result["pool"] = serde_json::to_value(pools::pool(state, id)?)?;
+        }
+        Command::Quote {
+            id,
+            token_in,
+            token_out,
+            amount,
+            exact_out,
+        } => {
+            let kind = if exact_out {
+                concentrated::Kind::ExactOut
+            } else {
+                concentrated::Kind::ExactIn
+            };
+            let quote = concentrated::quote(state, id, &token_in, &token_out, &amount, kind)?;
+            result["quote"] = json!({
+                "pool_id": id,
+                "token_in": token_in,
+                "token_out": token_out,
+                "gross_input": quote.input.gross.to_string(),
+                "taker_fee": quote.input.fee.to_string(),
+                "net_input": quote.input.net.to_string(),
+                "spread": quote.spread.to_string(),
+                "output": quote.output.to_string(),
+                "tick": quote.tick,
+                "sqrt_price": quote.sqrt_price_decimal(),
+                "liquidity": quote.liquidity.to_string(),
+                "ticks_crossed": quote.ticks_crossed,
+            });
         }
         Command::Fee {
             token_in,

@@ -1,0 +1,110 @@
+[
+  {
+    "token_in": "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1",
+    "token_out": "uosmo",
+    "amount": "17841464150",
+    "exact_in": true,
+    "expected": {
+      "token_out_amount": "252609623"
+    }
+  },
+  {
+    "token_in": "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1",
+    "token_out": "uosmo",
+    "amount": "300000000000",
+    "exact_in": true,
+    "expected": {
+      "token_out_amount": "4153260167"
+    }
+  },
+  {
+    "token_in": "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1",
+    "token_out": "uosmo",
+    "amount": "1500000000",
+    "exact_in": true,
+    "expected": {
+      "token_out_amount": "21265819"
+    }
+  },
+  {
+    "token_in": "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1",
+    "token_out": "uosmo",
+    "amount": "252609623",
+    "exact_in": false,
+    "expected": {
+      "token_in_amount": "17841464097"
+    }
+  },
+  {
+    "token_in": "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1",
+    "token_out": "uosmo",
+    "amount": "4100000000",
+    "exact_in": false,
+    "expected": {
+      "token_in_amount": "296061057719"
+    }
+  },
+  {
+    "token_in": "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1",
+    "token_out": "uosmo",
+    "amount": "1500000",
+    "exact_in": false,
+    "expected": {
+      "token_in_amount": "105791704"
+    }
+  },
+  {
+    "token_in": "uosmo",
+    "token_out": "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1",
+    "amount": "123456789",
+    "exact_in": true,
+    "expected": {
+      "token_out_amount": "8579724386"
+    }
+  },
+  {
+    "token_in": "uosmo",
+    "token_out": "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1",
+    "amount": "12500000000",
+    "exact_in": true,
+    "expected": {
+      "token_out_amount": "812174499866"
+    }
+  },
+  {
+    "token_in": "uosmo",
+    "token_out": "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1",
+    "amount": "900000000",
+    "exact_in": true,
+    "expected": {
+      "token_out_amount": "62274283110"
+    }
+  },
+  {
+    "token_in": "uosmo",
+    "token_out": "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1",
+    "amount": "8834250102",
+    "exact_in": false,
+    "expected": {
+      "token_in_amount": "127121872"
+    }
+  },
+  {
+    "token_in": "uosmo",
+    "token_out": "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1",
+    "amount": "810000000000",
+    "exact_in": false,
+    "expected": {
+      "token_in_amount": "12464184691"
+    }
+  },
+  {
+    "token_in": "uosmo",
+    "token_out": "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1",
+    "amount": "1500000000",
+    "exact_in": false,
+    "expected": {
+      "token_in_amount": "21571685"
+    }
+  }
+]
