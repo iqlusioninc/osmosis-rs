@@ -135,15 +135,16 @@ fn execute_inner(
                         &mut writes,
                     )?,
                     #[cfg(feature = "wasm")]
-                    tx::amino::EXECUTE => contracts::apply(
+                    tx::amino::EXECUTE => contracts::Dispatch::new(
                         &parent,
                         &mut writes,
                         vm.as_mut()
                             .context("contract execution needs a local code directory")?,
                         u32::try_from(index)?,
-                        &tx.sender,
-                        &message.value,
-                    )?,
+                        &block.header,
+                        &mut touched,
+                    )
+                    .apply(&tx.sender, &message.value)?,
                     ibc::UPDATE => ibc::apply(
                         &parent,
                         &block.header,
@@ -157,14 +158,10 @@ fn execute_inner(
                     | swaps::SPLIT_IN
                     | swaps::EXACT_OUT
                     | swaps::GAMM_EXACT_OUT
-                    | swaps::SPLIT_OUT => swaps::apply(
-                        &parent,
-                        &block.header,
-                        &tx,
-                        message,
-                        &mut writes,
-                        &mut touched,
-                    )?,
+                    | swaps::SPLIT_OUT => {
+                        swaps::Trade::decode(&tx.sender, &message.type_url, &message.value)?
+                            .settle(&parent, &block.header, &mut writes, &mut touched)?
+                    }
                     other => anyhow::bail!("unsupported message {other}"),
                 }
             };
