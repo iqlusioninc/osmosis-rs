@@ -2,11 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read as _;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
-use flate2::bufread::GzDecoder;
 use multistore::CommitId;
 use prost::Message as _;
 use sha2::{Digest as _, Sha256};
@@ -15,7 +13,7 @@ use snapshots::proto::snapshot_item::Item;
 use crate::Local;
 
 const CODE_EXTENSIONS: [&str; 2] = ["08-wasm", "wasm"];
-const MAX_CODE_BYTES: u64 = 64 << 20;
+const MAX_CODE_BYTES: usize = 64 << 20;
 const MAX_DECODED_BYTES: u64 = 256 << 30;
 
 /// Contents installed by a successful restore.
@@ -136,7 +134,7 @@ fn restore_into(snapshot: &Path, height: i64, app_hash: &[u8], dir: &Path) -> Re
                 let seen = codes
                     .get_mut(name)
                     .context("extension payload in a store")?;
-                let code = decode_code(&payload.payload)?;
+                let code = snapshots::decode_gzip_extension(&payload.payload, MAX_CODE_BYTES)?;
                 let hash: [u8; 32] = Sha256::digest(&code).into();
                 ensure!(seen.insert(hash), "duplicate {name} code");
                 fs::write(dir.join(name).join(hex::encode(hash)), code)?;
@@ -165,18 +163,15 @@ fn restore_into(snapshot: &Path, height: i64, app_hash: &[u8], dir: &Path) -> Re
     })
 }
 
-fn decode_code(bytes: &[u8]) -> Result<Vec<u8>> {
-    let mut input = GzDecoder::new(bytes);
-    let mut code = Vec::new();
-    input
-        .by_ref()
-        .take(MAX_CODE_BYTES + 1)
-        .read_to_end(&mut code)?;
+/// Read the bytecode for a contract referenced by the authenticated store.
+/// The caller can require a smaller limit than the snapshot import limit.
+pub fn read_contract(dir: &Path, digest: &[u8; 32], limit: usize) -> Result<Vec<u8>> {
+    let path = dir.join("wasm").join(hex::encode(digest));
+    let code = snapshots::read_snapshot_file(&path, limit.min(MAX_CODE_BYTES))?;
     ensure!(
-        !code.is_empty() && code.len() as u64 <= MAX_CODE_BYTES,
-        "invalid code size"
+        <[u8; 32]>::from(Sha256::digest(&code)) == *digest,
+        "contract checksum mismatch"
     );
-    ensure!(input.into_inner().is_empty(), "extra bytes after code");
     Ok(code)
 }
 

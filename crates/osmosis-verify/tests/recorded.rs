@@ -208,11 +208,21 @@ fn invalid_proof_cannot_select_the_default_fee() -> Result<()> {
 
 #[test]
 fn proved_gap_contains_both_adjacent_pool_records() -> Result<()> {
+    struct Count<'a>(&'a Recorded, std::cell::Cell<usize>);
+    impl Source for Count<'_> {
+        fn get(&self, path: &str) -> Result<Value> {
+            self.1.set(self.1.get() + 1);
+            self.0.get(path)
+        }
+    }
+
     let rpc = Recorded::load()?;
     let block = rpc.start()?.advance(&rpc, NOW)?;
-    let state = State::new(&rpc, &block);
+    let count = Count(&rpc, std::cell::Cell::new(0));
+    let state = State::new(&count, &block);
     let key = |id: u64| [&[2][..], &id.to_be_bytes()].concat();
     let neighbors = state.neighbors("gamm", &key(1136))?;
+    assert_eq!(count.1.get(), 1);
     assert_eq!(neighbors.left.context("left pool")?.key, key(1132));
     assert_eq!(neighbors.right.context("right pool")?.key, key(1137));
     assert!(state.neighbors("gamm", &key(1)).is_err());
