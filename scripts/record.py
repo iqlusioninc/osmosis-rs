@@ -103,6 +103,7 @@ def record_pools():
 def record_swaps():
     token0 = "ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1"
     token1 = "uosmo"
+    query("gamm", b"\x02" + (1092).to_bytes(8, "big"))
     query("poolmanager", b"\x021092")
     query("concentratedliquidity", b"\x031092")
     for current in (-17576419, -17619501, -17424200):

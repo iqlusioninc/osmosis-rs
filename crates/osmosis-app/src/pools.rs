@@ -7,6 +7,11 @@ use serde::Serialize;
 
 use crate::Store;
 
+mod quotes;
+mod routes;
+pub use quotes::{Estimate, GammQuote, Kind, quote};
+pub use routes::{Hop, MAX_HOPS, route};
+
 const BALANCER: &str = "/osmosis.gamm.v1beta1.Pool";
 const STABLESWAP: &str = "/osmosis.gamm.poolmodels.stableswap.v1beta1.Pool";
 

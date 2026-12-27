@@ -1,0 +1,178 @@
+[
+  {
+    "pools": [
+      2,
+      1
+    ],
+    "tokens": [
+      "uion",
+      "uosmo",
+      "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2"
+    ],
+    "amount": "1000000",
+    "exact_in": true,
+    "expected": "5039703"
+  },
+  {
+    "pools": [
+      2,
+      1
+    ],
+    "tokens": [
+      "uion",
+      "uosmo",
+      "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2"
+    ],
+    "amount": "1000000",
+    "exact_in": false,
+    "expected": "197407"
+  },
+  {
+    "pools": [
+      1,
+      2
+    ],
+    "tokens": [
+      "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2",
+      "uosmo",
+      "uion"
+    ],
+    "amount": "1000000",
+    "exact_in": true,
+    "expected": "190313"
+  },
+  {
+    "pools": [
+      1,
+      2
+    ],
+    "tokens": [
+      "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2",
+      "uosmo",
+      "uion"
+    ],
+    "amount": "1000000",
+    "exact_in": false,
+    "expected": "5282151"
+  },
+  {
+    "pools": [
+      833,
+      2
+    ],
+    "tokens": [
+      "ibc/D176154B0C63D1F9C6DCFB4F70349EBF2E2B5A87A05902F57A6AE92B863E9AEC",
+      "uosmo",
+      "uion"
+    ],
+    "amount": "500000000",
+    "exact_in": true,
+    "expected": "3390943"
+  },
+  {
+    "pools": [
+      833,
+      2
+    ],
+    "tokens": [
+      "ibc/D176154B0C63D1F9C6DCFB4F70349EBF2E2B5A87A05902F57A6AE92B863E9AEC",
+      "uosmo",
+      "uion"
+    ],
+    "amount": "9000000",
+    "exact_in": false,
+    "expected": "1377564041"
+  },
+  {
+    "pools": [
+      2,
+      833
+    ],
+    "tokens": [
+      "uion",
+      "uosmo",
+      "ibc/D176154B0C63D1F9C6DCFB4F70349EBF2E2B5A87A05902F57A6AE92B863E9AEC"
+    ],
+    "amount": "9000000",
+    "exact_in": true,
+    "expected": "1194029575"
+  },
+  {
+    "pools": [
+      2,
+      833
+    ],
+    "tokens": [
+      "uion",
+      "uosmo",
+      "ibc/D176154B0C63D1F9C6DCFB4F70349EBF2E2B5A87A05902F57A6AE92B863E9AEC"
+    ],
+    "amount": "500000000",
+    "exact_in": false,
+    "expected": "3643943"
+  },
+  {
+    "pools": [
+      1136,
+      1,
+      833
+    ],
+    "tokens": [
+      "ibc/C140AFD542AE77BD7DCC83F13FDD8C5E5BB8C4929785E6EC2F4C636F98F17901",
+      "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2",
+      "uosmo",
+      "ibc/D176154B0C63D1F9C6DCFB4F70349EBF2E2B5A87A05902F57A6AE92B863E9AEC"
+    ],
+    "amount": "20000",
+    "exact_in": true,
+    "expected": "1093784"
+  },
+  {
+    "pools": [
+      1136,
+      1,
+      833
+    ],
+    "tokens": [
+      "ibc/C140AFD542AE77BD7DCC83F13FDD8C5E5BB8C4929785E6EC2F4C636F98F17901",
+      "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2",
+      "uosmo",
+      "ibc/D176154B0C63D1F9C6DCFB4F70349EBF2E2B5A87A05902F57A6AE92B863E9AEC"
+    ],
+    "amount": "1000000",
+    "exact_in": false,
+    "expected": "18286"
+  },
+  {
+    "pools": [
+      833,
+      1,
+      1136
+    ],
+    "tokens": [
+      "ibc/D176154B0C63D1F9C6DCFB4F70349EBF2E2B5A87A05902F57A6AE92B863E9AEC",
+      "uosmo",
+      "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2",
+      "ibc/C140AFD542AE77BD7DCC83F13FDD8C5E5BB8C4929785E6EC2F4C636F98F17901"
+    ],
+    "amount": "1000000",
+    "exact_in": true,
+    "expected": "17799"
+  },
+  {
+    "pools": [
+      833,
+      1,
+      1136
+    ],
+    "tokens": [
+      "ibc/D176154B0C63D1F9C6DCFB4F70349EBF2E2B5A87A05902F57A6AE92B863E9AEC",
+      "uosmo",
+      "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2",
+      "ibc/C140AFD542AE77BD7DCC83F13FDD8C5E5BB8C4929785E6EC2F4C636F98F17901"
+    ],
+    "amount": "20000",
+    "exact_in": false,
+    "expected": "1123654"
+  }
+]

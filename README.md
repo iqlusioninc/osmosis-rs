@@ -2,7 +2,7 @@
 
 An experimental Rust port of [Osmosis v33.0.0](https://github.com/osmosis-labs/osmosis/tree/v33.0.0).
 It follows `osmosis-1` from a trusted header, verifies state proofs, restores
-snapshots, and quotes concentrated liquidity swaps. It can replay a limited
+snapshots, and quotes swaps in all three native pool models. It can replay a limited
 set of finalized blocks and compare its computed app hash with the next
 signed header. It cannot validate proposals, sign transactions, participate
 in P2P consensus or operate as a validator.
@@ -27,6 +27,12 @@ It covers both swap directions, exact inputs and outputs, and four orders
 that cross an initialized tick. The next block executed a single swap.
 The tests compare the computed price, tick and active liquidity to proofs
 of the resulting pool state under the following header.
+
+Another 28 quotes at height 79,256,000 compare the Rust Balancer and
+Stableswap calculations with the Go service. They include uneven weights,
+different scaling factors, both trade directions and large reserve changes.
+Twelve multi-hop comparisons use the Go router, including a three-pool
+route that uses every native model.
 
 The replay tests use parent state proofs to compute writes for blocks
 79,255,002, 79,255,337, 79,256,001 and 79,256,002. The bank transfer sets
@@ -76,12 +82,13 @@ using the app hash in header H + 1. Invalid proofs stop the read.
   The calculation assumes a non-exempt sender and excludes swap pricing,
   pool spreads and transaction fees. It does not check that a trading route exists.
 
-## Quote a concentrated liquidity swap
+## Quote a swap
 
 Specify amounts as integers in the smallest token units. The same command
 works with a local database in place of the RPC checkpoint.
 
 ```sh
+osmo quote --id 2 --token-in uosmo --token-out uion --amount 1000000
 asset=ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1
 osmo quote --id 1092 --token-in "$asset" --token-out uosmo --amount 17841464150
 osmo quote --id 1092 --token-in "$asset" --token-out uosmo --amount 252609623 --exact-out
@@ -89,15 +96,38 @@ osmo quote --id 1092 --token-in "$asset" --token-out uosmo --amount 252609623 --
 
 By default `--amount` is gross input, including the directional taker fee.
 With `--exact-out`, it is the desired output. The JSON includes the fee,
-net input, pool spread, output and projected pool state. Quotes assume a
+net input, output and pool-specific details. Quotes assume a
 non-exempt sender and exclude transaction fees, contract hooks and other
 transactions. They are read-only estimates at the stated height.
 
-The calculation uses 36-place square root prices and 18-place liquidity.
+Balancer quotes use the stored weights and reject pools with a smooth
+weight change schedule. Stableswap uses the stored scaling factors and a
+36-place reserve solver. Both report the pool spread factor.
+
+Concentrated liquidity quotes include the projected pool state and the
+spread charged across all ranges. They use 36-place square root prices and
+18-place liquidity.
 Each range uses adjacent IAVL leaves to locate its next initialized tick.
 A quote fails if any required proof is missing, if the full amount cannot
 be filled, or if it needs more than 256 steps. This work limit belongs to
 the client.
+
+## Quote a route
+
+Supply one `--hop ID:DENOM` per pool in trading order. The first hop
+takes the input token, then each hop spends the entire output of the
+previous one. Here the intermediate token is uosmo.
+
+```sh
+atom=ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2
+osmo route --token-in uion --hop 2:uosmo --hop "1:$atom" --amount 1000000
+osmo route --token-in uion --hop 2:uosmo --hop "1:$atom" --amount 1000000 --exact-out
+```
+
+For `--exact-out`, the calculation starts at the final output and works
+backward. JSON always lists hops in trading order, including each fee in
+that hop's input denomination. Quotes are limited to eight distinct pools.
+Reusing a pool would require simulating its changed state.
 
 ## Restore a snapshot and query it offline
 
@@ -201,6 +231,8 @@ the historical blocks, proofs and Go queries.
 ```sh
 python3 scripts/record.py https://rpc.osmosis.zone https://lcd.osmosis.zone
 python3 scripts/record.py https://rpc.osmosis.zone https://lcd.osmosis.zone --swaps
+python3 scripts/record_gamm.py https://rpc.osmosis.zone https://lcd.osmosis.zone
+python3 scripts/record_routes.py https://rpc.osmosis.zone
 python3 scripts/record_bank.py https://rpc.osmosis.zone
 ```
 
