@@ -1,0 +1,94 @@
+{
+  "num_pools": {
+    "num_pools": "3748"
+  },
+  "pools/1": {
+    "pool": {
+      "@type": "/osmosis.gamm.v1beta1.Pool",
+      "address": "osmo1mw0ac6rwlp5r8wapwk3zs6g29h8fcscxqakdzw9emkne6c8wjp9q0t3v8t",
+      "id": "1",
+      "pool_params": {
+        "swap_fee": "0.002000000000000000",
+        "exit_fee": "0.000000000000000000",
+        "smooth_weight_change_params": null
+      },
+      "future_pool_governor": "24h",
+      "total_shares": {
+        "denom": "gamm/pool/1",
+        "amount": "34988398204857288896178993"
+      },
+      "pool_assets": [
+        {
+          "token": {
+            "denom": "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2",
+            "amount": "246498333640"
+          },
+          "weight": "536870912000000"
+        },
+        {
+          "token": {
+            "denom": "uosmo",
+            "amount": "9904326625859"
+          },
+          "weight": "536870912000000"
+        }
+      ],
+      "total_weight": "1073741824000000"
+    }
+  },
+  "pools/833": {
+    "pool": {
+      "@type": "/osmosis.gamm.poolmodels.stableswap.v1beta1.Pool",
+      "address": "osmo15v4mn84s9flhzpstkf9ql2mu0rnxh42pm8zhq47kh2fzs5zlwjsqaterkr",
+      "id": "833",
+      "pool_params": {
+        "swap_fee": "0.003000000000000000",
+        "exit_fee": "0.000000000000000000"
+      },
+      "future_pool_governor": "",
+      "total_shares": {
+        "denom": "gamm/pool/833",
+        "amount": "222172701884360367607"
+      },
+      "pool_liquidity": [
+        {
+          "denom": "ibc/D176154B0C63D1F9C6DCFB4F70349EBF2E2B5A87A05902F57A6AE92B863E9AEC",
+          "amount": "146119562252"
+        },
+        {
+          "denom": "uosmo",
+          "amount": "168539625421"
+        }
+      ],
+      "scaling_factors": [
+        "100000",
+        "146593"
+      ],
+      "scaling_factor_controller": "osmo12yvjuy69ynnts95ensss4q6480wkvkpnq2z2ntxmfa2qp860xsmq9mzlpn"
+    }
+  },
+  "pools/1136": {
+    "pool": {
+      "@type": "/osmosis.concentratedliquidity.v1beta1.Pool",
+      "address": "osmo1n7cmdy4j3n7x24g547c6qd5crtdawephph3mq9a0dw8eh9fadszqu0uwvn",
+      "incentives_address": "osmo1h9qzx4rgzdexg39usx59h9plnn606mdgfk8aymk667s96hvte5tshp00xr",
+      "spread_rewards_address": "osmo1awtgwnc5wqqz6q2538ljyea5840c5c80pmy829klhqjkjaletnnqc53xpx",
+      "id": "1136",
+      "current_tick_liquidity": "4645243919.166135856288903294",
+      "token0": "ibc/C140AFD542AE77BD7DCC83F13FDD8C5E5BB8C4929785E6EC2F4C636F98F17901",
+      "token1": "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2",
+      "current_sqrt_price": "1.417541908958135398135036460187903892",
+      "current_tick": "1009425",
+      "tick_spacing": "100",
+      "exponent_at_price_one": "-6",
+      "spread_factor": "0.003000000000000000",
+      "last_liquidity_update": "2026-12-26T11:05:13.121377578Z"
+    }
+  },
+  "trading_pair_takerfee?denom_0=uosmo&denom_1=uion": {
+    "taker_fee": "0.008000000000000000"
+  },
+  "trading_pair_takerfee?denom_0=uosmo&denom_1=unknown": {
+    "taker_fee": "0.001000000000000000"
+  }
+}

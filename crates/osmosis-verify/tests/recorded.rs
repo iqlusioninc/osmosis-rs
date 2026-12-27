@@ -1,0 +1,204 @@
+//! Offline osmosis-1 conformance cases recorded by scripts/record.py.
+
+use anyhow::{Context as _, Result};
+use osmosis_app::{fees, pools};
+use osmosis_verify::chain::{Config, Follower, Time};
+use osmosis_verify::source::Source;
+use osmosis_verify::state::State;
+use serde_json::{Value, json};
+
+const HEIGHT: i64 = 79_256_000;
+const TRUSTED: &str = "D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA";
+const APP_HASH: &str = "63E23227F34A19C0950ECFD1F0B567B6C0ACFD9C4B380CB1044647048E8B5BE7";
+const NOW: Time = Time {
+    seconds: 1_798_380_900,
+    nanos: 0,
+};
+
+struct Recorded(Value);
+
+impl Recorded {
+    fn load() -> Result<Self> {
+        Ok(Self(serde_json::from_str(include_str!(
+            "fixtures/osmosis-79256000.json"
+        ))?))
+    }
+
+    fn start(&self) -> Result<Follower> {
+        Follower::new(self, HEIGHT, &hex::decode(TRUSTED)?, Config::default())
+    }
+}
+
+impl Source for Recorded {
+    fn get(&self, path: &str) -> Result<Value> {
+        self.0
+            .get(path)
+            .cloned()
+            .with_context(|| format!("missing recording for {path}"))
+    }
+}
+
+#[test]
+fn two_adjacent_blocks_and_all_v33_stores() -> Result<()> {
+    let rpc = Recorded::load()?;
+    let mut follower = rpc.start()?;
+    let first = follower.advance(&rpc, NOW)?;
+    assert_eq!(first.txs, 2);
+    assert_eq!(first.height(), HEIGHT + 1);
+    assert_eq!(hex::encode_upper(first.app_hash()), APP_HASH);
+    let state = State::new(&rpc, &first);
+    assert_eq!(state.height(), HEIGHT);
+    let roots = state.roots()?;
+    assert_eq!(roots.len(), 39);
+    assert!(roots.contains_key("packetfowardmiddleware"));
+    assert!(!roots.contains_key("crisis"));
+    let second = follower.advance(&rpc, NOW)?;
+    assert_eq!(second.height(), HEIGHT + 2);
+    assert_eq!(second.txs, 0);
+    Ok(())
+}
+
+#[test]
+fn pools_and_pair_fees_at_the_same_height() -> Result<()> {
+    let rpc = Recorded::load()?;
+    let block = rpc.start()?.advance(&rpc, NOW)?;
+    let state = State::new(&rpc, &block);
+    let go: Value = serde_json::from_str(include_str!("fixtures/go-79256000.json"))?;
+    assert_eq!(
+        pools::count(&state)?.to_string(),
+        go["num_pools"]["num_pools"]
+    );
+    for (id, kind) in [(1, "balancer"), (833, "stableswap"), (1136, "concentrated")] {
+        let result = pools::pool(&state, id)?;
+        assert_eq!(result.id, id);
+        assert_eq!(result.kind, kind);
+        let rust = serde_json::to_value(result)?;
+        let expected = &go[format!("pools/{id}")]["pool"];
+        assert_eq!(rust["address"], expected["address"]);
+        if id == 1136 {
+            for key in [
+                "token0",
+                "token1",
+                "current_tick_liquidity",
+                "current_sqrt_price",
+                "spread_factor",
+            ] {
+                assert_eq!(rust[key], expected[key], "{key}");
+            }
+            for key in ["current_tick", "tick_spacing"] {
+                assert_eq!(rust[key].to_string(), expected[key], "{key}");
+            }
+        } else {
+            for key in ["swap_fee", "exit_fee"] {
+                assert_eq!(rust["pool_params"][key], expected["pool_params"][key]);
+            }
+            assert_eq!(rust["total_shares"], expected["total_shares"]);
+            if id == 1 {
+                assert_eq!(rust["pool_assets"], expected["pool_assets"]);
+                assert_eq!(rust["total_weight"], expected["total_weight"]);
+            } else {
+                let factors: Vec<_> = rust["scaling_factors"]
+                    .as_array()
+                    .context("scaling factors")?
+                    .iter()
+                    .map(Value::to_string)
+                    .collect();
+                assert_eq!(json!(factors), expected["scaling_factors"]);
+                for key in ["pool_liquidity", "scaling_factor_controller"] {
+                    assert_eq!(rust[key], expected[key]);
+                }
+            }
+        }
+    }
+    for output in ["uion", "unknown"] {
+        let rate = fees::trading_pair_fee(&state, "uosmo", output)?;
+        let path = format!("trading_pair_takerfee?denom_0=uosmo&denom_1={output}");
+        assert_eq!(rate.to_string(), go[path]["taker_fee"]);
+    }
+    let rate = fees::trading_pair_fee(&state, "uosmo", "uion")?;
+    let amount = fees::Int::from_u64(1_000_000);
+    let quote = fees::exact_in(&amount, &rate)?;
+    assert_eq!(quote.fee, fees::Int::from_u64(8000));
+    Ok(())
+}
+
+#[test]
+fn rejects_wrong_checkpoint_chain_or_expired_trust() -> Result<()> {
+    let mut rpc = Recorded::load()?;
+    assert!(Follower::new(&rpc, HEIGHT, &[0; 32], Config::default()).is_err());
+    let mut follower = rpc.start()?;
+    let late = Time {
+        seconds: NOW.seconds + 7 * 86400,
+        nanos: 0,
+    };
+    assert!(follower.advance(&rpc, late).is_err());
+    assert_eq!(follower.trusted_header()?.height, HEIGHT);
+    rpc.0["/commit?height=79256000"]["signed_header"]["header"]["chain_id"] = json!("cosmoshub-4");
+    assert!(rpc.start().is_err());
+    Ok(())
+}
+
+#[test]
+fn invalid_validators_or_consensus_params_do_not_advance_trust() -> Result<()> {
+    let mut rpc = Recorded::load()?;
+    let mut follower = rpc.start()?;
+    let validators = "/validators?height=79256001&page=1&per_page=100";
+    let power = std::mem::replace(
+        &mut rpc.0[validators]["validators"][0]["voting_power"],
+        json!("1"),
+    );
+    assert!(follower.advance(&rpc, NOW).is_err());
+    assert_eq!(follower.trusted_header()?.height, HEIGHT);
+    rpc.0[validators]["validators"][0]["voting_power"] = power;
+    rpc.0["/consensus_params?height=79256001"]["consensus_params"]["block"]["max_bytes"] =
+        json!("42");
+    assert!(follower.advance(&rpc, NOW).is_err());
+    assert_eq!(follower.trusted_header()?.height, HEIGHT);
+    Ok(())
+}
+
+#[test]
+fn changed_block_or_results_do_not_advance_trust() -> Result<()> {
+    let good = Recorded::load()?;
+    let mut bad = Recorded::load()?;
+    let mut follower = good.start()?;
+    bad.0["/block?height=79256001"]["block"]["data"]["txs"][0] = json!("AQ==");
+    assert!(follower.advance(&bad, NOW).is_err());
+    assert_eq!(follower.trusted_header()?.height, HEIGHT);
+    follower.advance(&good, NOW)?;
+    bad.0["/block_results?height=79256001"]["txs_results"][0]["gas_used"] = json!("123");
+    assert!(follower.advance(&bad, NOW).is_err());
+    assert_eq!(follower.trusted_header()?.height, HEIGHT + 1);
+    follower.advance(&good, NOW)?;
+    Ok(())
+}
+
+#[test]
+fn invalid_proof_cannot_select_the_default_fee() -> Result<()> {
+    let mut rpc = Recorded::load()?;
+    let block = rpc.start()?.advance(&rpc, NOW)?;
+    let pair = "/abci_query?path=%22/store/poolmanager/key%22&data=0x047c756f736d6f7c75696f6e&height=79256000&prove=true";
+    for (pointer, bad) in [
+        ("/response/height", json!("79255999")),
+        ("/response/code", json!(1)),
+        ("/response/value", Value::Null),
+        ("/response/proofOps/ops/0/data", json!("AQ==")),
+        ("/response/proofOps/ops/1/type", json!("ics23:iavl")),
+    ] {
+        let original = std::mem::replace(
+            rpc.0[pair]
+                .pointer_mut(pointer)
+                .context("missing recording field")?,
+            bad,
+        );
+        let state = State::new(&rpc, &block);
+        assert!(
+            fees::trading_pair_fee(&state, "uosmo", "uion").is_err(),
+            "{pointer}"
+        );
+        *rpc.0[pair]
+            .pointer_mut(pointer)
+            .context("missing recording field")? = original;
+    }
+    Ok(())
+}

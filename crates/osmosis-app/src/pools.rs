@@ -1,0 +1,358 @@
+//! Read Osmosis v33 pool records from the committed state. Balancer weights
+//! are the stored values, before the time-dependent adjustment in PokePool.
+
+use anyhow::{Context as _, Result, bail, ensure};
+use prost::Message;
+use serde::Serialize;
+
+use crate::Store;
+
+const BALANCER: &str = "/osmosis.gamm.v1beta1.Pool";
+const STABLESWAP: &str = "/osmosis.gamm.poolmodels.stableswap.v1beta1.Pool";
+
+/// The pool type and its stored fields. A CosmWasm route identifies the
+/// module only. Reading contract state would also require its own schema.
+#[derive(Debug, Serialize)]
+pub struct Pool {
+    /// Global pool ID.
+    pub id: u64,
+    /// One of balancer, stableswap, concentrated or cosmwasm.
+    pub kind: String,
+    #[serde(flatten)]
+    fields: Fields,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum Fields {
+    Balancer(Balancer),
+    Stableswap(Stableswap),
+    Concentrated(Concentrated),
+    Cosmwasm {},
+}
+
+/// The poolmanager NumPools query counts allocated IDs, including any gaps.
+pub fn count(store: &impl Store) -> Result<u64> {
+    let bytes = store
+        .get("poolmanager", &[1])?
+        .context("missing next pool ID")?;
+    // gogotypes.UInt64Value, not a big-endian key suffix.
+    let next = u64::decode(bytes.as_slice()).context("next pool ID")?;
+    next.checked_sub(1).context("next pool ID is zero")
+}
+
+/// Read the record at one pool ID. Every lookup uses the same state view.
+pub fn pool(store: &impl Store, id: u64) -> Result<Pool> {
+    ensure!(id != 0, "pool IDs start at one");
+    // Balancer is route zero, which the Go keeper serializes as an empty
+    // protobuf. Read the typed GAMM record directly to avoid an empty proof.
+    let mut key = [2; 9];
+    key[1..].copy_from_slice(&id.to_be_bytes());
+    let fields = match store.get("gamm", &key)? {
+        Some(bytes) => gamm(&bytes, id)?,
+        None => routed(store, id)?,
+    };
+    let kind = match &fields {
+        Fields::Balancer(_) => "balancer",
+        Fields::Stableswap(_) => "stableswap",
+        Fields::Concentrated(_) => "concentrated",
+        Fields::Cosmwasm {} => "cosmwasm",
+    };
+    Ok(Pool {
+        id,
+        kind: kind.to_owned(),
+        fields,
+    })
+}
+
+fn gamm(bytes: &[u8], id: u64) -> Result<Fields> {
+    let any = Any::decode(bytes).context("GAMM pool envelope")?;
+    match any.type_url.as_str() {
+        BALANCER => {
+            let mut pool = Balancer::decode(any.value.as_slice())?;
+            ensure!(pool.id == id, "Balancer pool ID mismatch");
+            pool.pool_params.normalize()?;
+            Ok(Fields::Balancer(pool))
+        }
+        STABLESWAP => {
+            let mut pool = Stableswap::decode(any.value.as_slice())?;
+            ensure!(pool.id == id, "Stableswap pool ID mismatch");
+            pool.pool_params.normalize()?;
+            Ok(Fields::Stableswap(pool))
+        }
+        _ => bail!("unsupported GAMM pool type {}", any.type_url),
+    }
+}
+
+fn routed(store: &impl Store, id: u64) -> Result<Fields> {
+    // Both keys here use decimal ASCII IDs, unlike GAMM's binary key.
+    let bytes = store
+        .get("poolmanager", format!("\x02{id}").as_bytes())?
+        .with_context(|| format!("pool {id} not found"))?;
+    let route = ModuleRoute::decode(bytes.as_slice())?;
+    // SetPoolRoute writes only the type. The ID lives in the key.
+    ensure!(
+        route.pool_id == 0 || route.pool_id == id,
+        "route ID mismatch"
+    );
+    match route.pool_type {
+        0 | 1 => bail!("pool {id} has a GAMM route but no GAMM record"),
+        2 => {
+            let bytes = store
+                .get("concentratedliquidity", format!("\x03{id}").as_bytes())?
+                .context("missing concentrated liquidity pool")?;
+            let mut pool = Concentrated::decode(bytes.as_slice())?;
+            ensure!(pool.id == id, "concentrated pool ID mismatch");
+            pool.current_tick_liquidity = decimal(&pool.current_tick_liquidity, 18)?;
+            pool.current_sqrt_price = decimal(&pool.current_sqrt_price, 36)?;
+            pool.spread_factor = decimal(&pool.spread_factor, 18)?;
+            Ok(Fields::Concentrated(pool))
+        }
+        3 => Ok(Fields::Cosmwasm {}),
+        other => bail!("unsupported pool route {other}"),
+    }
+}
+
+// LegacyDec and osmomath.BigDec store scaled integers as ASCII. None of
+// the fields converted here can be negative. Keep all digits in the JSON.
+fn decimal(digits: &str, places: usize) -> Result<String> {
+    ensure!(!digits.is_empty(), "missing pool decimal");
+    ensure!(
+        digits.bytes().all(|d| d.is_ascii_digit()),
+        "invalid pool decimal"
+    );
+    let mut value = format!("{digits:0>width$}", width = places + 1);
+    value.insert(value.len() - places, '.');
+    Ok(value)
+}
+
+// Read-only projections of osmosis/poolmanager/v1beta1/module_route.proto,
+// gamm/v1beta1/balancerPool.proto, gamm/poolmodels/stableswap/v1beta1/
+// stableswap_pool.proto, and concentratedliquidity/v1beta1/pool.proto.
+#[derive(Clone, Message)]
+struct Any {
+    #[prost(string, tag = "1")]
+    type_url: String,
+    #[prost(bytes, tag = "2")]
+    value: Vec<u8>,
+}
+
+#[derive(Clone, Message)]
+struct ModuleRoute {
+    #[prost(int32, tag = "1")]
+    pool_type: i32,
+    #[prost(uint64, tag = "2")]
+    pool_id: u64,
+}
+
+#[derive(Clone, Message, Serialize)]
+struct Coin {
+    #[prost(string, tag = "1")]
+    denom: String,
+    #[prost(string, tag = "2")]
+    amount: String,
+}
+
+#[derive(Clone, Message, Serialize)]
+struct Params {
+    #[prost(string, tag = "1")]
+    swap_fee: String,
+    #[prost(string, tag = "2")]
+    exit_fee: String,
+}
+
+impl Params {
+    fn normalize(&mut self) -> Result<()> {
+        self.swap_fee = decimal(&self.swap_fee, 18)?;
+        self.exit_fee = decimal(&self.exit_fee, 18)?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Message, Serialize)]
+struct Asset {
+    #[prost(message, required, tag = "1")]
+    token: Coin,
+    #[prost(string, tag = "2")]
+    weight: String,
+}
+
+#[derive(Clone, Message, Serialize)]
+struct Balancer {
+    #[prost(string, tag = "1")]
+    address: String,
+    #[prost(uint64, tag = "2")]
+    #[serde(skip)]
+    id: u64,
+    #[prost(message, required, tag = "3")]
+    pool_params: Params,
+    #[prost(message, required, tag = "5")]
+    total_shares: Coin,
+    #[prost(message, repeated, tag = "6")]
+    pool_assets: Vec<Asset>,
+    #[prost(string, tag = "7")]
+    total_weight: String,
+}
+
+#[derive(Clone, Message, Serialize)]
+struct Stableswap {
+    #[prost(string, tag = "1")]
+    address: String,
+    #[prost(uint64, tag = "2")]
+    #[serde(skip)]
+    id: u64,
+    #[prost(message, required, tag = "3")]
+    pool_params: Params,
+    #[prost(message, required, tag = "5")]
+    total_shares: Coin,
+    #[prost(message, repeated, tag = "6")]
+    pool_liquidity: Vec<Coin>,
+    #[prost(uint64, repeated, tag = "7")]
+    scaling_factors: Vec<u64>,
+    #[prost(string, tag = "8")]
+    scaling_factor_controller: String,
+}
+
+#[derive(Clone, Message, Serialize)]
+struct Concentrated {
+    #[prost(string, tag = "1")]
+    address: String,
+    #[prost(uint64, tag = "4")]
+    #[serde(skip)]
+    id: u64,
+    #[prost(string, tag = "5")]
+    current_tick_liquidity: String,
+    #[prost(string, tag = "6")]
+    token0: String,
+    #[prost(string, tag = "7")]
+    token1: String,
+    #[prost(string, tag = "8")]
+    current_sqrt_price: String,
+    #[prost(int64, tag = "9")]
+    current_tick: i64,
+    #[prost(uint64, tag = "10")]
+    tick_spacing: u64,
+    #[prost(string, tag = "12")]
+    spread_factor: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture(Vec<(&'static str, &'static [u8], Vec<u8>)>);
+
+    impl Store for Fixture {
+        fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok(self
+                .0
+                .iter()
+                .find(|(s, k, _)| *s == store && *k == key)
+                .map(|(_, _, bytes)| bytes.clone()))
+        }
+    }
+
+    #[test]
+    fn count_uses_wrapped_next_id() -> Result<()> {
+        let store = Fixture(vec![("poolmanager", &[1], vec![8, 172, 2])]);
+        assert_eq!(count(&store)?, 299);
+        assert!(count(&Fixture(vec![("poolmanager", &[1], vec![])])).is_err());
+        assert!(count(&Fixture(vec![])).is_err());
+        Ok(())
+    }
+
+    fn gamm_store(type_url: &str, body: impl Message) -> Fixture {
+        let any = Any {
+            type_url: type_url.to_owned(),
+            value: body.encode_to_vec(),
+        };
+        Fixture(vec![(
+            "gamm",
+            &[2, 0, 0, 0, 0, 0, 0, 1, 2],
+            any.encode_to_vec(),
+        )])
+    }
+
+    fn params() -> Params {
+        Params {
+            swap_fee: "1000000000000000".to_owned(),
+            exit_fee: "0".to_owned(),
+        }
+    }
+
+    #[test]
+    fn balancer_uses_gamm_without_a_route_and_preserves_large_amounts() -> Result<()> {
+        let amount = "100000000000000000000";
+        let record = Balancer {
+            id: 258,
+            pool_params: params(),
+            pool_assets: vec![Asset {
+                token: Coin {
+                    denom: "uosmo".to_owned(),
+                    amount: amount.to_owned(),
+                },
+                weight: "100".to_owned(),
+            }],
+            ..Default::default()
+        };
+        let value = serde_json::to_value(pool(&gamm_store(BALANCER, record), 258)?)?;
+        assert_eq!(value["kind"], "balancer");
+        assert_eq!(value["id"], 258);
+        assert_eq!(value["pool_assets"][0]["token"]["amount"], amount);
+        assert_eq!(value["pool_assets"][0]["weight"], "100");
+        assert_eq!(value["pool_params"]["swap_fee"], "0.001000000000000000");
+        Ok(())
+    }
+
+    #[test]
+    fn stable_keeps_scaling_factors_and_checks_id() -> Result<()> {
+        let mut record = Stableswap {
+            id: 99,
+            pool_params: params(),
+            scaling_factors: vec![1, 100],
+            ..Default::default()
+        };
+        assert!(pool(&gamm_store(STABLESWAP, record.clone()), 258).is_err());
+        record.id = 258;
+        let value = serde_json::to_value(pool(&gamm_store(STABLESWAP, record), 258)?)?;
+        assert_eq!(value["kind"], "stableswap");
+        assert_eq!(value["scaling_factors"], serde_json::json!([1, 100]));
+        Ok(())
+    }
+
+    #[test]
+    fn concentrated_uses_decimal_id_keys_and_both_decimal_precisions() -> Result<()> {
+        let record = Concentrated {
+            id: 1135,
+            current_tick_liquidity: "12345678900000000000".to_owned(),
+            current_sqrt_price: "1000000000000000000000000000000000001".to_owned(),
+            current_tick: -8,
+            spread_factor: "0".to_owned(),
+            ..Default::default()
+        };
+        let store = Fixture(vec![
+            ("poolmanager", b"\x021135", vec![8, 2]),
+            ("concentratedliquidity", b"\x031135", record.encode_to_vec()),
+        ]);
+        let value = serde_json::to_value(pool(&store, 1135)?)?;
+        assert_eq!(value["kind"], "concentrated");
+        assert_eq!(value["current_tick"], -8);
+        assert_eq!(value["current_tick_liquidity"], "12.345678900000000000");
+        assert_eq!(
+            value["current_sqrt_price"],
+            "1.000000000000000000000000000000000001"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_cosmwasm_can_be_returned_from_a_route_alone() -> Result<()> {
+        let route = |kind| Fixture(vec![("poolmanager", b"\x021", vec![8, kind])]);
+        let value = serde_json::to_value(pool(&route(3), 1)?)?;
+        assert_eq!(value, serde_json::json!({"kind": "cosmwasm", "id": 1}));
+        for kind in [0, 1, 2, 4] {
+            assert!(pool(&route(kind), 1).is_err());
+        }
+        Ok(())
+    }
+}
