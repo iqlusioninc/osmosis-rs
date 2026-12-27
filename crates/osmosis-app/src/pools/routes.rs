@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use anyhow::{Context as _, Result, ensure};
 use osmosis_state::OrderedStore;
 
-use super::{Estimate, Kind, quote};
-use crate::fees::Int;
+use super::{Estimate, Kind, quotes::quote_with_fee};
+use crate::fees::{Int, TakerFee};
 
 /// Maximum number of pools in a client quote. Each pool may need multiple
 /// authenticated reads to locate ticks.
@@ -34,6 +34,17 @@ pub fn route(
     hops: &[Hop],
     amount: &Int,
     kind: Kind,
+) -> Result<Vec<Estimate>> {
+    route_with_fee(store, token_in, hops, amount, kind, TakerFee::Charge)
+}
+
+pub(crate) fn route_with_fee(
+    store: &impl OrderedStore,
+    token_in: &str,
+    hops: &[Hop],
+    amount: &Int,
+    kind: Kind,
+    fee: TakerFee,
 ) -> Result<Vec<Estimate>> {
     ensure!(
         (1..=MAX_HOPS).contains(&hops.len()),
@@ -62,8 +73,8 @@ pub fn route(
         } else {
             &hops[index - 1].token_out
         };
-        let result =
-            quote(store, hop.pool_id, from, &hop.token_out, &next, kind).with_context(|| {
+        let result = quote_with_fee(store, hop.pool_id, from, &hop.token_out, &next, kind, fee)
+            .with_context(|| {
                 format!(
                     "hop {} in pool {} from {from} to {}",
                     index + 1,

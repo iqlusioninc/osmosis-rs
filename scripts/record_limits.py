@@ -26,6 +26,8 @@ def capture():
             continue
         record.query(store, key)
         record.query(store, key, HEIGHT + 1)
+    for pool in (1339, 1460, 1464):
+        record.query("gamm", b"\x02" + pool.to_bytes(8, "big"))
     record.query("poolmanager", b"\x021464")
     record.query("concentratedliquidity", b"\x031464")
     for denom in ("uosmo", DENOMS[2]):

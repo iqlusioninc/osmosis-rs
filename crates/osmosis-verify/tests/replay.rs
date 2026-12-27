@@ -558,3 +558,51 @@ fn protorev_limits_follow_proven_ticks_and_require_valid_reserves() -> Result<()
     assert!(max_input_for_ticks(&State::new(&rpc, &block), 1464, "uosmo", 1).is_err());
     Ok(())
 }
+
+#[test]
+fn protocol_search_uses_the_proven_parent_before_the_user_swap() -> Result<()> {
+    use osmosis_app::{
+        fees::Int,
+        pools::Hop,
+        protorev::{self, Search},
+    };
+    let (mut rpc, block, _) = return_headers()?;
+    let state = State::new(&rpc, &block);
+    let tia = "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4";
+    let milk = "factory/osmo1f5vfcph2dvfeqcqkhetwv75fda69z7e5c2dldm3kvgj23crkv6wqcn47a0/umilkTIA";
+    let mut hops = [(1464, tia), (1339, milk), (1460, "uosmo")].map(|(pool_id, token)| Hop {
+        pool_id,
+        token_out: token.into(),
+    });
+    let step = Int::from_u64(1_000_000);
+    // Independent integer delta and equal-weight constant product calculations
+    // on the parent reserves. The transaction later changes pool 1339.
+    let Search::Trade {
+        input,
+        profit,
+        quotes,
+    } = protorev::search(&state, &hops, &step, 5)?
+    else {
+        anyhow::bail!("expected a profitable route")
+    };
+    assert_eq!(input, Int::from_u64(3_000_000));
+    assert_eq!(profit, Int::from_u64(1_016));
+    assert_eq!(quotes.len(), 3);
+    assert!(quotes.iter().all(|q| q.input().fee.is_zero()));
+    assert_eq!(quotes[2].output(), &Int::from_u64(3_001_016));
+    assert!(matches!(
+        protorev::search(&state, &hops, &Int::from_u64(8_000_000), 5)?,
+        Search::Unprofitable
+    ));
+    assert!(protorev::search(&state, &hops, &Int::zero(), 5).is_err());
+    assert!(protorev::search(&state, &hops, &step, 11).is_err());
+    hops.swap(1, 2);
+    assert!(protorev::search(&state, &hops, &step, 5).is_err());
+    hops.swap(1, 2);
+    let before = rpc.0.as_object_mut().context("missing RPC recording")?;
+    let count = before.len();
+    before.retain(|k, _| !(k.contains("/gamm/") && k.contains("0x02000000000000053b&")));
+    assert_eq!(before.len() + 1, count);
+    assert!(protorev::search(&State::new(&rpc, &block), &hops, &step, 5).is_err());
+    Ok(())
+}

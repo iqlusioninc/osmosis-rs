@@ -46,10 +46,35 @@ pub(crate) fn validate_denom(denom: &str) -> Result<()> {
 /// Only absence of a pair override selects the default. A failed proof, a
 /// missing default, or malformed state returns an error.
 pub fn trading_pair_fee(store: &impl Store, token_in: &str, token_out: &str) -> Result<LegacyDec> {
-    validate_denom(token_in)?;
-    validate_denom(token_out)?;
-    ensure!(token_in != token_out, "denominations must differ");
+    TakerFee::Charge.rate(store, token_in, token_out)
+}
 
+#[derive(Clone, Copy)]
+pub(crate) enum TakerFee {
+    Charge,
+    // The v33 protocol module estimates trades without taker fees.
+    // Execution must independently check its address against the whitelist.
+    Protocol,
+}
+
+impl TakerFee {
+    pub(crate) fn rate(
+        self,
+        store: &impl Store,
+        token_in: &str,
+        token_out: &str,
+    ) -> Result<LegacyDec> {
+        validate_denom(token_in)?;
+        validate_denom(token_out)?;
+        ensure!(token_in != token_out, "denominations must differ");
+        match self {
+            Self::Charge => stored_rate(store, token_in, token_out),
+            Self::Protocol => Ok(LegacyDec::zero()),
+        }
+    }
+}
+
+fn stored_rate(store: &impl Store, token_in: &str, token_out: &str) -> Result<LegacyDec> {
     let key = format!("\x04|{token_in}|{token_out}");
     let rate = match store.get("poolmanager", key.as_bytes())? {
         Some(value) => pair_rate(&value)?,

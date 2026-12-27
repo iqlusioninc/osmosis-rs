@@ -293,6 +293,10 @@ absences. Empty neighboring index values preclude direct ICS-23 proofs.
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
 input and output limits from its reserve and up to ten initialized ticks.
+The read-only `protorev::search` uses those bounds for circular routes. On
+the parent state at 79,255,110, pools 1464, 1339 and 1460 yield 1,016
+uosmo on an input of 3,000,000 uosmo. This is a protocol estimate before
+the user trade. Client quotes still include the directional taker fee.
 
 For legacy Amino signatures, the inline message must use integers that
 survive Go's JSON number conversion. The test at
