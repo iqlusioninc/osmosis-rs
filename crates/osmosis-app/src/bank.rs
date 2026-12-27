@@ -2,6 +2,7 @@
 
 use anyhow::{Result, ensure};
 use bech32::{FromBase32 as _, Variant};
+use cosmos_sdk_store::{bank as layout, length_prefixed};
 use osmosis_state::{Changes, Store};
 use sha2::{Digest as _, Sha256};
 
@@ -34,14 +35,15 @@ pub(crate) fn module(name: &str) -> [u8; 20] {
 }
 
 pub(crate) fn prefix(owner: &[u8]) -> Result<Vec<u8>> {
-    Ok([&[2, u8::try_from(owner.len())?][..], owner].concat())
+    Ok(layout::balance_prefix(&length_prefixed(owner)?))
 }
 
 fn key(owner: &[u8], denom: &str) -> Result<Vec<u8>> {
     validate_denom(denom)?;
-    let mut key = prefix(owner)?;
-    key.extend_from_slice(denom.as_bytes());
-    Ok(key)
+    Ok(layout::balance_key(
+        &length_prefixed(owner)?,
+        denom.as_bytes(),
+    ))
 }
 
 /// Read an account or contract balance in base units at the store's height.
@@ -56,7 +58,7 @@ pub fn balance(store: &(impl Store + ?Sized), owner: &str, denom: &str) -> Resul
 
 fn supply_key(denom: &str) -> Result<Vec<u8>> {
     validate_denom(denom)?;
-    Ok([&[0][..], denom.as_bytes()].concat())
+    Ok(layout::denom_key(layout::SUPPLY, denom.as_bytes()))
 }
 
 /// Total bank supply for a base denomination. An absent supply key
@@ -110,8 +112,8 @@ pub(crate) fn transfer(
     let left = balance(&debit)?.checked_sub(value)?;
     ensure!(!left.is_negative(), "insufficient balance");
     let received = balance(&credit)?.checked_add(value)?;
-    write(changes, debit, from, denom, left)?;
-    write(changes, credit, to, denom, received)
+    write(changes, from, denom, left)?;
+    write(changes, to, denom, received)
 }
 
 /// Burn an existing module balance. Staging both updates here keeps a
@@ -139,7 +141,7 @@ pub(crate) fn burn(
     let issued = amount(&total)?.checked_sub(value)?;
     ensure!(!left.is_negative(), "insufficient module funds");
     ensure!(!issued.is_negative(), "burn exceeds bank supply");
-    write(changes, debit, module, denom, left)?;
+    write(changes, module, denom, left)?;
     if issued.is_zero() {
         changes.remove("bank", supply);
     } else {
@@ -148,28 +150,20 @@ pub(crate) fn burn(
     Ok(())
 }
 
-fn write(
-    changes: &mut Changes,
-    key: Vec<u8>,
-    owner: &[u8],
-    denom: &str,
-    amount: Int,
-) -> Result<()> {
-    // collections.IndexedMap updates the reverse pair even when it was
-    // already present. Each reference stores an empty, versioned leaf.
-    let owner_key = [
-        &[3][..],
+fn write(changes: &mut Changes, owner: &[u8], denom: &str, amount: Int) -> Result<()> {
+    let value = (!amount.is_zero()).then(|| amount.marshal());
+    let writes = layout::balance_writes(
+        crate::SDK_VERSION,
+        &length_prefixed(owner)?,
         denom.as_bytes(),
-        &[0, u8::try_from(owner.len())?],
-        owner,
-    ]
-    .concat();
-    if amount.is_zero() {
-        changes.remove("bank", key);
-        changes.remove("bank", owner_key);
-    } else {
-        changes.set("bank", key, amount.marshal());
-        changes.set("bank", owner_key, Vec::new());
+        value,
+    );
+    for write in writes {
+        match write {
+            layout::Write::Set(key, value) => changes.set("bank", key, value),
+            layout::Write::Remove(key) => changes.remove("bank", key),
+            layout::Write::InsertIfMissing(..) => anyhow::bail!("unexpected legacy bank layout"),
+        }
     }
     Ok(())
 }

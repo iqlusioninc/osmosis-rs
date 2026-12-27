@@ -2,6 +2,7 @@
 
 use anyhow::{Context as _, Result, ensure};
 use bech32::{FromBase32 as _, Variant};
+use cosmos_sdk_slashing::{CHUNK_BITS, Chunk, MissedBlocks};
 use ctypes::{BLOCK_ID_FLAG_ABSENT, BLOCK_ID_FLAG_COMMIT, BLOCK_ID_FLAG_NIL, Block, ValidatorSet};
 use math::LegacyDec;
 use osmosis_state::{Changes, Store};
@@ -10,8 +11,7 @@ use prost::Message;
 use super::{decode, read};
 
 const STORE: &str = "slashing";
-const BITS: i64 = 1024;
-const BYTES: usize = 8 + (BITS as usize / 8);
+const MISSED: MissedBlocks = MissedBlocks::for_sdk(crate::SDK_VERSION);
 
 #[derive(Clone, Message)]
 struct Params {
@@ -136,10 +136,20 @@ fn update(
     // Osmosis indexes by height relative to bonding, without incrementing
     // the legacy IndexOffset field each block.
     let age = height - info.start;
-    let index = age % limits.window;
-    let chunk = [&[0x10, 20][..], address, &(index / BITS).to_le_bytes()].concat();
-    let mut bitmap = store.get(STORE, &chunk)?.unwrap_or_else(empty);
-    if change_bit(&mut bitmap, usize::try_from(index % BITS)?, absent)? {
+    let vote = MISSED
+        .position(limits.window, height, info.start, info.offset)
+        .context("invalid signing window")?;
+    let chunk = MISSED.key(address, vote.index)?;
+    let stored = store.get(STORE, &chunk)?;
+    let mut bitmap = stored
+        .as_deref()
+        .map(Chunk::from_canonical)
+        .transpose()
+        .context("malformed vote bitmap")?
+        .unwrap_or_default();
+    let bit = usize::try_from(vote.index % CHUNK_BITS)?;
+    if bitmap.set(bit, absent)? {
+        info.offset = vote.next_offset;
         info.missed = info
             .missed
             .checked_add(if absent { 1 } else { -1 })
@@ -148,7 +158,7 @@ fn update(
             (0..=limits.window).contains(&info.missed),
             "inconsistent missed vote counter"
         );
-        changes.set(STORE, chunk, bitmap);
+        changes.set(STORE, chunk, bitmap.encode());
         changes.set(STORE, key, info.encode_to_vec());
     }
     ensure!(
@@ -158,36 +168,24 @@ fn update(
     Ok(())
 }
 
-fn empty() -> Vec<u8> {
-    let mut bytes = vec![0; BYTES];
-    bytes[..8].copy_from_slice(&BITS.to_be_bytes());
-    bytes
-}
-
-// bits-and-blooms/bitset encodes the length then big-endian uint64 words.
-// Within each word bit zero is the least significant bit.
-fn change_bit(bytes: &mut [u8], index: usize, absent: bool) -> Result<bool> {
-    ensure!(
-        bytes.len() == BYTES && bytes[..8] == BITS.to_be_bytes(),
-        "malformed vote bitmap"
-    );
-    ensure!(index < BITS as usize, "vote index outside chunk");
-    let byte = &mut bytes[8 + (index / 64) * 8 + 7 - (index % 64) / 8];
-    let mask = 1 << (index % 8);
-    if (*byte & mask != 0) == absent {
-        return Ok(false);
-    }
-    *byte ^= mask;
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn osmosis_cursor_tracks_bond_height_and_keeps_offset() -> Result<()> {
+        let vote = MISSED.position(2000, 3125, 100, 7).context("position")?;
+        assert_eq!(vote.index, 1025);
+        assert_eq!(vote.next_offset, 7);
+        let address = [0x42; 20];
+        let expected = [&[0x10, 20][..], &address, &1i64.to_le_bytes()].concat();
+        assert_eq!(MISSED.key(&address, vote.index)?, expected);
+        Ok(())
+    }
+
+    #[test]
     fn positions_round_trip_in_big_endian_words() -> Result<()> {
-        let mut bitmap = empty();
+        let mut bitmap = Chunk::default();
         for (bit, pos, expected) in [
             (0, 15, 1),
             (63, 8, 128),
@@ -195,15 +193,16 @@ mod tests {
             (149, 29, 32),
             (1023, 128, 128),
         ] {
-            assert!(change_bit(&mut bitmap, bit, true)?);
-            assert_eq!(bitmap[pos], expected);
-            assert!(!change_bit(&mut bitmap, bit, true)?);
-            assert!(change_bit(&mut bitmap, bit, false)?);
-            assert_eq!(bitmap, empty());
+            assert!(bitmap.set(bit, true)?);
+            assert_eq!(bitmap.encode()[pos], expected);
+            assert!(!bitmap.set(bit, true)?);
+            assert!(bitmap.set(bit, false)?);
+            assert_eq!(bitmap, Chunk::default());
         }
-        assert!(change_bit(&mut bitmap, 1024, true).is_err());
-        bitmap[7] = 1;
-        assert!(change_bit(&mut bitmap, 0, true).is_err());
+        assert!(bitmap.set(1024, true).is_err());
+        let mut bytes = bitmap.encode();
+        bytes[7] = 1;
+        assert!(Chunk::from_canonical(&bytes).is_err());
         Ok(())
     }
 }

@@ -708,6 +708,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "cosmos-sdk-slashing"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=610753e86fd310ac064ba6417c2e126dee0d00e9#610753e86fd310ac064ba6417c2e126dee0d00e9"
+dependencies = [
+ "cosmos-sdk-store",
+ "cosmos-sdk-version",
+]
+
+[[package]]
+name = "cosmos-sdk-store"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=610753e86fd310ac064ba6417c2e126dee0d00e9#610753e86fd310ac064ba6417c2e126dee0d00e9"
+dependencies = [
+ "cosmos-sdk-version",
+]
+
+[[package]]
+name = "cosmos-sdk-version"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=610753e86fd310ac064ba6417c2e126dee0d00e9#610753e86fd310ac064ba6417c2e126dee0d00e9"
+
+[[package]]
 name = "cosmwasm-core"
 version = "2.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2398,6 +2420,9 @@ dependencies = [
  "anyhow",
  "bech32 0.9.1",
  "celestia-proto",
+ "cosmos-sdk-slashing",
+ "cosmos-sdk-store",
+ "cosmos-sdk-version",
  "cosmwasm-std",
  "cosmwasm-vm",
  "ctypes",

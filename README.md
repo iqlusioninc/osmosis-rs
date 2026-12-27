@@ -7,6 +7,12 @@ set of finalized blocks and compare its computed app hash with the next
 signed header. It cannot validate proposals, sign transactions, participate
 in P2P consensus or operate as a validator.
 
+The SDK version is the Osmosis fork at `v0.50.14-v30-osmo`. Shared
+[cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs) crates
+supply the store keys, bank index updates and missed-vote layout.
+Osmosis selects the vote position relative to the bonding height and
+leaves the stored offset unchanged.
+
 ## Try the recorded blocks
 
 With Rustup installed, run the conformance tests from the repository root.
