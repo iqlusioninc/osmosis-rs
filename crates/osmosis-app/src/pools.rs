@@ -99,6 +99,22 @@ fn gamm(bytes: &[u8], id: u64) -> Result<Fields> {
     }
 }
 
+// A Balancer ModuleRoute serializes to empty bytes. The authenticated
+// GAMM pool type identifies both CFMM variants without needing an
+// empty-value membership proof. CL and contract pools have no GAMM record.
+pub(crate) fn protocol_type(store: &impl Store, id: u64) -> Result<i32> {
+    match gamm_record(store, id)? {
+        Some(Fields::Balancer(_)) => Ok(0),
+        Some(Fields::Stableswap(_)) => Ok(1),
+        Some(_) => bail!("unexpected GAMM record"),
+        None => {
+            let kind = route_type(store, id)?;
+            ensure!(matches!(kind, 2 | 3), "missing GAMM pool {id}");
+            Ok(kind)
+        }
+    }
+}
+
 pub(crate) fn route_type(store: &impl Store, id: u64) -> Result<i32> {
     // Both keys here use decimal ASCII IDs, unlike GAMM's binary key.
     let bytes = store

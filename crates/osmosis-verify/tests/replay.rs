@@ -17,7 +17,7 @@ const NOW: Time = Time {
 struct Recording(Value);
 
 impl Recording {
-    fn votes(mut self, bytes: &str) -> Result<Self> {
+    fn proofs(mut self, bytes: &str) -> Result<Self> {
         let extra: serde_json::Map<String, Value> = serde_json::from_str(bytes)?;
         self.0
             .as_object_mut()
@@ -33,7 +33,9 @@ impl Recording {
         base.as_object_mut()
             .context("expected RPC recording")?
             .extend(extra);
-        Self(base).votes(include_str!("fixtures/slashing-79255001.json"))
+        Self(base)
+            .proofs(include_str!("fixtures/slashing-79255001.json"))?
+            .proofs(include_str!("fixtures/pricing-79255001.json"))
     }
 
     fn pair(&self) -> Result<(Verified, Verified)> {
@@ -172,8 +174,9 @@ fn two_sequential_legacy_swaps_then_an_empty_block() -> Result<()> {
         .context("expected recording")?
         .extend(extra);
     let source = Recording(base)
-        .votes(include_str!("fixtures/slashing-79256000.json"))?
-        .votes(include_str!("fixtures/slashing-79256001.json"))?;
+        .proofs(include_str!("fixtures/slashing-79256000.json"))?
+        .proofs(include_str!("fixtures/slashing-79256001.json"))?
+        .proofs(include_str!("fixtures/pricing-79256000.json"))?;
     let hash = hex::decode("D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA")?;
     let mut follower = Follower::new(&source, 79_256_000, &hash, Config::default())?;
     let now = Time::from_unix(1_798_380_900, 0);
@@ -204,7 +207,7 @@ fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()>
     let rpc = Recording(serde_json::from_str(include_str!(
         "fixtures/bank-79255336.json"
     ))?)
-    .votes(include_str!("fixtures/slashing-79255336.json"))?;
+    .proofs(include_str!("fixtures/slashing-79255336.json"))?;
     let hash = hex::decode("51F2AB8F1BA13CB83925EF8E3B2D07FCE0928AC6DBC159A949AC9395F5C5B9E3")?;
     let mut follower = Follower::new(&rpc, 79_255_336, &hash, Config::default())?;
     let now = Time::from_unix(1_798_380_600, 0);
@@ -251,7 +254,8 @@ fn four_consecutive_swaps_use_one_parent_and_their_own_writes() -> Result<()> {
     let rpc = Recording(serde_json::from_str(include_str!(
         "fixtures/native-79255657.json"
     ))?)
-    .votes(include_str!("fixtures/slashing-79255657.json"))?;
+    .proofs(include_str!("fixtures/slashing-79255657.json"))?
+    .proofs(include_str!("fixtures/pricing-79255657.json"))?;
     let hash = hex::decode("4CAEABC6E3A4FF611C8BAFB8370DEA2C51383311A203B63B76BF0E3E91409944")?;
     let mut follower = Follower::new(&rpc, START, &hash, Config::default())?;
     let mut blocks = Vec::new();
@@ -399,7 +403,8 @@ fn tendermint_clients_advance_and_prune_expired_consensus_states() -> Result<()>
 fn exact_output_matches_the_gamm_response_and_net_volume() -> Result<()> {
     let rpc = Recording(serde_json::from_str(include_str!(
         "fixtures/exact-out-79255042.json"
-    ))?);
+    ))?)
+    .proofs(include_str!("fixtures/pricing-79255042.json"))?;
     let anchor = hex::decode("46453CC34C5C37719C87F441D60FA27425BC9647AB048B91256BB723EC0D036F")?;
     let mut follower = Follower::new(&rpc, 79_255_042, &anchor, Config::default())?;
     let block = follower.advance(&rpc, NOW)?;

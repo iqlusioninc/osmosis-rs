@@ -2455,6 +2455,7 @@ dependencies = [
  "num-integer",
  "num-traits",
  "osmosis-state",
+ "osmosis-verify",
  "prost 0.13.5",
  "prost-types",
  "ripemd",

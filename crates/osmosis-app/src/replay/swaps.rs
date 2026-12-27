@@ -4,12 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result, bail, ensure};
-use ctypes::Header;
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
-use super::{Any, Coin, amount, balances, decode, read, twap::Prices};
-use crate::concentrated::Quote;
+use super::{Any, Coin, amount, balances, decode, protocol::Swap, read, twap::Prices};
 use crate::fees::{Int, LegacyDec};
 use crate::pools::{self, Estimate, Hop, Kind};
 
@@ -223,6 +221,14 @@ impl Split {
     }
 }
 
+// Transient swap hooks are ordered and consumed once per transaction.
+// EndBlock, in contrast, needs only the final price in each pool.
+#[derive(Default)]
+pub(super) struct Activity {
+    pub(super) prices: BTreeMap<u64, Prices>,
+    pub(super) swaps: Vec<Swap>,
+}
+
 /// The signer of an SDK message can be the signer of a transaction
 /// or the contract which issued the message. Bind the account before
 /// reading the pool or any balances.
@@ -281,9 +287,8 @@ impl Trade {
     pub(super) fn settle(
         &self,
         store: &impl OrderedStore,
-        header: &Header,
         changes: &mut Changes,
-        touched: &mut BTreeMap<u64, Prices>,
+        touched: &mut Activity,
     ) -> Result<Vec<u8>> {
         let trade = &self.trade;
         let kind = self.kind;
@@ -297,7 +302,7 @@ impl Trade {
             "reduced-fee sender unsupported"
         );
         let mut total = Int::zero();
-        let mut prices_by_pool = BTreeMap::new();
+        let mut activity = Activity::default();
         for path in &trade.paths {
             let (mut input, hops) = path.trading_order(&trade.denom, kind)?;
             // A path never visits a pool twice. Quote all distinct reserves
@@ -326,19 +331,24 @@ impl Trade {
                     kind,
                 )
                 .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
-                prices_by_pool.insert(hop.pool_id, prices);
+                activity.prices.insert(hop.pool_id, prices);
+                activity.swaps.push(Swap {
+                    pool: hop.pool_id,
+                    input: input.to_owned(),
+                    output: hop.token_out.clone(),
+                });
                 changes.extend(step);
                 input = &hop.token_out;
             }
         }
         trade.check_limit(kind, &total)?;
-        update_protorev(store, changes, header.height)?;
-        touched.extend(prices_by_pool);
+        touched.prices.extend(activity.prices);
+        touched.swaps.extend(activity.swaps);
         Ok(total.marshal().encode_to_vec())
     }
 }
 
-fn apply_hop(
+pub(super) fn apply_hop(
     store: &impl OrderedStore,
     changes: &mut Changes,
     sender: &[u8],
@@ -383,7 +393,7 @@ fn apply_hop(
             let principal = net.checked_sub(&spread)?;
             balances::transfer(store, changes, sender, &address, input, &principal)?;
             balances::transfer(store, changes, sender, &rewards, input, &spread)?;
-            update_spread(store, changes, id, input, result)?;
+            update_spread(store, changes, id, input, &result.spread, &result.liquidity)?;
             pool.current_tick = result.tick;
             pool.current_sqrt_price = result.sqrt_price.to_string();
             pool.current_tick_liquidity = result.liquidity.as_scaled().to_string();
@@ -434,7 +444,7 @@ struct Accumulator {
     shares: Vec<u8>,
 }
 
-fn read_u64(store: &impl Store, name: &str, key: &[u8]) -> Result<u64> {
+pub(super) fn read_u64(store: &impl Store, name: &str, key: &[u8]) -> Result<u64> {
     let value = read(store, name, key)?;
     Ok(u64::from_be_bytes(value.as_slice().try_into()?))
 }
@@ -444,23 +454,26 @@ fn update_spread(
     changes: &mut Changes,
     id: u64,
     denom: &str,
-    quote: &Quote,
+    spread: &LegacyDec,
+    liquidity: &LegacyDec,
 ) -> Result<()> {
-    if quote.spread.is_zero() {
+    let key = format!("accum||acc||\x0b/{id}").into_bytes();
+    if spread.is_zero() {
+        // AddToAccumulator writes even an empty reward. The new IAVL
+        // leaf version enters the commitment although the value is equal.
+        let previous = read(store, CL, &key)?;
+        changes.set(CL, key, previous);
         return Ok(());
     }
     // v25 migrated these seven pools before changing the default.
     const MIGRATED: [u64; 7] = [1134, 1260, 1261, 1264, 1281, 1423, 1477];
     let threshold = read_u64(store, CL, &[0x16])?;
     let scaled = if id > threshold || MIGRATED.contains(&id) {
-        quote
-            .spread
-            .checked_mul_int(&"1000000000000000000000000000".parse()?)?
+        spread.checked_mul_int(&"1000000000000000000000000000".parse()?)?
     } else {
-        quote.spread.clone()
+        spread.clone()
     };
-    let per_share = scaled.checked_quo_truncate(&quote.liquidity)?;
-    let key = format!("accum||acc||\x0b/{id}").into_bytes();
+    let per_share = scaled.checked_quo_truncate(liquidity)?;
     let mut record: Accumulator = decode(&read(store, CL, &key)?)?;
     ensure!(
         record.coins.windows(2).all(|c| c[0].denom < c[1].denom),
@@ -536,26 +549,39 @@ pub(super) fn update_volume(
     Ok(())
 }
 
-fn update_protorev(store: &impl Store, changes: &mut Changes, height: i64) -> Result<()> {
-    let enabled: bool =
-        serde_json::from_slice(&read(store, "params", b"protorev/EnableProtoRevModule")?)?;
-    if enabled {
-        // Only the first swap in a block resets the points counter.
-        let last = read_u64(store, "protorev", &[14, 14])?;
-        let height = u64::try_from(height)?;
-        if last == height {
-            return Ok(());
-        }
-        ensure!(last < height, "invalid ProtoRev height");
-        changes.set("protorev", vec![13, 13], 0u64.to_be_bytes().to_vec());
-        changes.set("protorev", vec![14, 14], height.to_be_bytes().to_vec());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_spread_still_rewrites_the_accumulator() -> Result<()> {
+        struct ZeroSpread;
+        impl Store for ZeroSpread {
+            fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+                assert_eq!(store, CL);
+                assert_eq!(key, b"accum||acc||\x0b/3365");
+                Ok(Some(vec![0x12, 1, b'9']))
+            }
+        }
+        let mut changes = Changes::default();
+        update_spread(
+            &ZeroSpread,
+            &mut changes,
+            3365,
+            "uosmo",
+            &LegacyDec::zero(),
+            &LegacyDec::one(),
+        )?;
+        assert_eq!(
+            changes.iter().collect::<Vec<_>>(),
+            vec![(
+                CL,
+                b"accum||acc||\x0b/3365".as_slice(),
+                Some([0x12, 1, b'9'].as_slice())
+            )]
+        );
+        Ok(())
+    }
 
     fn hop(id: u64, output: &str) -> Route {
         Route {

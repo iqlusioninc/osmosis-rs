@@ -7,6 +7,7 @@ mod begin;
 #[cfg(feature = "wasm")]
 mod contracts;
 mod ibc;
+mod protocol;
 mod rewards;
 mod send;
 mod swaps;
@@ -110,7 +111,7 @@ fn execute_inner(
         .map(|path| crate::wasm::Runtime::new(path, &block.header))
         .transpose()?;
     let mut receipts = Vec::new();
-    let mut touched = std::collections::BTreeMap::new();
+    let mut touched = swaps::Activity::default();
     for (index, raw) in block.data.txs.iter().enumerate() {
         let mut ante = Changes::default();
         let tx = tx::authenticate(
@@ -160,7 +161,7 @@ fn execute_inner(
                     | swaps::GAMM_EXACT_OUT
                     | swaps::SPLIT_OUT => {
                         swaps::Trade::decode(&tx.sender, &message.type_url, &message.value)?
-                            .settle(&parent, &block.header, &mut writes, &mut touched)?
+                            .settle(&parent, &mut writes, &mut touched)?
                     }
                     other => anyhow::bail!("unsupported message {other}"),
                 }
@@ -170,6 +171,16 @@ fn execute_inner(
                 type_url: format!("{}Response", message.type_url),
                 value,
             });
+        }
+        if !touched.swaps.is_empty() {
+            let swaps = std::mem::take(&mut touched.swaps);
+            let post = protocol::run(
+                &changes.overlay(store),
+                block.header.height,
+                &swaps,
+                &mut touched.prices,
+            )?;
+            changes.extend(post);
         }
         // Each response keeps the message's type URL prefix and wire order.
         receipts.push(Receipt {
@@ -186,7 +197,7 @@ fn execute_inner(
         Vec::new(),
     );
     // TWAP's EndBlock writes once per pool at its final price.
-    for prices in touched.into_values() {
+    for prices in touched.prices.into_values() {
         twap::update(store, &mut changes, &block.header, prices)?;
     }
     Ok(Transition { changes, receipts })

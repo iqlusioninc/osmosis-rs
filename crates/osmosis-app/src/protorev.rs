@@ -66,6 +66,11 @@ pub fn search(
     if !first.profit.is_positive() {
         return Ok(Search::Unprofitable);
     }
+    let mut seen = std::collections::BTreeSet::new();
+    ensure!(
+        hops.iter().all(|hop| seen.insert(hop.pool_id)),
+        "profitable protocol trade reuses a pool"
+    );
     let bound = upper_bound(store, base, hops, &first.quotes, step, max_ticks)?;
     match select(bound, price)? {
         Some(Candidate {
