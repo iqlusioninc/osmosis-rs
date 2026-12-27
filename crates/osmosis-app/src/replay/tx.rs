@@ -3,6 +3,7 @@
 pub(super) mod amino;
 
 use anyhow::{Context as _, Result, ensure};
+use cosmos_sdk_store::auth;
 use ctypes::Header;
 use osmosis_state::{Changes, Store};
 use prost::Message;
@@ -107,7 +108,7 @@ pub(super) struct Authenticated {
 }
 
 fn base_account(store: &impl Store, address: &[u8]) -> Result<Account> {
-    let key = [&[1][..], address].concat();
+    let key = auth::account_key(address);
     let wrapper: Any = decode(&read(store, "acc", &key)?)?;
     ensure!(wrapper.type_url == BASE_ACCOUNT, "expected base account");
     let account: Account = decode(&wrapper.value)?;
@@ -155,7 +156,6 @@ pub(super) fn authenticate(
     let key: Vec<u8> = decode(&public.value)?;
     let pubkey = PublicKey::from_byte_array_compressed(key.as_slice().try_into()?)?;
     let address = Ripemd160::digest(Sha256::digest(&key)).to_vec();
-    let account_key = [&[1][..], &address].concat();
     let mut account = base_account(store, &address)?;
     ensure!(
         account.sequence == signer.sequence,
@@ -225,7 +225,10 @@ pub(super) fn authenticate(
         type_url: BASE_ACCOUNT.to_owned(),
         value: account.encode_to_vec(),
     };
-    changes.set("acc", account_key, wrapper.encode_to_vec());
+    // x/auth's IndexedMap.Set rewrites the unique index on every sequence
+    // update. Even the same address acquires the block's IAVL version.
+    changes.set("acc", auth::number_key(account.number), address.clone());
+    changes.set("acc", auth::account_key(&address), wrapper.encode_to_vec());
     // The Wasm keeper counts delivered transactions per height even if the
     // tx has no contract messages.
     let counter = [&header.height.to_be_bytes()[..], &count.to_be_bytes()].concat();

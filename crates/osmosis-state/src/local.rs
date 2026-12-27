@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Result, ensure};
-use kvdb::{BackendKind, DbOptions};
+use kvdb::{BackendKind, DbOptions, KvBackend};
 use multistore::{CommitId, PruningOptions, Store as MultiStore, StoreKind, StoreOptions};
 
 use crate::{Leaf, Neighbors, OrderedStore, STORES_V33, Store, View};
@@ -26,7 +27,7 @@ impl Local {
         }
     }
 
-    fn mount(dir: &Path, backend: BackendKind) -> Result<Self> {
+    fn database(dir: &Path, backend: BackendKind) -> Result<Arc<dyn KvBackend>> {
         let db = kvdb::open_backend(
             dir,
             NAME,
@@ -35,6 +36,10 @@ impl Local {
                 ..DbOptions::default()
             },
         )?;
+        Ok(db)
+    }
+
+    fn mount(db: Arc<dyn KvBackend>) -> Result<Self> {
         let mut store = MultiStore::open(db, Self::store_options());
         for name in STORES_V33 {
             store.mount_store(name, StoreKind::Iavl)?;
@@ -52,7 +57,13 @@ impl Local {
             anyhow::bail!("no supported application database in {}", dir.display());
         };
         ensure!(backends.next().is_none(), "multiple application databases");
-        let mut local = Self::mount(dir, backend)?;
+        Self::load(Self::database(dir, backend)?)
+    }
+
+    /// Load the latest commit from an already open, trusted database.
+    /// This checks the root metadata, not every stored key and value.
+    pub fn load(db: Arc<dyn KvBackend>) -> Result<Self> {
+        let mut local = Self::mount(db)?;
         let commit = local.store.load_latest_version()?;
         ensure!(commit.version > 0, "empty application database");
         ensure!(

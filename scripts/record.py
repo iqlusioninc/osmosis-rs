@@ -40,6 +40,11 @@ def query(store, key, height=None):
     return response
 
 
+def account_index(number, height):
+    """Record the unique index rewritten by x/auth on every sequence change."""
+    query("acc", b"accountNumber" + number.to_bytes(8, "big"), height)
+
+
 def state_entries(keys, height):
     """Read a compact set of store records, keeping absent keys distinct from empty bytes."""
     entries = []
@@ -231,11 +236,13 @@ def record_replay():
         query(name, key)
     for name, key in outputs + both:
         query(name, key, HEIGHT + 1)
+    account_index(3_762_650, HEIGHT + 1)
     dest = CRATE / f"tests/fixtures/replay-{HEIGHT}.json"
     dest.write_text(json.dumps(RESULTS, sort_keys=True, separators=(",", ":")) + "\n")
 
 
 def record_two_swaps():
+    account_index(4_734_971, HEIGHT + 1)
     # Legacy MsgSwapExactAmountIn routes with the same sender and pool.
     record_pool_3502("954c9f953ad86db9af59bad3c4e8cee597059955", (21_977_623, 21_977_711),
                      "2026-12-27T14:14:27.150655356")

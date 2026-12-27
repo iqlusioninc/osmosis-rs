@@ -27,6 +27,7 @@ def main():
         record.query("downtimedetector", b"last_block_timestamp", h)
     record.query("distribution", b"\x01", HEIGHT + 1)
     record.query("wasm", b"\x08", HEIGHT + 1)
+    record.account_index(4_712_997, HEIGHT + 1)
     dest = record.CRATE / f"tests/fixtures/bank-{HEIGHT}.json"
     dest.write_text(json.dumps(record.RESULTS, sort_keys=True, separators=(",", ":")) + "\n")
 

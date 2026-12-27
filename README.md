@@ -46,11 +46,18 @@ the sender’s key for the first time and credits a previously empty uosmo
 balance. Transfers, reward distribution and contract queries read both
 SDK integer balances and legacy protobuf coins. Transfers write the
 current integer format. The tests check transaction responses,
-new nonempty values and deletions against the next signed commitment.
+new nonempty values, including the account-number index, and deletions
+against the next signed commitment.
 Empty bank index entries are checked against their corresponding balance
 keys because ICS-23 membership verification requires a nonempty value.
-Replaying on a full local database also checks the shape of all 39 IAVL
-trees and includes the empty values in the app hash.
+The full transition test for block 79,255,002 uses the database records
+read during replay on a restored snapshot. It computes the app hash from
+all 39 IAVL trees, checks the next signed header and commits in memory.
+The signed root is
+`177426EEBC8D35BE4256F13EA31BA4EE528B6FCA9181E5111CE40DC3D6901200`.
+Omitting the account-number index or empty validator updates changes the
+root even when those values are unchanged. Altering an empty bank index
+also prevents the candidate from being saved.
 
 The four blocks from 79,255,658 through 79,255,661 provide another replay
 case. Each transition reads the same proven parent at 79,255,657 plus the
@@ -375,6 +382,19 @@ python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_exact_out.py https://rpc.osmosis.zone
 python3 scripts/record_rewards.py https://rpc.osmosis.zone
 python3 scripts/record_withdraw.py https://rpc.osmosis.zone
+```
+
+To regenerate the small local database fixture from a freshly restored
+RocksDB database at height 79,255,001, run the following from the repository
+root. The example reads the database and the recorded blocks. It emits
+only the parent records accessed during successful replay. These are
+trusted test inputs tied to the pinned IAVL storage format, insufficient
+for general queries or for continuing along the chain.
+
+```sh
+cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb \
+  --example record_parent -- osmosis-state > parent.json
+cmp parent.json crates/osmosis-verify/tests/fixtures/parent-79255001.json
 ```
 
 ## License

@@ -77,10 +77,18 @@ fn check_writes(
     store_count: usize,
 ) -> Result<()> {
     let mut stores = std::collections::BTreeSet::new();
+    let mut wrote_updates = false;
     let mut indices = std::collections::BTreeSet::new();
     let mut balances = std::collections::BTreeSet::new();
     for (name, key, changed) in changes.iter() {
         stores.insert(name);
+        if name == "staking" && key == [0x61] {
+            // A stable validator set yields an empty ValidatorUpdates.
+            // As with bank indices, the IAVL test covers the empty leaf.
+            assert_eq!(changed, Some(&[][..]));
+            wrote_updates = true;
+            continue;
+        }
         if name == "bank" && key.first() == Some(&3) {
             // ICS-23 does not accept empty values as membership proofs.
             // Check each index against its corresponding proven balance.
@@ -100,6 +108,7 @@ fn check_writes(
             balances.insert((balance_index(key), changed.is_some()));
         }
     }
+    assert_eq!(wrote_updates, stores.contains("staking"));
     assert_eq!(indices, balances);
     assert_eq!(indices.len(), index_count);
     assert_eq!(changes.iter().count(), count);
@@ -126,7 +135,7 @@ fn matches_transaction_response_and_every_proposed_write() -> Result<()> {
     wrong_limit[0].gas_wanted += 1;
     assert!(transition.check_results(&wrong_limit).is_err());
     let after = State::new(&rpc, &next);
-    check_writes(&transition.changes, &after, 29, 7, 10)
+    check_writes(&transition.changes, &after, 31, 7, 10)
 }
 
 #[test]
@@ -177,7 +186,7 @@ fn two_sequential_legacy_swaps_then_an_empty_block() -> Result<()> {
     assert_eq!(swaps.txs, 2);
     let pair = replay::execute(&parent, swaps.block(), swaps.previous_validators())?;
     pair.check_results(empty.previous_results())?;
-    check_writes(&pair.changes, &before, 31, 8, 10)?;
+    check_writes(&pair.changes, &before, 33, 8, 10)?;
     let mut reversed = swaps.block().clone();
     reversed.data.txs.reverse();
     let error = replay::execute(&parent, &reversed, swaps.previous_validators())
@@ -187,16 +196,7 @@ fn two_sequential_legacy_swaps_then_an_empty_block() -> Result<()> {
     let after = State::new(&source, &next);
     let transition = replay::execute(&before, empty.block(), empty.previous_validators())?;
     transition.check_results(next.previous_results())?;
-    assert_eq!(transition.changes.iter().count(), 4);
-    for (name, key, value) in transition.changes.iter() {
-        assert_eq!(
-            after.get(name, key)?.as_deref(),
-            value,
-            "{name} {}",
-            hex::encode(key)
-        );
-    }
-    Ok(())
+    check_writes(&transition.changes, &after, 5, 0, 3)
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()>
     let after = State::new(&rpc, &next);
     let transition = replay::execute(&parent, block.block(), block.previous_validators())?;
     transition.check_results(next.previous_results())?;
-    check_writes(&transition.changes, &after, 12, 3, 6)?;
+    check_writes(&transition.changes, &after, 14, 3, 6)?;
     let recipient = hex::decode("02142584d335c1e3504aff2ef6c3dc9709e92d5d97e3756f736d6f")?;
     assert_eq!(parent.get("bank", &recipient)?, None);
     assert_eq!(after.get("bank", &recipient)?, Some(b"20000000".to_vec()));
@@ -277,9 +277,9 @@ fn four_consecutive_swaps_use_one_parent_and_their_own_writes() -> Result<()> {
         result.check_results(successor.previous_results())?;
         let observed = State::new(&rpc, successor);
         let (count, indices) = if block.height() == START + 2 {
-            (29, 7)
+            (31, 7)
         } else {
-            (26, 6)
+            (28, 6)
         };
         check_writes(&result.changes, &observed, count, indices, 10)?;
         writes.extend(result.changes);
@@ -360,9 +360,9 @@ fn tendermint_clients_advance_and_prune_expired_consensus_states() -> Result<()>
         result.check_results(next.previous_results())?;
         let observed = State::new(&rpc, &next);
         let (count, stores) = if height == 79_255_004 {
-            (21, 8)
+            (23, 8)
         } else {
-            (19, 7)
+            (21, 7)
         };
         check_writes(&result.changes, &observed, count, 2, stores)?;
         let deleted = result
@@ -409,7 +409,7 @@ fn exact_output_matches_the_gamm_response_and_net_volume() -> Result<()> {
     let result = replay::execute(&state, block.block(), block.previous_validators())?;
     result.check_results(next.previous_results())?;
     let after = State::new(&rpc, &next);
-    check_writes(&result.changes, &after, 31, 8, 10)
+    check_writes(&result.changes, &after, 33, 8, 10)
 }
 
 #[test]
@@ -439,7 +439,7 @@ fn distributes_fees_over_the_previous_validator_set() -> Result<()> {
             .count(),
         92
     );
-    check_writes(changes, &after, 99, 2, 4)
+    check_writes(changes, &after, 100, 2, 4)
 }
 
 #[test]
@@ -469,7 +469,7 @@ fn withdraws_from_two_validators_in_message_order() -> Result<()> {
             .count(),
         2
     );
-    check_writes(changes, &after, 25, 3, 6)
+    check_writes(changes, &after, 27, 3, 6)
 }
 
 fn return_headers() -> Result<(Recording, Verified, Verified)> {
@@ -604,5 +604,71 @@ fn protocol_search_uses_the_proven_parent_before_the_user_swap() -> Result<()> {
     before.retain(|k, _| !(k.contains("/gamm/") && k.contains("0x02000000000000053b&")));
     assert_eq!(before.len() + 1, count);
     assert!(protorev::search(&State::new(&rpc, &block), &hops, &step, 5).is_err());
+    Ok(())
+}
+
+#[test]
+fn recomputes_and_commits_the_mainnet_app_hash() -> Result<()> {
+    use kvdb::{KvBackend as _, MemBackend, WriteBatch};
+    use osmosis_state::Local;
+    use std::{collections::BTreeMap, sync::Arc};
+
+    // Sparse, trusted local fixture. It contains parent records only.
+    // Missing child nodes are errors, never supplied by post-state proofs.
+    let data: BTreeMap<String, String> =
+        serde_json::from_str(include_str!("fixtures/parent-79255001.json"))?;
+    let mut batch = WriteBatch::new();
+    for (k, v) in data {
+        batch.put(hex::decode(k)?, hex::decode(v)?);
+    }
+    let db = Arc::new(MemBackend::new());
+    db.write(batch)?;
+    let (block, next) = Recording::load()?.pair()?;
+    let mut parent = Local::load(db.clone())?;
+    let before = parent.commit_id()?;
+    assert_eq!(before.version, HEIGHT);
+    assert_eq!(before.hash, block.app_hash());
+    let transition = replay::execute(&parent, block.block(), block.previous_validators())?;
+    transition.check_results(next.previous_results())?;
+    let mut changes = transition.changes;
+
+    // Rewriting the same bytes changes the version of each IAVL leaf.
+    // Dropping either write must invalidate the transition.
+    for (store, prefix) in [("staking", &[0x61][..]), ("acc", &b"accountNumber"[..])] {
+        let mut incomplete = osmosis_state::Changes::default();
+        for (s, k, value) in changes.iter() {
+            if s == store && k.starts_with(prefix) {
+                continue;
+            }
+            match value {
+                Some(bytes) => incomplete.set(s, k.to_vec(), bytes.to_vec()),
+                None => incomplete.remove(s, k.to_vec()),
+            }
+        }
+        assert_eq!(incomplete.iter().count() + 1, changes.iter().count());
+        let missing = parent.prepare(block.height(), block.app_hash(), &incomplete)?;
+        assert_ne!(missing.hash()?, next.app_hash(), "omitted {store} write");
+    }
+
+    // Empty bank-index values are part of the hash too. Changing one
+    // must prevent persistence even if every balance is correct.
+    let key = changes
+        .iter()
+        .find(|(s, key, _)| *s == "bank" && key.first() == Some(&3))
+        .context("empty bank index")?
+        .1
+        .to_vec();
+    changes.set("bank", key.clone(), vec![1]);
+    let damaged = parent.prepare(block.height(), block.app_hash(), &changes)?;
+    assert_ne!(damaged.hash()?, next.app_hash());
+    assert!(damaged.commit(next.app_hash()).is_err());
+    assert_eq!(parent.commit_id()?, before);
+    changes.set("bank", key, Vec::new());
+    let candidate = parent.prepare(block.height(), block.app_hash(), &changes)?;
+    assert_eq!(candidate.hash()?, next.app_hash());
+    let id = candidate.commit(next.app_hash())?;
+    assert_eq!(id.version, HEIGHT + 1);
+    assert_eq!(id.hash, next.app_hash());
+    assert_eq!(Local::load(db)?.commit_id()?, id);
     Ok(())
 }

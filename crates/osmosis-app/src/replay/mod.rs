@@ -178,6 +178,13 @@ fn execute_inner(
         });
     }
 
+    // The supported blocks have a stable validator set. x/staking still
+    // stores the empty ValidatorUpdates protobuf at EndBlock.
+    changes.set(
+        "staking",
+        cosmos_sdk_store::staking::VALIDATOR_UPDATES.to_vec(),
+        Vec::new(),
+    );
     // TWAP's EndBlock writes once per pool at its final price.
     for prices in touched.into_values() {
         twap::update(store, &mut changes, &block.header, prices)?;

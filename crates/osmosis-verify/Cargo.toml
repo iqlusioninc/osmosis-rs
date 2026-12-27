@@ -22,5 +22,6 @@ osmosis-state.workspace = true
 [dev-dependencies]
 base64.workspace = true
 hex.workspace = true
+kvdb.workspace = true
 osmosis-app.workspace = true
 serde_json.workspace = true
