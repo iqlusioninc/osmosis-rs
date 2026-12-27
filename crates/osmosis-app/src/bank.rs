@@ -54,6 +54,17 @@ pub fn balance(store: &(impl Store + ?Sized), owner: &str, denom: &str) -> Resul
     }
 }
 
+/// Total bank supply for a base denomination. An absent supply key
+/// represents zero, including after the last voucher is burned.
+pub fn supply(store: &(impl Store + ?Sized), denom: &str) -> Result<Int> {
+    validate_denom(denom)?;
+    let key = [&[0][..], denom.as_bytes()].concat();
+    match store.get("bank", &key)? {
+        Some(raw) => amount(&raw),
+        None => Ok(Int::zero()),
+    }
+}
+
 /// The v33 SDK's BalanceValueCodec also reads pre-migration Coin
 /// values. The denomination comes from the key in either encoding.
 /// Keep this fallback local to stored balances, never transaction amounts.

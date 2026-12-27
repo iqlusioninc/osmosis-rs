@@ -194,3 +194,39 @@ fn bank_query_reads_a_legacy_coin_with_the_denom_from_the_key() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn bank_and_stargate_supply_return_the_same_go_coin_bytes() -> Result<()> {
+    let mut state = State::default();
+    state.0.insert(
+        ("bank".into(), b"\x00uosmo".to_vec()),
+        b"845203111893063".to_vec(),
+    );
+    let mut host = Host::new(&state, &[0x55; 32], false);
+    for request in [
+        &br#"{"bank":{"supply":{"denom":"uosmo"}}}"#[..],
+        // Base64 of the protobuf string field containing uosmo.
+        &br#"{"stargate":{"path":"/cosmos.bank.v1beta1.Query/SupplyOf","data":"CgV1b3Ntbw=="}}"#[..],
+    ] {
+        let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(value)) =
+            host.query(request)?
+        else {
+            bail!("supply query failed")
+        };
+        assert_eq!(
+            value.as_slice(),
+            br#"{"amount":{"denom":"uosmo","amount":"845203111893063"}}"#
+        );
+    }
+    assert!(
+        host.query(br#"{"stargate":{"path":"/cosmos.bank.v1beta1.Query/SupplyOf","data":"CgU="}}"#)
+            .is_err()
+    );
+    assert!(
+        host.query(
+            br#"{"stargate":{"path":"/cosmos.bank.v1beta1.Query/Balance","data":"CgV1b3Ntbw=="}}"#
+        )
+        .is_err()
+    );
+    Ok(())
+}

@@ -1,7 +1,7 @@
 //! Offline osmosis-1 conformance cases recorded by scripts/record.py.
 
 use anyhow::{Context as _, Result};
-use osmosis_app::{fees, pools};
+use osmosis_app::{bank, fees, pools};
 use osmosis_state::OrderedStore as _;
 use osmosis_verify::chain::{Config, Follower, Time};
 use osmosis_verify::source::Source;
@@ -309,5 +309,27 @@ fn osmosis_uses_its_own_trust_interval_and_result_height() -> Result<()> {
     assert!(err.to_string().contains("results height"));
     assert_eq!(follower.trusted_header()?.height, HEIGHT);
     follower.advance(&Recorded::load()?, NOW)?;
+    Ok(())
+}
+
+#[test]
+fn bank_supply_checks_the_commitment_for_issued_and_missing_denominations() -> Result<()> {
+    let mut rpc = Recorded::load()?;
+    let supplies: serde_json::Map<String, Value> =
+        serde_json::from_str(include_str!("fixtures/supply-79256000.json"))?;
+    rpc.0.as_object_mut().context("recording")?.extend(supplies);
+    let block = rpc.start()?.advance(&rpc, NOW)?;
+    let state = State::new(&rpc, &block);
+    assert_eq!(
+        bank::supply(&state, "uosmo")?.to_string(),
+        "845203111893063"
+    );
+    let atom = "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2";
+    assert_eq!(bank::supply(&state, atom)?.to_string(), "3679045646027");
+    assert!(bank::supply(&state, "unknown")?.is_zero());
+    let path =
+        "/abci_query?path=%22/store/bank/key%22&data=0x00756f736d6f&height=79256000&prove=true";
+    rpc.0[path]["response"]["value"] = json!("MA==");
+    assert!(bank::supply(&State::new(&rpc, &block), "uosmo").is_err());
     Ok(())
 }
