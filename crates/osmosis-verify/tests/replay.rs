@@ -374,3 +374,20 @@ fn tendermint_clients_advance_and_prune_expired_consensus_states() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+fn exact_output_matches_the_gamm_response_and_net_volume() -> Result<()> {
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "fixtures/exact-out-79255042.json"
+    ))?);
+    let anchor = hex::decode("46453CC34C5C37719C87F441D60FA27425BC9647AB048B91256BB723EC0D036F")?;
+    let mut follower = Follower::new(&rpc, 79_255_042, &anchor, Config::default())?;
+    let block = follower.advance(&rpc, NOW)?;
+    let next = follower.advance(&rpc, NOW)?;
+    let restricted = Before(&rpc, 79_255_042);
+    let state = State::new(&restricted, &block);
+    let result = replay::execute(&state, block.block(), block.previous_validators())?;
+    result.check_results(next.previous_results())?;
+    let after = State::new(&rpc, &next);
+    check_writes(&result.changes, &after, 31, 8, 10)
+}

@@ -104,7 +104,12 @@ pub fn execute(
                         &mut writes,
                     )?,
                     send::MSG_SEND => send::apply(&parent, &tx, &message.value, &mut writes)?,
-                    swaps::EXACT_IN | swaps::GAMM_EXACT_IN | swaps::SPLIT_IN => swaps::apply(
+                    swaps::EXACT_IN
+                    | swaps::GAMM_EXACT_IN
+                    | swaps::SPLIT_IN
+                    | swaps::EXACT_OUT
+                    | swaps::GAMM_EXACT_OUT
+                    | swaps::SPLIT_OUT => swaps::apply(
                         &parent,
                         &block.header,
                         &tx,
