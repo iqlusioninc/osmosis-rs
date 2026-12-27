@@ -33,7 +33,7 @@ snapshots = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f8
 math = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 celestia-proto = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 sdk = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
-gaia-verify = { git = "https://github.com/iqlusioninc/gaia-rs", rev = "025e276e36a72ad30f013546cc8c84628d99e1a0" }
+gaia-verify = { git = "https://github.com/iqlusioninc/gaia-rs", rev = "a7a9f9c3545c30ca3a633469ce6fcacbfcbc88f1" }
 osmosis-state = { path = "crates/osmosis-state" }
 osmosis-app = { path = "crates/osmosis-app" }
 osmosis-verify = { path = "crates/osmosis-verify" }

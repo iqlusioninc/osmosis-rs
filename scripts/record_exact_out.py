@@ -22,7 +22,7 @@ def main():
         path = next(reversed(record.RESULTS))
         return base64.b64decode(record.RESULTS[path]["response"]["value"] or "")
 
-    validators = record.RESULTS[f"/validators?height={HEIGHT}&page=1&per_page=100"]
+    validators = record.validators_at(HEIGHT)
     record_slashing.collect(HEIGHT, 1, read, validators)
     dest = record.CRATE / f"tests/fixtures/exact-out-{HEIGHT}.json"
     dest.write_text(json.dumps(record.RESULTS, sort_keys=True, separators=(",", ":")) + "\n")

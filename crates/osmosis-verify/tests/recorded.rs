@@ -159,6 +159,42 @@ fn invalid_validators_or_consensus_params_do_not_advance_trust() -> Result<()> {
 }
 
 #[test]
+fn validator_pages_and_consensus_parameters_belong_to_the_requested_height() -> Result<()> {
+    let mut rpc = Recorded::load()?;
+    let mut follower = rpc.start()?;
+    let validators = "/validators?height=79256001&page=1&per_page=100";
+    let params = "/consensus_params?height=79256001";
+    for (path, field, bad) in [
+        (validators, "block_height", json!(HEIGHT)),
+        (validators, "count", json!("29")),
+        (validators, "total", json!("29")),
+        (params, "block_height", json!(HEIGHT)),
+    ] {
+        let original = std::mem::replace(&mut rpc.0[path][field], bad);
+        assert!(follower.advance(&rpc, NOW).is_err(), "{path} {field}");
+        assert_eq!(follower.trusted_header()?.height, HEIGHT);
+        rpc.0[path][field] = original;
+    }
+
+    // A proxy can serve smaller complete pages. Split the same signed
+    // validator set and keep the original order.
+    let second = "/validators?height=79256001&page=2&per_page=100";
+    let tail = rpc.0[validators]["validators"]
+        .as_array_mut()
+        .context("validators")?
+        .split_off(15);
+    rpc.0[validators]["count"] = json!(15);
+    rpc.0[second] = rpc.0[validators].clone();
+    rpc.0[second]["validators"] = json!(tail);
+    rpc.0[second]["total"] = json!("31");
+    assert!(follower.advance(&rpc, NOW).is_err());
+    assert_eq!(follower.trusted_header()?.height, HEIGHT);
+    rpc.0[second]["total"] = json!("30");
+    assert_eq!(follower.advance(&rpc, NOW)?.height(), HEIGHT + 1);
+    Ok(())
+}
+
+#[test]
 fn changed_block_or_results_do_not_advance_trust() -> Result<()> {
     let good = Recorded::load()?;
     let mut bad = Recorded::load()?;

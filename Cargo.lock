@@ -1453,7 +1453,7 @@ dependencies = [
 [[package]]
 name = "gaia-verify"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/gaia-rs?rev=025e276e36a72ad30f013546cc8c84628d99e1a0#025e276e36a72ad30f013546cc8c84628d99e1a0"
+source = "git+https://github.com/iqlusioninc/gaia-rs?rev=a7a9f9c3545c30ca3a633469ce6fcacbfcbc88f1#a7a9f9c3545c30ca3a633469ce6fcacbfcbc88f1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

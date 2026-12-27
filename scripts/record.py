@@ -65,18 +65,44 @@ def record_go_queries():
     dest.write_text(json.dumps(results, indent=2) + "\n")
 
 
+def validators_at(height):
+    """Keep raw RPC pages in RESULTS and use the whole set for proof recording."""
+    validators = []
+    total = None
+    for page in range(1, 101):
+        path = f"/validators?height={height}&page={page}&per_page=100"
+        data = RESULTS[path] if path in RESULTS else fetch(path)
+        if int(data["block_height"]) != height:
+            raise ValueError(f"wrong validator height on page {page}")
+        if total is None:
+            total = int(data["total"])
+        if not 1 <= total <= 10_000 or int(data["total"]) != total:
+            raise ValueError(f"invalid validator total on page {page}")
+        entries = data["validators"]
+        count = int(data["count"])
+        if (not isinstance(entries, list) or count != len(entries)
+                or not 1 <= count <= min(100, total - len(validators))):
+            raise ValueError(f"invalid validator count on page {page}")
+        validators.extend(entries)
+        if len(validators) == total:
+            return validators
+    raise ValueError("incomplete validator set")
+
+
+def record_params(height):
+    if int(fetch(f"/consensus_params?height={height}")["block_height"]) != height:
+        raise ValueError("wrong consensus params height")
+
+
 def record_chain(count=2):
     for h in range(HEIGHT, HEIGHT + count + 1):
         signed = fetch(f"/commit?height={h}")["signed_header"]
         if h == HEIGHT and signed["commit"]["block_id"]["hash"] != HASH:
             raise ValueError("unexpected checkpoint")
-        for page in range(1, 101):
-            data = fetch(f"/validators?height={h}&page={page}&per_page=100")
-            if page * 100 >= int(data["total"]):
-                break
+        validators_at(h)
         if h > HEIGHT:
             fetch(f"/block?height={h}")
-            fetch(f"/consensus_params?height={h}")
+            record_params(h)
             path = f"/block_results?height={h - 1}"
             answer = fetch(path)
             if int(answer["height"]) != h - 1:
@@ -260,12 +286,9 @@ def record_pool_3502(signer, ticks, timestamp):
 def record_following_empty_block():
     height = HEIGHT + 2
     fetch(f"/commit?height={height + 1}")
-    for page in range(1, 101):
-        data = fetch(f"/validators?height={height + 1}&page={page}&per_page=100")
-        if page * 100 >= int(data["total"]):
-            break
+    validators_at(height + 1)
     fetch(f"/block?height={height + 1}")
-    fetch(f"/consensus_params?height={height + 1}")
+    record_params(height + 1)
     path = f"/block_results?height={height}"
     answer = fetch(path)
     if int(answer["height"]) != height:
