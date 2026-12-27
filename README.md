@@ -167,9 +167,11 @@ checksums in the restored state. The output path must be new. Keep enough
 disk space for both the input dump and the resulting database.
 
 The SDK reader in `celestia-rs` handles the format-3 framing and checks
-the compressed stream. The `gaia-verify` library validates ABCI responses
-and store proofs. Osmosis supplies its own trusted header, expected stores
-and code inventory. Linux and macOS use an exclusive rename to publish the
+the compressed stream. Gaia's offline importer restores the IAVL trees,
+matches both code inventories and recomputes the app hash after reopening
+the staged database. Osmosis supplies the v33 store names, cache settings
+and trusted root. The `gaia-verify` library validates ABCI responses
+and store proofs. Linux and macOS use an exclusive rename to publish the
 database, so a directory created during restore is preserved.
 
 Subsequent `--state` queries use a trusted local directory and make no
@@ -326,7 +328,7 @@ CometBFT types, light verification and SDK integer and decimal arithmetic.
 Osmosis pins a single upstream Celestia revision for application state,
 arithmetic and verification. Client and packet keys come from the
 standalone [IBC helpers](https://github.com/celestiaorg/celestia-rs/pull/1183).
-The workspace patch keeps those helpers and Gaia's verifier on the same
+The workspace patch keeps those helpers and both Gaia libraries on the same
 generated types without pulling in the Hub application registry.
 
 The offline checkpoints matched both `rpc.osmosis.zone` and

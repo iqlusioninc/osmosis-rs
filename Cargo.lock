@@ -1451,6 +1451,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "gaia-state"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/gaia-rs?rev=636acce536748d006ca448a9823dde5d78b78748#636acce536748d006ca448a9823dde5d78b78748"
+dependencies = [
+ "anyhow",
+ "hex",
+ "iavl",
+ "kvdb",
+ "multistore",
+ "prost-gostr",
+ "rustix",
+ "sha2 0.10.9",
+ "snapshots",
+ "tempfile",
+]
+
+[[package]]
 name = "gaia-verify"
 version = "0.1.0"
 source = "git+https://github.com/iqlusioninc/gaia-rs?rev=a7a9f9c3545c30ca3a633469ce6fcacbfcbc88f1#a7a9f9c3545c30ca3a633469ce6fcacbfcbc88f1"
@@ -2425,12 +2442,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "flate2",
+ "gaia-state",
  "hex",
- "iavl",
  "kvdb",
  "multistore",
  "prost 0.13.5",
- "rustix",
  "sha2 0.10.9",
  "snapshots",
  "tempfile",
