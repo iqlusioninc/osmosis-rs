@@ -23,16 +23,16 @@ panic = "warn"
 
 [workspace.dependencies]
 # One revision supplies the RPC, proof, SDK and persistent store types.
-ctypes = { git = "https://github.com/celestiaorg/celestia-rs", rev = "6851dfadb63cb4bfa5d2c59504e4b12ac737332f" }
-light = { git = "https://github.com/celestiaorg/celestia-rs", rev = "6851dfadb63cb4bfa5d2c59504e4b12ac737332f" }
+ctypes = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
+light = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 # Use the shared SDK dump reader and bounded IAVL importer.
-iavl = { git = "https://github.com/celestiaorg/celestia-rs", rev = "6851dfadb63cb4bfa5d2c59504e4b12ac737332f" }
-kvdb = { git = "https://github.com/celestiaorg/celestia-rs", rev = "6851dfadb63cb4bfa5d2c59504e4b12ac737332f" }
-multistore = { git = "https://github.com/celestiaorg/celestia-rs", rev = "6851dfadb63cb4bfa5d2c59504e4b12ac737332f" }
-snapshots = { git = "https://github.com/celestiaorg/celestia-rs", rev = "6851dfadb63cb4bfa5d2c59504e4b12ac737332f" }
-math = { git = "https://github.com/celestiaorg/celestia-rs", rev = "6851dfadb63cb4bfa5d2c59504e4b12ac737332f" }
-celestia-proto = { git = "https://github.com/celestiaorg/celestia-rs", rev = "6851dfadb63cb4bfa5d2c59504e4b12ac737332f" }
-sdk = { git = "https://github.com/celestiaorg/celestia-rs", rev = "6851dfadb63cb4bfa5d2c59504e4b12ac737332f" }
+iavl = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
+kvdb = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
+multistore = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
+snapshots = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
+math = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
+celestia-proto = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
+sdk = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 gaia-verify = { git = "https://github.com/iqlusioninc/gaia-rs", rev = "025e276e36a72ad30f013546cc8c84628d99e1a0" }
 osmosis-state = { path = "crates/osmosis-state" }
 osmosis-app = { path = "crates/osmosis-app" }
@@ -65,7 +65,7 @@ tempfile = "3"
 # Gaia uses a Celestia fork for its application registry. Its verifier
 # only needs upstream types. Keep one implementation of each in this build.
 [patch."https://github.com/zmanian/celestia-rs"]
-ctypes = { git = "https://github.com/celestiaorg/celestia-rs", rev = "6851dfadb63cb4bfa5d2c59504e4b12ac737332f" }
-ics23-proofs = { git = "https://github.com/celestiaorg/celestia-rs", rev = "6851dfadb63cb4bfa5d2c59504e4b12ac737332f" }
-light = { git = "https://github.com/celestiaorg/celestia-rs", rev = "6851dfadb63cb4bfa5d2c59504e4b12ac737332f" }
-multistore = { git = "https://github.com/celestiaorg/celestia-rs", rev = "6851dfadb63cb4bfa5d2c59504e4b12ac737332f" }
+ctypes = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
+ics23-proofs = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
+light = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
+multistore = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }

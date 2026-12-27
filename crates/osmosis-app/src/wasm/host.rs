@@ -58,6 +58,10 @@ impl<'a> Host<'a> {
         }
     }
 
+    pub(super) fn bytes_used(&self) -> usize {
+        MAX_HOST_BYTES - self.remaining_bytes
+    }
+
     pub(super) fn charge(&mut self, bytes: usize) -> Result<()> {
         ensure!(self.failed.is_none(), "contract host already failed");
         self.remaining_calls = self

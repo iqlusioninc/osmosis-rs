@@ -243,12 +243,21 @@ fn main() -> Result<()> {
                     "database must match the verified parent state at {}",
                     current.height() - 1
                 );
+                #[cfg(feature = "wasm")]
+                let transition = osmosis_app::replay::execute_with_contracts(
+                    &local,
+                    current.block(),
+                    current.previous_validators(),
+                    &database,
+                );
+                #[cfg(not(feature = "wasm"))]
                 let transition = osmosis_app::replay::execute(
                     &local,
                     current.block(),
                     current.previous_validators(),
-                )
-                .with_context(|| format!("executing block {}", current.height()))?;
+                );
+                let transition =
+                    transition.with_context(|| format!("executing block {}", current.height()))?;
                 let next = follower.advance(&rpc, now())?;
                 transition.check_results(next.previous_results())?;
                 let candidate =

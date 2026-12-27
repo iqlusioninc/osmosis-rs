@@ -115,3 +115,61 @@ fn query_cannot_write_or_escape_its_prefix() -> Result<()> {
     assert_eq!(host.changes.iter().count(), 0);
     Ok(())
 }
+
+#[test]
+fn contract_writes_stay_in_the_candidate_and_are_visible_to_later_calls() -> Result<()> {
+    use cosmwasm_std::MessageInfo;
+    let temp = tempfile::tempdir()?;
+    // "r" holds the reply and "k" the location to update.
+    let text = CONTRACT.replace(
+        "(memory (export",
+        r#"(import "env" "db_write" (func $write (param i32 i32)))
+        (data (i32.const 32) "\41\00\00\00\01\00\00\00\01\00\00\00")
+        (data (i32.const 65) "r")
+        (func (export "execute") (param i32 i32 i32) (result i32)
+            (call $write (i32.const 16) (i32.const 32))
+            (call $read (i32.const 32)))
+        (memory (export"#,
+    );
+    let bin = wat::parse_str(text)?;
+    let checksum = Sha256::digest(&bin).to_vec();
+    let dir = temp.path().join("wasm");
+    std::fs::create_dir(&dir)?;
+    std::fs::write(dir.join(hex::encode(&checksum)), bin)?;
+    let mut state = State::default();
+    let contract = "osmo1terperqs85x46axyye3k533894m8ute577tnju";
+    let addr = address(contract)?;
+    state.0.insert(
+        ("wasm".into(), [&[2][..], &addr].concat()),
+        Contract { code_id: 9 }.encode_to_vec(),
+    );
+    state.0.insert(
+        ("wasm".into(), [&[1][..], &9u64.to_be_bytes()].concat()),
+        Code { checksum }.encode_to_vec(),
+    );
+    let raw = br#"{"ok":{"messages":[],"attributes":[],"events":[],"data":"AQI="}}"#;
+    state.0.insert(
+        ("wasm".into(), [&[3][..], &addr, b"r"].concat()),
+        raw.to_vec(),
+    );
+    let header = ctypes::Header {
+        height: 7,
+        chain_id: "osmosis-1".to_owned(),
+        time: ctypes::Time::from_unix(1_798_380_001, 34),
+        ..Default::default()
+    };
+    let mut vm = Runtime::new(temp.path(), &header)?;
+    let info = MessageInfo {
+        sender: Addr::unchecked(contract),
+        funds: vec![],
+    };
+    let (changes, response) = vm.dispatch(&state, 0, contract, Some(info), b"{}")?;
+    assert_eq!(response.data.context("missing reply")?.as_slice(), [1, 2]);
+    let key = [&[3][..], &addr, b"k"].concat();
+    assert_eq!(changes.iter().count(), 1);
+    assert_eq!(state.get("wasm", &key)?, None);
+    let candidate = changes.overlay(&state);
+    assert_eq!(candidate.get("wasm", &key)?, Some(b"r".to_vec()));
+    assert_eq!(candidate.get("wasm", b"k")?, None);
+    Ok(())
+}
