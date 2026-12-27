@@ -55,6 +55,7 @@ def main():
             for period in (start, end - 1, end):
                 read("distribution", b"\x05\x14" + operator + period.to_bytes(8, "little"), h)
 
+    record.account_index(4_703_598, HEIGHT + 1)
     dest = record.CRATE / f"tests/fixtures/withdraw-{HEIGHT}.json"
     dest.write_text(json.dumps(record.RESULTS, sort_keys=True, separators=(",", ":")) + "\n")
 

@@ -68,7 +68,7 @@ struct HistoricalInfo {
 }
 
 fn history_key(height: i64) -> Vec<u8> {
-    [&[0x50][..], &height.to_be_bytes()].concat()
+    cosmos_sdk_store::staking::historical_info(crate::SDK_VERSION.store_layout(), height)
 }
 
 fn history(store: &impl Store, header: &Header, changes: &mut Changes) -> Result<()> {

@@ -46,8 +46,10 @@ def main():
         ("concentratedliquidity", b"\x01" + (1093).to_bytes(8, "big")
          + b"\x06" + (9_553_496).to_bytes(8, "big") + b"\x00"),
     }
+    numbers = (3_762_650, 3_101_999, 3_762_650, 4_706_386)
     for height, (pool, token, sender_hex) in enumerate(BLOCKS, HEIGHT + 1):
         sender = bytes.fromhex(sender_hex)
+        record.account_index(numbers[height - HEIGHT - 1], height)
         header = record.RESULTS[f"/block?height={height}"]["block"]["header"]
         timestamp = header["time"].removesuffix("Z").encode()
         pair = token + b"|uosmo"

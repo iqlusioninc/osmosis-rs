@@ -24,6 +24,7 @@ def main():
 
     validators = record.validators_at(HEIGHT)
     record_slashing.collect(HEIGHT, 1, read, validators)
+    record.account_index(4_731_546, HEIGHT + 1)
     dest = record.CRATE / f"tests/fixtures/exact-out-{HEIGHT}.json"
     dest.write_text(json.dumps(record.RESULTS, sort_keys=True, separators=(",", ":")) + "\n")
 
