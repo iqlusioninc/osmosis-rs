@@ -1,5 +1,6 @@
 """Record the public osmosis-1 RPC responses used in the offline tests."""
 
+import base64
 import json
 from pathlib import Path
 import re
@@ -36,6 +37,20 @@ def query(store, key, height=None):
     response = fetch(path)["response"]
     if response["code"] or not response["proofOps"]:
         raise ValueError((path, response["log"]))
+    return response
+
+
+def state_entries(keys, height):
+    """Read a compact set of store records, keeping absent keys distinct from empty bytes."""
+    entries = []
+    for store, key in keys:
+        response = query(store, key, height)
+        if int(response["height"]) != height or base64.b64decode(response["key"]) != key:
+            raise ValueError("wrong state key or height")
+        raw = response["value"]
+        value = None if raw is None else base64.b64decode(raw, validate=True).hex()
+        entries.append([store, key.hex(), value])
+    return entries
 
 
 def go_query(query_path):

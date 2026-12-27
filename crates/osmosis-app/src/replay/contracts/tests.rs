@@ -2,6 +2,8 @@
 //! state come from the parent height. Model the preceding transfer into
 //! the adapter, then dispatch the native swap it requests.
 
+mod transfer;
+
 use super::*;
 use crate::bank;
 use crate::fees::Int;
@@ -14,6 +16,7 @@ const INPUT: &str =
 const HOP: &str = "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4";
 const OUTPUT: &str = "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2";
 
+#[derive(serde::Deserialize)]
 struct Parent(Vec<(String, String, Option<String>)>);
 
 impl Store for Parent {

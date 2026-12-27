@@ -1,0 +1,248 @@
+//! Return a traced ICS-20 voucher from an existing contract. Osmosis calls
+//! its rate limiter with the original packet after the burn, then strips
+//! the local hook before IBC commits the packet. No VM code is trusted to
+//! choose the debit account or the rate limiter's contract address.
+
+use anyhow::{Context as _, Result, bail, ensure};
+use celestia_proto::{
+    capability::v1::CapabilityOwners,
+    ibc::{
+        applications::transfer::v1::{DenomTrace, MsgTransfer, MsgTransferResponse, Params},
+        core::{
+            channel::v1::{Channel, Counterparty, Order, Packet, State},
+            connection::v1::{ConnectionEnd, State as ConnectionState},
+        },
+    },
+};
+use ctypes::Time;
+use ibc_types::{height, host, packet, transfer};
+use osmosis_state::{Changes, Store};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{Any, CLIENT, Client, Consensus, STORE, decode, nanos, read};
+use crate::{bank, codec::amount, fees::validate_denom};
+
+const PORT: &str = transfer::PORT_ID;
+const HOOKS: &str = "hooks-for-ibc";
+const MAX_CAPABILITIES: u64 = 128;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Callback {
+    ibc_callback: String,
+}
+
+// The Go packet JSON follows the protobuf field order. Its bytes are
+// committed verbatim. This path accepts only a local callback as memo.
+#[derive(Serialize)]
+struct Data<'a> {
+    denom: String,
+    amount: &'a str,
+    sender: &'a str,
+    receiver: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    memo: &'a str,
+}
+
+fn returning_denom(store: &impl Store, channel: &str, denom: &str) -> Result<String> {
+    let hash = denom.strip_prefix("ibc/").context("escrow unsupported")?;
+    ensure!(hash.len() == 64, "wrong transfer hash length");
+    let key = [transfer::DENOM_TRACE_KEY, &hex::decode(hash)?].concat();
+    let trace: DenomTrace = decode(&read(store, PORT, &key)?)?;
+    ensure!(transfer::ibc_denom(&trace) == denom, "denom trace mismatch");
+    ensure!(
+        trace.path == format!("{PORT}/{channel}"),
+        "only single-hop returning vouchers supported"
+    );
+    validate_denom(&trace.base_denom)?;
+    Ok(transfer::full_denom_path(&trace))
+}
+
+fn u64_at(store: &impl Store, name: &str, key: &[u8]) -> Result<u64> {
+    let raw = read(store, name, key)?;
+    Ok(u64::from_be_bytes(raw.as_slice().try_into()?))
+}
+
+// The SDK regenerates its in-memory reverse capability index from these
+// persistent owner records. Bound that work for replay and fail closed if
+// ownership cannot be established in the supported range.
+fn check_owners(store: &impl Store, channel: &str) -> Result<()> {
+    let path = host::channel_capability_path(PORT, channel);
+    let end = u64_at(store, "capability", b"index")?.min(MAX_CAPABILITIES + 1);
+    for index in 1..end {
+        let key = [b"capability_index".as_slice(), &index.to_be_bytes()].concat();
+        let Some(raw) = store.get("capability", &key)? else {
+            continue;
+        };
+        let owners: CapabilityOwners = decode(&raw)?;
+        let owns = |module: &str| {
+            owners
+                .owners
+                .iter()
+                .any(|o| o.module == module && o.name == path)
+        };
+        if owns(PORT) && owns(STORE) {
+            return Ok(());
+        }
+    }
+    bail!("transfer and IBC channel capability missing or outside replay limit")
+}
+
+fn check_client(store: &impl Store, now: Time, id: &str, timestamp: u64) -> Result<()> {
+    let suffix = id
+        .strip_prefix("07-tendermint-")
+        .context("unsupported client")?;
+    ensure!(
+        suffix.parse::<u64>()?.to_string() == suffix,
+        "invalid client ID"
+    );
+    let state: Any = decode(&read(store, STORE, &host::full_client_state_key(id))?)?;
+    ensure!(state.type_url == CLIENT, "unexpected IBC client type");
+    let client: Client = decode(&state.value)?;
+    ensure!(height::is_zero(&client.frozen), "frozen IBC client");
+    ensure!(client.latest.revision_height > 0, "zero client height");
+    let state = Consensus::load(store, &host::full_consensus_state_key(id, &client.latest))?;
+    let trusted = state.block_time()?.unix_nanos();
+    ensure!(
+        trusted + i128::from(nanos(&client.trusting_period)?) > now.unix_nanos(),
+        "expired IBC client"
+    );
+    ensure!(
+        !height::timeout_elapsed(
+            &Default::default(),
+            timestamp,
+            &client.latest,
+            u64::try_from(trusted)?
+        ),
+        "IBC timeout elapsed"
+    );
+    Ok(())
+}
+
+fn counterparty(store: &impl Store, now: Time, msg: &MsgTransfer) -> Result<Counterparty> {
+    ensure!(msg.source_port == PORT, "wrong transfer port");
+    let id = &msg.source_channel;
+    let n = id.strip_prefix("channel-").context("invalid channel")?;
+    ensure!(n.parse::<u64>()?.to_string() == n, "invalid channel number");
+    ensure!(
+        read(store, PORT, transfer::PORT_KEY)? == PORT.as_bytes(),
+        "wrong port binding"
+    );
+    let params: Params = decode(&read(store, PORT, transfer::PARAMS_KEY)?)?;
+    ensure!(params.send_enabled, "IBC sends disabled");
+    let ch: Channel = decode(&read(store, STORE, &host::channel_key(PORT, id))?)?;
+    ensure!(ch.state == State::Open as i32, "IBC channel closed");
+    ensure!(
+        ch.version == transfer::VERSION && ch.ordering == Order::Unordered as i32,
+        "unsupported channel"
+    );
+    let cp = ch.counterparty.context("missing counterparty")?;
+    ensure!(
+        cp.port_id == PORT && !cp.channel_id.is_empty(),
+        "wrong counterparty"
+    );
+    let [hop] = ch.connection_hops.as_slice() else {
+        bail!("expected a single connection")
+    };
+    let connection: ConnectionEnd = decode(&read(store, STORE, &host::connection_key(hop))?)?;
+    ensure!(
+        connection.state == ConnectionState::Open as i32,
+        "connection closed"
+    );
+    check_client(store, now, &connection.client_id, msg.timeout_timestamp)?;
+    check_owners(store, id)?;
+    Ok(cp)
+}
+
+fn callback(msg: &MsgTransfer, signer: &str, store: &impl Store) -> Result<Vec<u8>> {
+    ensure!(msg.sender == signer, "IBC transfer signer mismatch");
+    ensure!(msg.memo.len() <= 256, "transfer memo outside replay limit");
+    let hook: Callback = serde_json::from_str(&msg.memo)?;
+    ensure!(hook.ibc_callback == signer, "expected sender callback");
+    let owner = bank::address(signer)?;
+    let key = [&[2][..], &owner].concat();
+    ensure!(
+        !read(store, "wasm", &key)?.is_empty(),
+        "missing callback contract"
+    );
+    ensure!(
+        (1..=90).contains(&msg.receiver.len())
+            && msg.receiver.bytes().all(|b| b.is_ascii_alphanumeric()),
+        "unsupported receiver"
+    );
+    ensure!(
+        msg.timeout_timestamp != 0 && height::is_zero(&msg.timeout_height.unwrap_or_default()),
+        "expected timestamp-only timeout"
+    );
+    Ok(owner)
+}
+
+/// No writes escape until the configured rate limiter has accepted this
+/// exact transfer. It can query the supply as it stands after the burn.
+pub(in crate::replay) fn send(
+    store: &impl Store,
+    now: Time,
+    signer: &str,
+    msg: &MsgTransfer,
+    authorize: impl FnOnce(&Changes, &str, &[u8]) -> Result<Changes>,
+) -> Result<(Changes, MsgTransferResponse)> {
+    let owner = callback(msg, signer, store)?;
+    let cp = counterparty(store, now, msg)?;
+    let channel = &msg.source_channel;
+    let coin = msg.token.as_ref().context("missing transfer token")?;
+    let value = amount(coin.amount.as_bytes())?;
+    ensure!(value.is_positive(), "empty transfer");
+    let mut data = Data {
+        denom: returning_denom(store, channel, &coin.denom)?,
+        amount: &coin.amount,
+        sender: signer,
+        receiver: &msg.receiver,
+        memo: &msg.memo,
+    };
+
+    let next = host::next_sequence_send_key(PORT, channel);
+    let sequence = u64_at(store, STORE, &next)?;
+    ensure!(sequence > 0, "missing send sequence");
+    let following = sequence.checked_add(1).context("sequence overflow")?;
+    let commitment = host::packet_commitment_key(PORT, channel, sequence);
+    let hook = format!("{channel}::{sequence}").into_bytes();
+    ensure!(store.get(STORE, &commitment)?.is_none(), "existing packet");
+    ensure!(store.get(HOOKS, &hook)?.is_none(), "existing callback");
+
+    let mut delta = Changes::default();
+    let module = bank::module(PORT);
+    bank::transfer(store, &mut delta, &owner, &module, &coin.denom, &value)?;
+    bank::burn(store, &mut delta, &module, &coin.denom, &value)?;
+
+    let limiter: String =
+        serde_json::from_slice(&read(store, "params", b"rate-limited-ibc/contract")?)?;
+    if !limiter.is_empty() {
+        bank::address(&limiter)?;
+        // x/ibc-rate-limit authorizes the packet before the channel keeper
+        // assigns a sequence or supplies the counterparty.
+        let body = serde_json::to_vec(&json!({"send_packet": {"packet": {
+            "sequence": 0, "source_port": PORT, "source_channel": channel,
+            "destination_port": "omitted", "destination_channel": "omitted",
+            "timeout_height": {}, "timeout_timestamp": msg.timeout_timestamp, "data": data,
+        }}}))?;
+        let writes = authorize(&delta, &limiter, &body)?;
+        delta.extend(writes);
+    }
+
+    data.memo = "";
+    let packet = Packet {
+        sequence,
+        source_port: PORT.to_owned(),
+        source_channel: channel.clone(),
+        destination_port: cp.port_id,
+        destination_channel: cp.channel_id,
+        data: serde_json::to_vec(&data)?,
+        timeout_height: msg.timeout_height,
+        timeout_timestamp: msg.timeout_timestamp,
+    };
+    delta.set(STORE, next, following.to_be_bytes().to_vec());
+    delta.set(STORE, commitment, packet::commit_packet(&packet));
+    delta.set(HOOKS, hook, signer.as_bytes().to_vec());
+    Ok((delta, MsgTransferResponse { sequence }))
+}

@@ -277,11 +277,20 @@ messages can use the same native routes as signed transactions, or one
 zero-fee CosmWasm pool. An isolated two-hop test checks the adapter’s
 Balancer trade through pools 1339 and 2477 at height 79,255,111.
 
+Contract transfers can return a single-hop ICS-20 voucher with a
+timestamp timeout and a callback to the sender. Replay checks the channel
+owners in the first 128 capability records, debits and burns the voucher,
+calls the configured rate limiter, and strips the local callback before
+computing the packet commitment. A test for the ATOM return at 79,255,111
+compares eight stored values or deletions with the archive. It substitutes
+small Wasm exports to check the authorization and reply messages. This
+fixture covers one leg of the transaction.
+
 For legacy Amino signatures, the inline message must use integers that
 survive Go's JSON number conversion. The test at
-79,255,003 checks a recorded signature and a modified payload. Reply
-handlers, per-message gas limits, new contracts and account creation are
-unsupported. Each block is limited to 32 calls and eight distinct binaries.
+79,255,003 checks a recorded signature and a modified payload. Only successful
+ICS-20 sends support replies. Per-message gas limits, new contracts and
+account creation are unsupported. Each block is limited to 32 calls and eight distinct binaries.
 
 Validator changes, arbitrage and many other transitions are outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
@@ -338,6 +347,7 @@ python3 scripts/record_routes.py https://rpc.osmosis.zone
 python3 scripts/record_bank.py https://rpc.osmosis.zone
 python3 scripts/record_balancer.py https://rpc.osmosis.zone
 python3 scripts/record_contract_route.py https://rpc.osmosis.zone
+python3 scripts/record_return.py https://rpc.osmosis.zone
 python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone

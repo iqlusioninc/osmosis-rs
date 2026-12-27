@@ -54,11 +54,15 @@ pub fn balance(store: &(impl Store + ?Sized), owner: &str, denom: &str) -> Resul
     }
 }
 
+fn supply_key(denom: &str) -> Result<Vec<u8>> {
+    validate_denom(denom)?;
+    Ok([&[0][..], denom.as_bytes()].concat())
+}
+
 /// Total bank supply for a base denomination. An absent supply key
 /// represents zero, including after the last voucher is burned.
 pub fn supply(store: &(impl Store + ?Sized), denom: &str) -> Result<Int> {
-    validate_denom(denom)?;
-    let key = [&[0][..], denom.as_bytes()].concat();
+    let key = supply_key(denom)?;
     match store.get("bank", &key)? {
         Some(raw) => amount(&raw),
         None => Ok(Int::zero()),
@@ -108,6 +112,40 @@ pub(crate) fn transfer(
     let received = balance(&credit)?.checked_add(value)?;
     write(changes, debit, from, denom, left)?;
     write(changes, credit, to, denom, received)
+}
+
+/// Burn an existing module balance. Staging both updates here keeps a
+/// failed debit or supply check from producing a partial bank change.
+#[cfg(feature = "wasm")]
+pub(crate) fn burn(
+    store: &impl Store,
+    changes: &mut Changes,
+    module: &[u8],
+    denom: &str,
+    value: &Int,
+) -> Result<()> {
+    use anyhow::Context as _;
+
+    ensure!(value.is_positive(), "expected a positive burn amount");
+    let debit = key(module, denom)?;
+    let supply = supply_key(denom)?;
+    let balance = changes
+        .get(store, "bank", &debit)?
+        .context("missing module balance")?;
+    let total = changes
+        .get(store, "bank", &supply)?
+        .context("missing supply")?;
+    let left = stored_amount(&balance)?.checked_sub(value)?;
+    let issued = amount(&total)?.checked_sub(value)?;
+    ensure!(!left.is_negative(), "insufficient module funds");
+    ensure!(!issued.is_negative(), "burn exceeds bank supply");
+    write(changes, debit, module, denom, left)?;
+    if issued.is_zero() {
+        changes.remove("bank", supply);
+    } else {
+        changes.set("bank", supply, issued.marshal());
+    }
+    Ok(())
 }
 
 fn write(
@@ -175,6 +213,26 @@ mod tests {
             let index = [&b"\x03uosmo\x00\x14"[..], &owner].concat();
             assert_eq!(changes.get(&Empty, "bank", &index)?, Some(vec![]));
         }
+        Ok(())
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn last_burn_removes_supply_and_checks_funds_before_writing() -> Result<()> {
+        let owner = module("transfer");
+        let balance = key(&owner, "ucoin")?;
+        let supply = supply_key("ucoin")?;
+        let mut changes = Changes::default();
+        changes.set("bank", balance.clone(), b"5".to_vec());
+        changes.set("bank", supply.clone(), b"4".to_vec());
+        let five = amount(b"5")?;
+        assert!(burn(&Empty, &mut changes, &owner, "ucoin", &five).is_err());
+        assert_eq!(changes.get(&Empty, "bank", &balance)?, Some(b"5".to_vec()));
+        changes.set("bank", supply.clone(), b"5".to_vec());
+        burn(&Empty, &mut changes, &owner, "ucoin", &five)?;
+        assert_eq!(changes.get(&Empty, "bank", &balance)?, None);
+        assert_eq!(changes.get(&Empty, "bank", &supply)?, None);
+        assert_eq!(changes.iter().count(), 3);
         Ok(())
     }
 
