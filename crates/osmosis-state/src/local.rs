@@ -18,8 +18,13 @@ pub struct Local {
 }
 
 impl Local {
-    pub(crate) fn create(dir: &Path) -> Result<Self> {
-        Self::mount(Self::database(dir, BackendKind::default())?)
+    pub(crate) fn store_options() -> StoreOptions {
+        StoreOptions {
+            pruning: PruningOptions::sdk_default(),
+            node_cache_size: 256_000,
+            value_cache_size: 0,
+            ..StoreOptions::default()
+        }
     }
 
     fn database(dir: &Path, backend: BackendKind) -> Result<Arc<dyn KvBackend>> {
@@ -35,13 +40,7 @@ impl Local {
     }
 
     fn mount(db: Arc<dyn KvBackend>) -> Result<Self> {
-        let options = StoreOptions {
-            pruning: PruningOptions::sdk_default(),
-            node_cache_size: 256_000,
-            value_cache_size: 0,
-            ..StoreOptions::default()
-        };
-        let mut store = MultiStore::open(db, options);
+        let mut store = MultiStore::open(db, Self::store_options());
         for name in STORES_V33 {
             store.mount_store(name, StoreKind::Iavl)?;
         }

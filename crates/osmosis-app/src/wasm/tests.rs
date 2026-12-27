@@ -23,24 +23,7 @@ impl OrderedStore for State {
 
 // A small ABI v8 contract. The response is read from the contract's own
 // storage key "k" through the VM import, including the reply allocation.
-const CONTRACT: &str = r#"(module
-    (import "env" "db_read" (func $read (param i32) (result i32)))
-    (memory (export "memory") 2)
-    (global $heap (mut i32) (i32.const 1024))
-    (func (export "interface_version_8"))
-    (func (export "allocate") (param $n i32) (result i32)
-      (local $p i32)
-      (local.set $p (global.get $heap))
-      (i32.store (local.get $p) (i32.add (local.get $p) (i32.const 12)))
-      (i32.store offset=4 (local.get $p) (local.get $n))
-      (i32.store offset=8 (local.get $p) (i32.const 0))
-      (global.set $heap (i32.add (local.get $p) (i32.add (local.get $n) (i32.const 12))))
-      (local.get $p))
-    (func (export "deallocate") (param i32))
-    (data (i32.const 16) "\40\00\00\00\01\00\00\00\01\00\00\00")
-    (data (i32.const 64) "k")
-    (func (export "query") (param i32 i32) (result i32)
-      (call $read (i32.const 16))))"#;
+const CONTRACT: &str = include_str!("../../tests/fixtures/abi.wat");
 
 #[test]
 fn query_uses_only_its_own_keys_and_checksum_matched_bytecode() -> Result<()> {
@@ -171,5 +154,62 @@ fn contract_writes_stay_in_the_candidate_and_are_visible_to_later_calls() -> Res
     let candidate = changes.overlay(&state);
     assert_eq!(candidate.get("wasm", &key)?, Some(b"r".to_vec()));
     assert_eq!(candidate.get("wasm", b"k")?, None);
+    Ok(())
+}
+
+#[test]
+fn bank_query_reads_a_legacy_coin_with_the_denom_from_the_key() -> Result<()> {
+    let owner = "osmo1terperqs85x46axyye3k533894m8ute577tnju";
+    let mut state = State::default();
+    let key = [&[2, 20][..], &address(owner)?, b"uosmo"].concat();
+    state
+        .0
+        .insert(("bank".into(), key), b"\x0a\x04coin\x12\x041000".to_vec());
+    let mut host = Host::new(&state, &[0x55; 32], false);
+    let request = serde_json::json!({"bank":{"balance":{"address":owner, "denom":"uosmo"}}});
+    let response = host.query(&serde_json::to_vec(&request)?)?;
+    let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(value)) = response else {
+        bail!("bank query failed")
+    };
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&value)?,
+        serde_json::json!({"amount":{"denom":"uosmo","amount":"1000"}})
+    );
+    Ok(())
+}
+
+#[test]
+fn bank_and_stargate_supply_return_the_same_go_coin_bytes() -> Result<()> {
+    let mut state = State::default();
+    state.0.insert(
+        ("bank".into(), b"\x00uosmo".to_vec()),
+        b"845203111893063".to_vec(),
+    );
+    let mut host = Host::new(&state, &[0x55; 32], false);
+    for request in [
+        &br#"{"bank":{"supply":{"denom":"uosmo"}}}"#[..],
+        // Base64 of the protobuf string field containing uosmo.
+        &br#"{"stargate":{"path":"/cosmos.bank.v1beta1.Query/SupplyOf","data":"CgV1b3Ntbw=="}}"#[..],
+    ] {
+        let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(value)) =
+            host.query(request)?
+        else {
+            bail!("supply query failed")
+        };
+        assert_eq!(
+            value.as_slice(),
+            br#"{"amount":{"denom":"uosmo","amount":"845203111893063"}}"#
+        );
+    }
+    assert!(
+        host.query(br#"{"stargate":{"path":"/cosmos.bank.v1beta1.Query/SupplyOf","data":"CgU="}}"#)
+            .is_err()
+    );
+    assert!(
+        host.query(
+            br#"{"stargate":{"path":"/cosmos.bank.v1beta1.Query/Balance","data":"CgV1b3Ntbw=="}}"#
+        )
+        .is_err()
+    );
     Ok(())
 }

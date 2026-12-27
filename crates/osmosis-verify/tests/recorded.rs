@@ -1,7 +1,7 @@
 //! Offline osmosis-1 conformance cases recorded by scripts/record.py.
 
 use anyhow::{Context as _, Result};
-use osmosis_app::{fees, pools};
+use osmosis_app::{bank, fees, pools};
 use osmosis_state::OrderedStore as _;
 use osmosis_verify::chain::{Config, Follower, Time};
 use osmosis_verify::source::Source;
@@ -159,6 +159,42 @@ fn invalid_validators_or_consensus_params_do_not_advance_trust() -> Result<()> {
 }
 
 #[test]
+fn validator_pages_and_consensus_parameters_belong_to_the_requested_height() -> Result<()> {
+    let mut rpc = Recorded::load()?;
+    let mut follower = rpc.start()?;
+    let validators = "/validators?height=79256001&page=1&per_page=100";
+    let params = "/consensus_params?height=79256001";
+    for (path, field, bad) in [
+        (validators, "block_height", json!(HEIGHT)),
+        (validators, "count", json!("29")),
+        (validators, "total", json!("29")),
+        (params, "block_height", json!(HEIGHT)),
+    ] {
+        let original = std::mem::replace(&mut rpc.0[path][field], bad);
+        assert!(follower.advance(&rpc, NOW).is_err(), "{path} {field}");
+        assert_eq!(follower.trusted_header()?.height, HEIGHT);
+        rpc.0[path][field] = original;
+    }
+
+    // A proxy can serve smaller complete pages. Split the same signed
+    // validator set and keep the original order.
+    let second = "/validators?height=79256001&page=2&per_page=100";
+    let tail = rpc.0[validators]["validators"]
+        .as_array_mut()
+        .context("validators")?
+        .split_off(15);
+    rpc.0[validators]["count"] = json!(15);
+    rpc.0[second] = rpc.0[validators].clone();
+    rpc.0[second]["validators"] = json!(tail);
+    rpc.0[second]["total"] = json!("31");
+    assert!(follower.advance(&rpc, NOW).is_err());
+    assert_eq!(follower.trusted_header()?.height, HEIGHT);
+    rpc.0[second]["total"] = json!("30");
+    assert_eq!(follower.advance(&rpc, NOW)?.height(), HEIGHT + 1);
+    Ok(())
+}
+
+#[test]
 fn changed_block_or_results_do_not_advance_trust() -> Result<()> {
     let good = Recorded::load()?;
     let mut bad = Recorded::load()?;
@@ -273,5 +309,27 @@ fn osmosis_uses_its_own_trust_interval_and_result_height() -> Result<()> {
     assert!(err.to_string().contains("results height"));
     assert_eq!(follower.trusted_header()?.height, HEIGHT);
     follower.advance(&Recorded::load()?, NOW)?;
+    Ok(())
+}
+
+#[test]
+fn bank_supply_checks_the_commitment_for_issued_and_missing_denominations() -> Result<()> {
+    let mut rpc = Recorded::load()?;
+    let supplies: serde_json::Map<String, Value> =
+        serde_json::from_str(include_str!("fixtures/supply-79256000.json"))?;
+    rpc.0.as_object_mut().context("recording")?.extend(supplies);
+    let block = rpc.start()?.advance(&rpc, NOW)?;
+    let state = State::new(&rpc, &block);
+    assert_eq!(
+        bank::supply(&state, "uosmo")?.to_string(),
+        "845203111893063"
+    );
+    let atom = "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2";
+    assert_eq!(bank::supply(&state, atom)?.to_string(), "3679045646027");
+    assert!(bank::supply(&state, "unknown")?.is_zero());
+    let path =
+        "/abci_query?path=%22/store/bank/key%22&data=0x00756f736d6f&height=79256000&prove=true";
+    rpc.0[path]["response"]["value"] = json!("MA==");
+    assert!(bank::supply(&State::new(&rpc, &block), "uosmo").is_err());
     Ok(())
 }

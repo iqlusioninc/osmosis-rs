@@ -1,7 +1,7 @@
 //! Compare Rust execution with separate pre- and post-state proofs.
 
 use anyhow::{Context as _, Result, ensure};
-use osmosis_app::{Store as _, replay};
+use osmosis_app::{Store as _, bank, replay};
 use osmosis_verify::chain::{Config, Follower, Time, Verified};
 use osmosis_verify::source::Source;
 use osmosis_verify::state::State;
@@ -63,6 +63,12 @@ impl Source for Before<'_> {
     }
 }
 
+fn balance_index(key: &[u8]) -> Vec<u8> {
+    assert_eq!(key[0], 2);
+    let (owner, denom) = key[1..].split_at(1 + usize::from(key[1]));
+    [&[3][..], denom, &[0], owner].concat()
+}
+
 fn check_writes(
     changes: &osmosis_state::Changes,
     after: &State<'_>,
@@ -91,9 +97,7 @@ fn check_writes(
             hex::encode(key)
         );
         if name == "bank" {
-            assert_eq!(key[0], 2);
-            let (owner, denom) = key[1..].split_at(1 + usize::from(key[1]));
-            balances.insert(([&[3][..], denom, &[0], owner].concat(), changed.is_some()));
+            balances.insert((balance_index(key), changed.is_some()));
         }
     }
     assert_eq!(indices, balances);
@@ -214,6 +218,12 @@ fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()>
     let recipient = hex::decode("02142584d335c1e3504aff2ef6c3dc9709e92d5d97e3756f736d6f")?;
     assert_eq!(parent.get("bank", &recipient)?, None);
     assert_eq!(after.get("bank", &recipient)?, Some(b"20000000".to_vec()));
+    let owner = "osmo1ykzdxdwpudgy4lew7mpae9cfayk4m9lrzz3kqc";
+    assert!(bank::balance(&parent, owner, "uosmo")?.is_zero());
+    assert_eq!(
+        bank::balance(&after, owner, "uosmo")?.to_string(),
+        "20000000"
+    );
     let sender = hex::decode("01356415b489447d891852c156807be982b5388452")?;
     let before = parent.get("acc", &sender)?.context("sender account")?;
     let updated = after
@@ -222,6 +232,16 @@ fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()>
     let pubkey = b"/cosmos.crypto.secp256k1.PubKey";
     assert!(!before.windows(pubkey.len()).any(|w| w == pubkey));
     assert!(updated.windows(pubkey.len()).any(|w| w == pubkey));
+
+    let path = format!(
+        "/abci_query?path=%22/store/bank/key%22&data=0x{}&height=79255336&prove=true",
+        hex::encode(recipient)
+    );
+    let mut bad = rpc;
+    let ops = &mut bad.0[&path]["response"]["proofOps"]["ops"];
+    assert!(ops.is_array());
+    *ops = Value::Null;
+    assert!(bank::balance(&State::new(&bad, &block), owner, "uosmo").is_err());
     Ok(())
 }
 
@@ -450,4 +470,139 @@ fn withdraws_from_two_validators_in_message_order() -> Result<()> {
         2
     );
     check_writes(changes, &after, 25, 3, 6)
+}
+
+fn return_headers() -> Result<(Recording, Verified, Verified)> {
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "fixtures/limits-79255110.json"
+    ))?);
+    let anchor = hex::decode("95EE6B28C8EE82D05E12DEB5B5709AA43F7ACF140BA0BC8D63FA6FDEAE80CF83")?;
+    let mut follower = Follower::new(&rpc, 79_255_110, &anchor, Config::default())?;
+    let now = Time::from_unix(1_798_380_300, 0);
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    Ok((rpc, block, next))
+}
+
+#[test]
+fn authenticate_the_return_transfer_fixture_on_both_sides_of_the_block() -> Result<()> {
+    type Record = (String, String, Option<String>);
+    let (rpc, block, next) = return_headers()?;
+    let fixture: std::collections::BTreeMap<String, Vec<Record>> = serde_json::from_str(
+        include_str!("../../osmosis-app/tests/fixtures/return-79255111.json"),
+    )?;
+    for (label, header, count) in [("parent", &block, 23), ("expected", &next, 8)] {
+        let state = State::new(&rpc, header);
+        let entries = fixture.get(label).context("missing transfer records")?;
+        assert_eq!(entries.len(), count);
+        let mut absent_indices = std::collections::BTreeSet::new();
+        let mut absent_balances = std::collections::BTreeSet::new();
+        for (store, encoded, value) in entries {
+            let key = hex::decode(encoded)?;
+            let expected = value.as_ref().map(hex::decode).transpose()?;
+            if store == "bank" && key.first() == Some(&3) {
+                // Neighboring bank indices have empty values, which ICS-23
+                // rejects even in a proof of absence. As in check_writes,
+                // derive the expected indices from the proven balances.
+                assert!(expected.is_none());
+                absent_indices.insert(key);
+                continue;
+            }
+            let actual = state
+                .get(store, &key)
+                .with_context(|| format!("{label}: {store}/{encoded}"))?;
+            assert_eq!(actual, expected, "{label}: {store}/{encoded}");
+            if store == "bank" && key.first() == Some(&2) {
+                assert!(actual.is_none());
+                absent_balances.insert(balance_index(&key));
+            }
+        }
+        assert_eq!(absent_indices.len(), 2);
+        assert_eq!(absent_indices, absent_balances);
+    }
+    Ok(())
+}
+
+#[test]
+fn protorev_limits_follow_proven_ticks_and_require_valid_reserves() -> Result<()> {
+    use osmosis_app::concentrated::max_input_for_ticks;
+    let (mut rpc, block, _) = return_headers()?;
+    let state = State::new(&rpc, &block);
+    let tia = "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4";
+    // Independent integer arithmetic over the recorded boundary prices and
+    // liquidity changes. The first and fifth ticks test both directions.
+    for (denom, steps, input, output) in [
+        ("uosmo", 1, 5_787_137_855, 127_799_546),
+        ("uosmo", 5, 57_236_978_114, 877_118_620),
+        (tia, 1, 83_879_804, 3_498_058_767),
+        (tia, 5, 461_923_895, 16_955_524_239),
+    ] {
+        let (required, available) = max_input_for_ticks(&state, 1464, denom, steps)?;
+        assert_eq!(required.to_u64(), Some(input));
+        assert_eq!(available.to_u64(), Some(output));
+    }
+    assert!(max_input_for_ticks(&state, 1464, "uosmo", 0).is_err());
+    assert!(max_input_for_ticks(&state, 1464, "uosmo", 11).is_err());
+    assert!(max_input_for_ticks(&state, 1464, "uosmo", 6).is_err());
+    assert!(max_input_for_ticks(&state, 1464, "uion", 1).is_err());
+
+    let suffix = format!("{}&height=79255110&prove=true", hex::encode(tia));
+    let (_, record) = rpc
+        .0
+        .as_object_mut()
+        .context("missing RPC recording")?
+        .iter_mut()
+        .find(|(k, _)| k.contains("/bank/") && k.contains("0x02208b2f") && k.ends_with(&suffix))
+        .context("missing reserve")?;
+    record["response"]["value"] = Value::String("MQ==".into());
+    assert!(max_input_for_ticks(&State::new(&rpc, &block), 1464, "uosmo", 1).is_err());
+    Ok(())
+}
+
+#[test]
+fn protocol_search_uses_the_proven_parent_before_the_user_swap() -> Result<()> {
+    use osmosis_app::{
+        fees::Int,
+        pools::Hop,
+        protorev::{self, Search},
+    };
+    let (mut rpc, block, _) = return_headers()?;
+    let state = State::new(&rpc, &block);
+    let tia = "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4";
+    let milk = "factory/osmo1f5vfcph2dvfeqcqkhetwv75fda69z7e5c2dldm3kvgj23crkv6wqcn47a0/umilkTIA";
+    let mut hops = [(1464, tia), (1339, milk), (1460, "uosmo")].map(|(pool_id, token)| Hop {
+        pool_id,
+        token_out: token.into(),
+    });
+    let step = Int::from_u64(1_000_000);
+    // Independent integer delta and equal-weight constant product calculations
+    // on the parent reserves. The transaction later changes pool 1339.
+    let Search::Trade {
+        input,
+        profit,
+        quotes,
+    } = protorev::search(&state, &hops, &step, 5)?
+    else {
+        anyhow::bail!("expected a profitable route")
+    };
+    assert_eq!(input, Int::from_u64(3_000_000));
+    assert_eq!(profit, Int::from_u64(1_016));
+    assert_eq!(quotes.len(), 3);
+    assert!(quotes.iter().all(|q| q.input().fee.is_zero()));
+    assert_eq!(quotes[2].output(), &Int::from_u64(3_001_016));
+    assert!(matches!(
+        protorev::search(&state, &hops, &Int::from_u64(8_000_000), 5)?,
+        Search::Unprofitable
+    ));
+    assert!(protorev::search(&state, &hops, &Int::zero(), 5).is_err());
+    assert!(protorev::search(&state, &hops, &step, 11).is_err());
+    hops.swap(1, 2);
+    assert!(protorev::search(&state, &hops, &step, 5).is_err());
+    hops.swap(1, 2);
+    let before = rpc.0.as_object_mut().context("missing RPC recording")?;
+    let count = before.len();
+    before.retain(|k, _| !(k.contains("/gamm/") && k.contains("0x02000000000000053b&")));
+    assert_eq!(before.len() + 1, count);
+    assert!(protorev::search(&State::new(&rpc, &block), &hops, &step, 5).is_err());
+    Ok(())
 }

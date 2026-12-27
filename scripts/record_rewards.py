@@ -25,7 +25,7 @@ def main():
         path = next(reversed(record.RESULTS))
         return base64.b64decode(record.RESULTS[path]["response"]["value"] or "")
 
-    validators = record.RESULTS[f"/validators?height={HEIGHT}&page=1&per_page=100"]
+    validators = record.validators_at(HEIGHT)
     record_slashing.collect(HEIGHT, 1, lambda k, h: read("slashing", k, h), validators)
     read("staking", b"\x51")
     read("distribution", b"\x09")
@@ -43,7 +43,7 @@ def main():
         for module in (b"fee_collector", b"distribution"):
             read("bank", balance_prefix(module) + b"uosmo", h)
 
-    for validator in validators["validators"]:
+    for validator in validators:
         consensus = bytes.fromhex(validator["address"])
         operator = read("staking", b"\x22\x14" + consensus)
         read("staking", b"\x21\x14" + operator)

@@ -23,14 +23,11 @@ def varint(raw, offset=0):
 
 
 def collect(height, count, read, validators):
-    # These specific historical fixtures all have a single page.
-    if len(validators["validators"]) != int(validators["total"]):
-        raise ValueError("incomplete validator set")
     params = read(b"\0", height)
     if params[0] != 8:
         raise ValueError("expected signed blocks window")
     window, _ = varint(params, 1)
-    for validator in validators["validators"]:
+    for validator in validators:
         raw = bytes.fromhex(validator["address"])
         address = bytes([len(raw)]) + raw
         info = read(b"\x01" + address, height)
@@ -50,7 +47,7 @@ def collect(height, count, read, validators):
 def changed(read, validators):
     # One older miss expires as validator 6 misses this vote.
     for index, chunk in [(1, 47), (6, 58)]:
-        addr = bytes.fromhex(validators["validators"][index]["address"])
+        addr = bytes.fromhex(validators[index]["address"])
         read(b"\x01\x14" + addr, 79_255_003)
         read(b"\x10\x14" + addr + chunk.to_bytes(8, "little"), 79_255_003)
 
@@ -65,9 +62,9 @@ def main():
         return base64.b64decode(record.RESULTS[path]["response"]["value"] or "")
 
     for height, count in PARENTS:
-        path = f"/validators?height={height}&page=1&per_page=100"
-        validators = record.fetch(path)
-        del record.RESULTS[path]
+        validators = record.validators_at(height)
+        # Save only the slashing proofs. The chain fixture holds the pages.
+        record.RESULTS.clear()
         collect(height, count, read, validators)
         if height == 79_255_001:
             changed(read, validators)

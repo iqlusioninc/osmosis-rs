@@ -3,7 +3,6 @@
 //! A computed write set is a candidate. Only the next signed app hash can
 //! authenticate it as complete. This is not an ABCI proposal validator.
 
-pub(crate) mod balances;
 mod begin;
 #[cfg(feature = "wasm")]
 mod contracts;
@@ -22,7 +21,8 @@ use ctypes::{Block, proto::abci::ExecTxResult};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
-use crate::fees::Int;
+use crate::bank as balances;
+use crate::codec::{Coin, amount, decode};
 
 /// All writes computed for a height and the transaction outputs available
 /// for comparison with the next header's results commitment.
@@ -135,15 +135,16 @@ fn execute_inner(
                         &mut writes,
                     )?,
                     #[cfg(feature = "wasm")]
-                    tx::amino::EXECUTE => contracts::apply(
+                    tx::amino::EXECUTE => contracts::Dispatch::new(
                         &parent,
                         &mut writes,
                         vm.as_mut()
                             .context("contract execution needs a local code directory")?,
                         u32::try_from(index)?,
-                        &tx.sender,
-                        &message.value,
-                    )?,
+                        &block.header,
+                        &mut touched,
+                    )
+                    .apply(&tx.sender, &message.value)?,
                     ibc::UPDATE => ibc::apply(
                         &parent,
                         &block.header,
@@ -157,14 +158,10 @@ fn execute_inner(
                     | swaps::SPLIT_IN
                     | swaps::EXACT_OUT
                     | swaps::GAMM_EXACT_OUT
-                    | swaps::SPLIT_OUT => swaps::apply(
-                        &parent,
-                        &block.header,
-                        &tx,
-                        message,
-                        &mut writes,
-                        &mut touched,
-                    )?,
+                    | swaps::SPLIT_OUT => {
+                        swaps::Trade::decode(&tx.sender, &message.type_url, &message.value)?
+                            .settle(&parent, &block.header, &mut writes, &mut touched)?
+                    }
                     other => anyhow::bail!("unsupported message {other}"),
                 }
             };
@@ -192,35 +189,6 @@ fn read(store: &impl Store, name: &str, key: &[u8]) -> Result<Vec<u8>> {
     store
         .get(name, key)?
         .with_context(|| format!("missing {name} key {}", hex::encode(key)))
-}
-
-fn decode<M: Message + Default>(bytes: &[u8]) -> Result<M> {
-    let record = M::decode(bytes)?;
-    // Refuse to drop unmodeled fields when writing the record back.
-    ensure!(
-        record.encode_to_vec() == bytes,
-        "noncanonical or unsupported {} fields",
-        std::any::type_name::<M>()
-    );
-    Ok(record)
-}
-
-fn amount(value: &[u8]) -> Result<Int> {
-    ensure!(
-        (1..=78).contains(&value.len()) && value.iter().all(u8::is_ascii_digit),
-        "invalid token amount"
-    );
-    let amount = Int::unmarshal(value)?;
-    ensure!(amount.marshal() == value, "noncanonical token amount");
-    Ok(amount)
-}
-
-#[derive(Clone, Message)]
-struct Coin {
-    #[prost(string, tag = "1")]
-    denom: String,
-    #[prost(bytes, tag = "2")]
-    amount: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Message)]

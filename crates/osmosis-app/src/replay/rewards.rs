@@ -10,13 +10,14 @@ use celestia_proto::cosmos::distribution::v1beta1::{
     ValidatorOutstandingRewards,
 };
 use celestia_proto::cosmos::staking::v1beta1::Validator;
+use cosmos_sdk_store::{address_key, distribution as keys, length_prefixed, staking};
 use ctypes::ValidatorSet;
 use math::LegacyDec;
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 use sdk::dec_coins::{DecCoin, DecCoins};
 
-use super::{amount, balances, decode, read};
+use super::{balances, decode, read};
 
 const STORE: &str = "distribution";
 const REWARD_INTERVAL: i64 = 50;
@@ -37,7 +38,7 @@ fn fraction(raw: &str) -> Result<LegacyDec> {
 fn collect(store: &impl OrderedStore, changes: &mut Changes) -> Result<DecCoins> {
     let collector = balances::module("fee_collector");
     let distribution = balances::module(STORE);
-    let prefix = [&[2, 20][..], &collector].concat();
+    let prefix = balances::prefix(&collector)?;
     let mut seek = prefix.clone();
     let mut fees = DecCoins::new();
     for _ in 0..=MAX_FEE_DENOMS {
@@ -51,7 +52,7 @@ fn collect(store: &impl OrderedStore, changes: &mut Changes) -> Result<DecCoins>
         ensure!(fees.0.len() < MAX_FEE_DENOMS, "too many fee tokens");
         let denom = std::str::from_utf8(suffix)?;
         crate::fees::validate_denom(denom)?;
-        let value = amount(&leaf.value)?;
+        let value = balances::stored_amount(&leaf.value)?;
         ensure!(!value.is_zero(), "zero fee collector balance");
         balances::transfer(store, changes, &collector, &distribution, denom, &value)?;
         fees.0
@@ -64,10 +65,10 @@ fn collect(store: &impl OrderedStore, changes: &mut Changes) -> Result<DecCoins>
 
 fn validator(store: &impl Store, cons: &[u8]) -> Result<(Vec<u8>, LegacyDec)> {
     ensure!(cons.len() == 20, "unexpected consensus address length");
-    let index = [&[0x22, 20][..], cons].concat();
+    let index = address_key(staking::VALIDATORS_BY_CONS_ADDR, &length_prefixed(cons)?);
     let operator = read(store, "staking", &index)?;
     ensure!(operator.len() == 20, "unexpected operator address length");
-    let key = [&[0x21, 20][..], &operator].concat();
+    let key = address_key(staking::VALIDATORS, &length_prefixed(&operator)?);
     let val = Validator::decode(read(store, "staking", &key)?.as_slice())?;
     let (hrp, data, variant) = bech32::decode(&val.operator_address)?;
     ensure!(
@@ -91,26 +92,36 @@ fn credit(
     // Commission uses SDK rounding, unlike the truncated power share.
     let commission = reward.mul_dec(rate)?;
     let shared = reward.sub(&commission)?;
-    let key = |prefix| [&[prefix, 20][..], operator].concat();
+    let field = length_prefixed(operator)?;
+    let key = |prefix| address_key(prefix, &field);
     let prior =
         |prefix| -> Result<Vec<u8>> { Ok(store.get(STORE, &key(prefix))?.unwrap_or_default()) };
-    let mut accrued: ValidatorAccumulatedCommission = decode(&prior(7)?)?;
+    let mut accrued: ValidatorAccumulatedCommission =
+        decode(&prior(keys::ACCUMULATED_COMMISSION)?)?;
     accrued.commission = DecCoins::from_proto(&accrued.commission)?
         .add(&commission)?
         .to_proto();
-    changes.set(STORE, key(7), accrued.encode_to_vec());
+    changes.set(
+        STORE,
+        key(keys::ACCUMULATED_COMMISSION),
+        accrued.encode_to_vec(),
+    );
 
-    let mut current: ValidatorCurrentRewards = decode(&prior(6)?)?;
+    let mut current: ValidatorCurrentRewards = decode(&prior(keys::CURRENT_REWARDS)?)?;
     current.rewards = DecCoins::from_proto(&current.rewards)?
         .add(&shared)?
         .to_proto();
-    changes.set(STORE, key(6), current.encode_to_vec());
+    changes.set(STORE, key(keys::CURRENT_REWARDS), current.encode_to_vec());
 
-    let mut outstanding: ValidatorOutstandingRewards = decode(&prior(2)?)?;
+    let mut outstanding: ValidatorOutstandingRewards = decode(&prior(keys::OUTSTANDING_REWARDS)?)?;
     outstanding.rewards = DecCoins::from_proto(&outstanding.rewards)?
         .add(reward)?
         .to_proto();
-    changes.set(STORE, key(2), outstanding.encode_to_vec());
+    changes.set(
+        STORE,
+        key(keys::OUTSTANDING_REWARDS),
+        outstanding.encode_to_vec(),
+    );
     Ok(())
 }
 

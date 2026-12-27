@@ -1,4 +1,4 @@
-//! Update the recent and historical price records for a two-token pool.
+//! Update the recent and historical price records for every pair in a changed pool.
 
 use anyhow::{Context as _, Result, ensure};
 use ctypes::{Header, Time};
@@ -9,7 +9,7 @@ use prost::Message;
 
 use crate::fees::LegacyDec;
 use crate::fixed::{BIG, DEC, round_even};
-use crate::pools::Concentrated;
+use crate::pools::{Balancer, Concentrated};
 
 use super::{begin::timestamp, decode, read};
 
@@ -100,24 +100,39 @@ fn accumulate(previous: &[u8], value: &LegacyDec, ms: i64) -> Result<Vec<u8>> {
         .marshal())
 }
 
+// Each changed pool contributes its last prices in this block. A
+// Balancer pool can have up to eight assets. Retain its final reserves
+// and compute the full set of pairs only once during EndBlock.
+pub(super) enum Prices {
+    Balancer(Balancer),
+    Concentrated(Pair),
+}
+
+impl Prices {
+    pub(super) fn concentrated(pool: &Concentrated) -> Result<Self> {
+        Ok(Self::Concentrated(Pair::concentrated(pool)?))
+    }
+
+    pub(super) fn osmo_spot(&self, denom: &str) -> Result<LegacyDec> {
+        match self {
+            Self::Balancer(pool) => pool.spot("uosmo", denom),
+            Self::Concentrated(pair) => pair.osmo_spot(denom),
+        }
+    }
+}
+
 /// The price of each denomination in terms of the other, ordered by the
 /// TWAP keeper's canonical denomination pair.
-pub(super) struct Prices {
-    pub id: u64,
+pub(super) struct Pair {
+    id: u64,
     denom0: String,
     denom1: String,
     price0: LegacyDec,
     price1: LegacyDec,
 }
 
-impl Prices {
-    pub(super) fn new(
-        id: u64,
-        a: &str,
-        b: &str,
-        first: LegacyDec,
-        second: LegacyDec,
-    ) -> Result<Self> {
+impl Pair {
+    fn new(id: u64, a: &str, b: &str, first: LegacyDec, second: LegacyDec) -> Result<Self> {
         ensure!(a != b, "repeated TWAP denomination");
         ensure!(
             first.is_positive() && second.is_positive(),
@@ -137,7 +152,7 @@ impl Prices {
         })
     }
 
-    pub(super) fn concentrated(pool: &Concentrated) -> Result<Self> {
+    fn concentrated(pool: &Concentrated) -> Result<Self> {
         let raw = &pool.current_sqrt_price;
         ensure!(
             (1..=96).contains(&raw.len()) && raw.bytes().all(|d| d.is_ascii_digit()),
@@ -147,7 +162,7 @@ impl Prices {
         Self::new(pool.id, &pool.token0, &pool.token1, first, second)
     }
 
-    pub(super) fn osmo_spot(&self, denom: &str) -> Result<LegacyDec> {
+    fn osmo_spot(&self, denom: &str) -> Result<LegacyDec> {
         if self.denom0 == "uosmo" && self.denom1 == denom {
             return Ok(self.price0.clone());
         }
@@ -165,7 +180,30 @@ pub(super) fn update(
     header: &Header,
     prices: Prices,
 ) -> Result<()> {
-    let Prices {
+    match prices {
+        Prices::Concentrated(pair) => update_pair(store, changes, header, pair),
+        Prices::Balancer(pool) => {
+            let denoms: Vec<_> = pool.denoms().collect();
+            for (i, &a) in denoms.iter().enumerate() {
+                for &b in &denoms[i + 1..] {
+                    // Go rounds the two directions independently. Even
+                    // pairs untouched by the trade accrue elapsed time.
+                    let pair = Pair::new(pool.id(), a, b, pool.spot(a, b)?, pool.spot(b, a)?)?;
+                    update_pair(store, changes, header, pair)?;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn update_pair(
+    store: &impl Store,
+    changes: &mut Changes,
+    header: &Header,
+    prices: Pair,
+) -> Result<()> {
+    let Pair {
         id,
         denom0: a,
         denom1: b,
@@ -204,6 +242,9 @@ pub(super) fn update(
     changes.set("twap", history.into_bytes(), value);
     Ok(())
 }
+
+#[cfg(test)]
+mod balancer;
 
 #[cfg(test)]
 mod tests {

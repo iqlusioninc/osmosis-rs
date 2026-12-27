@@ -708,6 +708,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "cosmos-sdk-slashing"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=610753e86fd310ac064ba6417c2e126dee0d00e9#610753e86fd310ac064ba6417c2e126dee0d00e9"
+dependencies = [
+ "cosmos-sdk-store",
+ "cosmos-sdk-version",
+]
+
+[[package]]
+name = "cosmos-sdk-store"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=610753e86fd310ac064ba6417c2e126dee0d00e9#610753e86fd310ac064ba6417c2e126dee0d00e9"
+dependencies = [
+ "cosmos-sdk-version",
+]
+
+[[package]]
+name = "cosmos-sdk-version"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=610753e86fd310ac064ba6417c2e126dee0d00e9#610753e86fd310ac064ba6417c2e126dee0d00e9"
+
+[[package]]
 name = "cosmwasm-core"
 version = "2.2.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1451,9 +1473,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "gaia-state"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/gaia-rs?rev=636acce536748d006ca448a9823dde5d78b78748#636acce536748d006ca448a9823dde5d78b78748"
+dependencies = [
+ "anyhow",
+ "hex",
+ "iavl",
+ "kvdb",
+ "multistore",
+ "prost-gostr",
+ "rustix",
+ "sha2 0.10.9",
+ "snapshots",
+ "tempfile",
+]
+
+[[package]]
 name = "gaia-verify"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/gaia-rs?rev=025e276e36a72ad30f013546cc8c84628d99e1a0#025e276e36a72ad30f013546cc8c84628d99e1a0"
+source = "git+https://github.com/iqlusioninc/gaia-rs?rev=a7a9f9c3545c30ca3a633469ce6fcacbfcbc88f1#a7a9f9c3545c30ca3a633469ce6fcacbfcbc88f1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1659,6 +1698,16 @@ dependencies = [
  "foldhash",
  "hash",
  "kvdb",
+]
+
+[[package]]
+name = "ibc-types"
+version = "0.0.1"
+source = "git+https://github.com/zmanian/celestia-rs?rev=c58e2ea5e8526cb244af6361d3d9b081209474c3#c58e2ea5e8526cb244af6361d3d9b081209474c3"
+dependencies = [
+ "celestia-proto",
+ "hash",
+ "hex",
 ]
 
 [[package]]
@@ -2371,10 +2420,14 @@ dependencies = [
  "anyhow",
  "bech32 0.9.1",
  "celestia-proto",
+ "cosmos-sdk-slashing",
+ "cosmos-sdk-store",
+ "cosmos-sdk-version",
  "cosmwasm-std",
  "cosmwasm-vm",
  "ctypes",
  "hex",
+ "ibc-types",
  "light",
  "math",
  "num-bigint",
@@ -2414,12 +2467,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "flate2",
+ "gaia-state",
  "hex",
- "iavl",
  "kvdb",
  "multistore",
  "prost 0.13.5",
- "rustix",
  "sha2 0.10.9",
  "snapshots",
  "tempfile",

@@ -7,6 +7,12 @@ set of finalized blocks and compare its computed app hash with the next
 signed header. It cannot validate proposals, sign transactions, participate
 in P2P consensus or operate as a validator.
 
+The SDK version is the Osmosis fork at `v0.50.14-v30-osmo`. Shared
+[cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs) crates
+supply the store keys, bank index updates and missed-vote layout.
+Osmosis selects the vote position relative to the bonding height and
+leaves the stored offset unchanged.
+
 ## Try the recorded blocks
 
 With Rustup installed, run the conformance tests from the repository root.
@@ -37,7 +43,9 @@ route that uses every native model.
 The replay tests use parent state proofs to compute writes for blocks
 79,255,002, 79,255,337, 79,256,001 and 79,256,002. The bank transfer sets
 the sender’s key for the first time and credits a previously empty uosmo
-balance. The tests check transaction responses,
+balance. Transfers, reward distribution and contract queries read both
+SDK integer balances and legacy protobuf coins. Transfers write the
+current integer format. The tests check transaction responses,
 new nonempty values and deletions against the next signed commitment.
 Empty bank index entries are checked against their corresponding balance
 keys because ICS-23 membership verification requires a nonempty value.
@@ -65,6 +73,8 @@ osmo() {
 
 osmo follow --blocks 2
 osmo stores
+osmo supply --denom uosmo
+osmo balance --address osmo1ykzdxdwpudgy4lew7mpae9cfayk4m9lrzz3kqc --denom uosmo
 osmo pool --id 1
 osmo pool --id 833
 osmo pool --id 1136
@@ -78,6 +88,9 @@ using the app hash in header H + 1. Invalid proofs stop the read.
 
 - `stores` verifies each store root and recomputes the multistore commitment.
   The store list is specific to [v33](https://github.com/osmosis-labs/osmosis/blob/v33.0.0/app/keepers/keepers.go).
+- `supply` reads the total bank supply of one denomination.
+- `balance` returns a decimal string in base units for an account or
+  contract. The RPC path requires a proof even for a missing balance.
 - `pool` returns the number of allocated IDs and selected fields from Balancer,
   Stableswap, or concentrated liquidity pools. Weights reflect stored state
   before any time adjustment. CosmWasm pools expose only their route and ID.
@@ -160,9 +173,11 @@ checksums in the restored state. The output path must be new. Keep enough
 disk space for both the input dump and the resulting database.
 
 The SDK reader in `celestia-rs` handles the format-3 framing and checks
-the compressed stream. The `gaia-verify` library validates ABCI responses
-and store proofs. Osmosis supplies its own trusted header, expected stores
-and code inventory. Linux and macOS use an exclusive rename to publish the
+the compressed stream. Gaia's offline importer restores the IAVL trees,
+matches both code inventories and recomputes the app hash after reopening
+the staged database. Osmosis supplies the v33 store names, cache settings
+and trusted root. The `gaia-verify` library validates ABCI responses
+and store proofs. Linux and macOS use an exclusive rename to publish the
 database, so a directory created during restore is preserved.
 
 Subsequent `--state` queries use a trusted local directory and make no
@@ -188,7 +203,9 @@ target/release/osmosis-rs --state osmosis-state smart \
 The VM uses the local staking history for the block height and time. It
 checks the Wasm file against the checksum in the code record before
 compiling it. The host supports contract storage, Osmosis addresses and
-bounded bank balance queries. Unsupported host queries stop execution.
+bounded bank balance and supply queries. The v33 Stargate bank
+SupplyOf route is available to the IBC rate limiter. Unsupported host
+queries stop execution.
 The VM has a 32 MiB memory limit. Local resource limits are independent
 of the fee a transaction would pay.
 
@@ -247,7 +264,9 @@ Supported messages include native uosmo sends between existing base accounts
 and exact-input and exact-output swaps. The swap handler accepts up to eight distinct pools
 across all paths, with the following limits.
 
-- Two-token Balancer pools must have fixed weights.
+- Balancer pools must have fixed weights and two to eight assets. The
+  four-asset pool 2477 case at 79,255,111 checks both changed reserves
+  and the six updated price pairs, including pairs outside the trade.
 - Concentrated liquidity swaps must stay within the active tick range.
 - Split routes must have the same input and output denominations. Price
   protection applies to the total output or total input, including fees.
@@ -261,12 +280,37 @@ updates balances, pool state, spread rewards, tracked volume and TWAP, and
 applies a subset of the begin-block writes.
 
 With the optional `wasm` feature, local replay can execute existing contracts
-and nested bank sends, contract calls and one-hop exact-input swaps through
-a zero-fee CosmWasm pool. For legacy Amino signatures, the inline message
-must use integers that survive Go's JSON number conversion. The test at
-79,255,003 checks a recorded signature and a modified payload. Reply
-handlers, per-message gas limits, new contracts and account creation are
-unsupported. Each block is limited to 32 calls and eight distinct binaries.
+and nested bank sends, contract calls and exact-input swaps. Contract
+messages can use the same native routes as signed transactions, or one
+zero-fee CosmWasm pool. An isolated two-hop test checks the adapter’s
+Balancer trade through pools 1339 and 2477 at height 79,255,111.
+
+Contract transfers can return a single-hop ICS-20 voucher with a
+timestamp timeout and a callback to the sender. Replay checks the channel
+owners in the first 128 capability records, debits and burns the voucher,
+calls the configured rate limiter, and strips the local callback before
+computing the packet commitment. A test for the ATOM return at 79,255,111
+compares eight stored values or deletions with the archive. It substitutes
+small Wasm exports to check the authorization and reply messages. This
+fixture covers one leg of the transaction. A second test uses the shared
+Gaia proof reader to verify 21 inputs and six resulting records against
+the app hashes signed at 79,255,111 and 79,255,112. On each side it checks
+the two absent bank indices against the proven balance deletions or
+absences. Empty neighboring index values preclude direct ICS-23 proofs.
+
+The same signed parent state covers both swap directions in concentrated
+pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
+input and output limits from its reserve and up to ten initialized ticks.
+The read-only `protorev::search` uses those bounds for circular routes. On
+the parent state at 79,255,110, pools 1464, 1339 and 1460 yield 1,016
+uosmo on an input of 3,000,000 uosmo. This is a protocol estimate before
+the user trade. Client quotes still include the directional taker fee.
+
+For legacy Amino signatures, the inline message must use integers that
+survive Go's JSON number conversion. The test at
+79,255,003 checks a recorded signature and a modified payload. Only successful
+ICS-20 sends support replies. Per-message gas limits, new contracts and
+account creation are unsupported. Each block is limited to 32 calls and eight distinct binaries.
 
 Validator changes, arbitrage and many other transitions are outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
@@ -288,8 +332,10 @@ decoding, adjacent header and block verification, result checks and
 state proofs. Osmosis supplies its chain ID and trust settings. [celestia-rs](https://github.com/celestiaorg/celestia-rs) supplies
 CometBFT types, light verification and SDK integer and decimal arithmetic.
 Osmosis pins a single upstream Celestia revision for application state,
-arithmetic and verification. The workspace patch keeps Gaia's verifier
-on that same revision without pulling in the Hub application registry.
+arithmetic and verification. Client and packet keys come from the
+standalone [IBC helpers](https://github.com/celestiaorg/celestia-rs/pull/1183).
+The workspace patch keeps those helpers and both Gaia libraries on the same
+generated types without pulling in the Hub application registry.
 
 The offline checkpoints matched both `rpc.osmosis.zone` and
 `osmosis-rpc.publicnode.com` at capture.
@@ -319,6 +365,10 @@ python3 scripts/record.py https://rpc.osmosis.zone https://lcd.osmosis.zone --sw
 python3 scripts/record_gamm.py https://rpc.osmosis.zone https://lcd.osmosis.zone
 python3 scripts/record_routes.py https://rpc.osmosis.zone
 python3 scripts/record_bank.py https://rpc.osmosis.zone
+python3 scripts/record_balancer.py https://rpc.osmosis.zone
+python3 scripts/record_contract_route.py https://rpc.osmosis.zone
+python3 scripts/record_return.py https://rpc.osmosis.zone
+python3 scripts/record_limits.py https://rpc.osmosis.zone
 python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone

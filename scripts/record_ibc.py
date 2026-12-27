@@ -39,7 +39,7 @@ def capture(parent, anchor, client, trusted, new, oldest, signer_hex):
     record.RESULTS.clear()
     record.record_chain()
     height = parent + 1
-    vals = record.RESULTS[f"/validators?height={parent}&page=1&per_page=100"]
+    vals = record.validators_at(parent)
 
     def read(key, h):
         record.query("slashing", key, h)
@@ -48,7 +48,7 @@ def capture(parent, anchor, client, trusted, new, oldest, signer_hex):
 
     record_slashing.collect(parent, 1, read, vals)
     if client == 2787:
-        addr = bytes.fromhex(vals["validators"][6]["address"])
+        addr = bytes.fromhex(vals[6]["address"])
         read(b"\x01\x14" + addr, height)
         read(b"\x10\x14" + addr + (58).to_bytes(8, "little"), height)
 

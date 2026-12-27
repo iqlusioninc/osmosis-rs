@@ -12,6 +12,7 @@ pub(crate) use settlement::update_balancer;
 mod quotes;
 mod routes;
 pub use quotes::{Estimate, GammQuote, Kind, quote};
+pub(crate) use routes::route_with_fee;
 pub use routes::{Hop, MAX_HOPS, route};
 
 const BALANCER: &str = "/osmosis.gamm.v1beta1.Pool";
@@ -212,9 +213,9 @@ struct Asset {
 }
 
 #[derive(Clone, Message, Serialize)]
-struct Balancer {
+pub(crate) struct Balancer {
     #[prost(string, tag = "1")]
-    address: String,
+    pub(crate) address: String,
     #[prost(uint64, tag = "2")]
     #[serde(skip)]
     id: u64,
@@ -286,6 +287,16 @@ pub(crate) struct Concentrated {
 }
 
 impl Balancer {
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn denoms(&self) -> impl Iterator<Item = &str> {
+        self.pool_assets
+            .iter()
+            .map(|asset| asset.token.denom.as_str())
+    }
+
     fn asset(&self, denom: &str) -> Result<(crate::fees::LegacyDec, crate::fees::LegacyDec)> {
         ensure!(
             self.pool_params.smooth_weight_change.is_none(),
@@ -299,6 +310,30 @@ impl Balancer {
         let amount = positive(&item.token.amount)?;
         let weight = positive(&item.weight)?;
         Ok((amount.to_legacy_dec(), weight.to_legacy_dec()))
+    }
+}
+
+/// GetTotalPoolLiquidity uses the pool record for GAMM and the bank for CL.
+pub(crate) fn reserve(store: &impl Store, id: u64, denom: &str) -> Result<crate::fees::Int> {
+    match gamm_record(store, id)? {
+        Some(Fields::Balancer(pool)) => Ok(pool.asset(denom)?.0.truncate_int()),
+        Some(Fields::Stableswap(pool)) => {
+            let asset = pool
+                .pool_liquidity
+                .iter()
+                .find(|coin| coin.denom == denom)
+                .context("missing Stableswap asset")?;
+            positive(&asset.amount)
+        }
+        None => {
+            let pool = concentrated(store, id)?;
+            ensure!(
+                denom == pool.token0 || denom == pool.token1,
+                "denom absent from pool"
+            );
+            crate::bank::balance(store, &pool.address, denom)
+        }
+        _ => bail!("unsupported reserve source"),
     }
 }
 
