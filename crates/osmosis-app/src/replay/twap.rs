@@ -8,7 +8,7 @@ use osmosis_state::{Changes, Store};
 use prost::Message;
 
 use crate::fees::LegacyDec;
-use crate::fixed::{BIG, DEC, round_even};
+use crate::fixed::{BIG, DEC, Precision};
 use crate::pools::{Balancer, Concentrated};
 
 use super::{begin::timestamp, decode, read};
@@ -68,7 +68,7 @@ fn log2(value: &LegacyDec) -> Result<LegacyDec> {
         if bit.is_zero() {
             break;
         }
-        x = round_even(&x * &x, &BIG);
+        x = Precision::Double.round_unsigned(&(&x * &x));
         if x >= two {
             x >>= 1usize;
             fraction += &bit;
@@ -86,9 +86,9 @@ fn log2(value: &LegacyDec) -> Result<LegacyDec> {
 // product or its reciprocal to SDK precision. The reciprocal follows
 // BigDec.Quo's extra guard digits before rounding.
 pub(super) fn spots(sqrt: &BigUint) -> Result<(LegacyDec, LegacyDec)> {
-    let squared = round_even(sqrt * sqrt, &BIG);
+    let squared = Precision::Double.round_unsigned(&(sqrt * sqrt));
     ensure!(squared >= BigUint::one(), "zero spot price");
-    let inverse = round_even(&*BIG * &*BIG * &*BIG / &squared, &BIG);
+    let inverse = Precision::Double.round_unsigned(&(&*BIG * &*BIG * &*BIG / &squared));
     let sdk = |value: BigUint| LegacyDec::from_bigint_with_prec(&BigInt::from(value / &*DEC), 18);
     Ok((sdk(inverse)?, sdk(squared)?))
 }

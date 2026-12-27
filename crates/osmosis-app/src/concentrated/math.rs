@@ -11,7 +11,7 @@ use num_traits::Zero as _;
 
 use super::{Direction, Kind};
 
-use crate::fixed::{BIG, DEC, round_even};
+use crate::fixed::{BIG, DEC, Precision};
 
 pub(super) const MIN_TICK: i64 = -108_000_000;
 pub(super) const MAX_TICK: i64 = 342_000_000;
@@ -97,7 +97,7 @@ fn deltas(
             (input, product / &*DEC)
         }
         Direction::Increasing => {
-            let input = round_even(product.clone(), &DEC).div_ceil(&BIG) * &*DEC;
+            let input = Precision::Legacy.round_unsigned(&product).div_ceil(&BIG) * &*DEC;
             let output = ((product / &*DEC) * &*BIG / high) * &*BIG / low;
             (input, output)
         }
