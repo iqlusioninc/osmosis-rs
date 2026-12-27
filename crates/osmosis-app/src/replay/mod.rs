@@ -140,7 +140,7 @@ fn execute_inner(
                         &mut writes,
                     )?,
                     #[cfg(feature = "wasm")]
-                    tx::amino::EXECUTE | ibc::relay::RECV | ibc::relay::ACK => {
+                    tx::amino::EXECUTE | ibc::relay::RECV | ibc::relay::ACK | contracts::EXEC => {
                         contracts::Dispatch::new(
                             &parent,
                             &mut writes,

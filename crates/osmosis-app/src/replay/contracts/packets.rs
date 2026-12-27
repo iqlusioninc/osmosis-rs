@@ -119,6 +119,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
     ) -> Result<Vec<u8>> {
         match url {
             tx::amino::EXECUTE => self.apply(sender, msg),
+            super::EXEC => self.exec(sender, msg),
             relay::RECV => self.receive(sender, msg),
             relay::ACK => self.acknowledge(sender, msg),
             _ => bail!("unsupported contract message"),
