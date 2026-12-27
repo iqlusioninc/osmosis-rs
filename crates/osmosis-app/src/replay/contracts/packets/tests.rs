@@ -36,8 +36,25 @@ impl Store for Case {
     }
 }
 impl OrderedStore for Case {
-    fn neighbors(&self, _: &str, _: &[u8]) -> Result<Neighbors> {
-        bail!("unexpected gap read")
+    fn neighbors(&self, store: &str, key: &[u8]) -> Result<Neighbors> {
+        // The failed update fixture includes the oldest consensus index
+        // entry, the first leaf after the client prefix.
+        ensure!(
+            store == "ibc" && key == b"clients/07-tendermint-1862/iterateConsensusStates",
+            "unexpected gap read"
+        );
+        let (_, raw, value) = self
+            .before
+            .iter()
+            .find(|(s, k, _)| s == store && k.starts_with(&hex::encode(key)))
+            .context("oldest consensus index")?;
+        Ok(Neighbors {
+            left: None,
+            right: Some(osmosis_state::Leaf {
+                key: hex::decode(raw)?,
+                value: hex::decode(value.as_ref().context("index value")?)?,
+            }),
+        })
     }
 }
 
@@ -207,5 +224,85 @@ fn axelar_metadata_stays_out_of_the_contract_message() -> Result<()> {
     );
     assert!(serde_json::from_str::<Memo>(r#"{"wasm":{"source_chain":"Ethereum"}}"#).is_err());
     assert!(hook_message(json!("not an object")).is_err());
+    Ok(())
+}
+
+fn failed_ack() -> Result<Case> {
+    Ok(serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/failed-ack-v33.json"
+    ))?)
+}
+
+#[test]
+fn callback_failure_rolls_back_both_messages_but_keeps_ante() -> Result<()> {
+    let state = failed_ack()?;
+    let header = state.header();
+    let mut ante = Changes::default();
+    let tx = tx::authenticate(
+        &state,
+        &header,
+        &hex::decode(&state.transaction)?,
+        1,
+        &mut ante,
+    )?;
+    assert_eq!(tx.messages.len(), 2);
+    assert_eq!(tx.messages[0].type_url, crate::replay::ibc::UPDATE);
+    assert_eq!(tx.messages[1].type_url, relay::ACK);
+    state.check(&ante)?;
+
+    let dir = tempfile::tempdir()?;
+    let mut vm = crate::wasm::Runtime::new(dir.path(), &header)?;
+    let pending = ante.overlay(&state);
+    let delivery = crate::replay::run_messages(&pending, &header, &tx, Some(&mut vm), 0)?;
+    assert_eq!(delivery.receipt.code, 11);
+    assert_eq!(delivery.receipt.gas_wanted, 526_382);
+    assert!(delivery.receipt.data.is_empty());
+    assert_eq!(delivery.changes.iter().count(), 0);
+    assert!(delivery.touched.prices.is_empty());
+    assert!(delivery.touched.swaps.is_empty());
+    Ok(())
+}
+
+#[test]
+fn callback_failure_requires_a_verified_ack_and_a_strict_gas_bound() -> Result<()> {
+    let state = failed_ack()?;
+    let header = state.header();
+    let mut ante = Changes::default();
+    let mut tx = tx::authenticate(
+        &state,
+        &header,
+        &hex::decode(&state.transaction)?,
+        1,
+        &mut ante,
+    )?;
+    let dir = tempfile::tempdir()?;
+    let mut vm = crate::wasm::Runtime::new(dir.path(), &header)?;
+    let pending = ante.overlay(&state);
+    for limit in [0, CALLBACK_GAS_LIMIT] {
+        tx.gas_wanted = limit;
+        assert!(crate::replay::run_messages(&pending, &header, &tx, Some(&mut vm), 0).is_err());
+    }
+    tx.gas_wanted = CALLBACK_GAS_LIMIT - 1;
+    let delivery = crate::replay::run_messages(&pending, &header, &tx, Some(&mut vm), 0)?;
+    assert_eq!(delivery.receipt.code, 11);
+    let mut ack: MsgAcknowledgement = decode(&tx.messages[1].value)?;
+    let packet = ack.packet.as_ref().context("packet")?;
+    let data: Transfer = serde_json::from_slice(&packet.data)?;
+    let key = [&[2][..], &bank::address(&data.sender)?].concat();
+    let mut registered = Changes::default();
+    registered.set("wasm", key, vec![8, 1]);
+    assert!(
+        crate::replay::run_messages(
+            &registered.overlay(&pending),
+            &header,
+            &tx,
+            Some(&mut vm),
+            0
+        )
+        .is_err()
+    );
+    ack.proof_acked.clear();
+    tx.messages[1].value = ack.encode_to_vec();
+    assert!(crate::replay::run_messages(&pending, &header, &tx, Some(&mut vm), 0).is_err());
     Ok(())
 }

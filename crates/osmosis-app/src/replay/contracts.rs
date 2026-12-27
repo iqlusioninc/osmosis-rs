@@ -20,6 +20,7 @@ use crate::fees;
 use crate::wasm::Runtime;
 
 pub(super) use authz::EXEC;
+pub(super) use packets::Outcome;
 
 const MAX_DEPTH: usize = 8;
 const MAX_MESSAGES: usize = 64;
