@@ -85,4 +85,4 @@ prost-gostr = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72
 # Use Celestia's numeric adapter from PR 1185 for every crate, including
 # its SDK and transaction types, until the adapter reaches the storage pin.
 [patch."https://github.com/celestiaorg/celestia-rs"]
-math = { git = "https://github.com/zmanian/celestia-rs", rev = "c5b512ed6fd183531aa0bcead86b6efe4f5f689a" }
+math = { git = "https://github.com/zmanian/celestia-rs", rev = "fab579f62c7df6fb43443de0feab6d099d33855f" }

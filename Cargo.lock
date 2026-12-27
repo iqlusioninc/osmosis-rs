@@ -2175,7 +2175,7 @@ dependencies = [
 [[package]]
 name = "math"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=c5b512ed6fd183531aa0bcead86b6efe4f5f689a#c5b512ed6fd183531aa0bcead86b6efe4f5f689a"
+source = "git+https://github.com/zmanian/celestia-rs?rev=fab579f62c7df6fb43443de0feab6d099d33855f#fab579f62c7df6fb43443de0feab6d099d33855f"
 dependencies = [
  "cosmos-sdk-math",
  "num-bigint",
