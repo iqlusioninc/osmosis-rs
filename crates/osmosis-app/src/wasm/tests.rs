@@ -4,6 +4,7 @@ use cosmwasm_std::Order;
 use osmosis_state::Neighbors;
 
 use super::*;
+use sha2::{Digest as _, Sha256};
 
 #[derive(Default)]
 struct State(BTreeMap<(String, Vec<u8>), Vec<u8>>);
@@ -92,6 +93,11 @@ fn query_uses_only_its_own_keys_and_checksum_matched_bytecode() -> Result<()> {
         .err()
         .context("accepted corrupt code")?;
     assert!(error.to_string().contains("checksum mismatch"));
+    std::fs::File::create(&path)?.set_len(u64::try_from(MAX_CODE_BYTES)? + 1)?;
+    let error = query_at(&state, temp.path(), 7, contract, b"{}")
+        .err()
+        .context("accepted oversized code")?;
+    assert!(error.to_string().contains("file size"));
     Ok(())
 }
 

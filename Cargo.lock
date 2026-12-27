@@ -503,7 +503,7 @@ dependencies = [
 [[package]]
 name = "celestia-core-proto"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "pbjson",
  "prost-gostr-std",
@@ -514,7 +514,7 @@ dependencies = [
 [[package]]
 name = "celestia-proto"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "celestia-core-proto",
  "gostr",
@@ -915,7 +915,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 [[package]]
 name = "crypto"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "blst",
  "curve25519-dalek 5.1.0",
@@ -972,7 +972,7 @@ dependencies = [
 [[package]]
 name = "ctypes"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "celestia-core-proto",
  "crypto",
@@ -1279,7 +1279,7 @@ checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 [[package]]
 name = "encoding"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "base64 0.23.1",
  "bech32 0.9.1",
@@ -1453,7 +1453,7 @@ dependencies = [
 [[package]]
 name = "gaia-verify"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/gaia-rs?rev=1ad8e62e8ff77d1f43c4cd714f67db0fcc65d440#1ad8e62e8ff77d1f43c4cd714f67db0fcc65d440"
+source = "git+https://github.com/iqlusioninc/gaia-rs?rev=025e276e36a72ad30f013546cc8c84628d99e1a0#025e276e36a72ad30f013546cc8c84628d99e1a0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1534,7 +1534,7 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 [[package]]
 name = "gostr"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 
 [[package]]
 name = "group"
@@ -1550,7 +1550,7 @@ dependencies = [
 [[package]]
 name = "hash"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "digest 0.10.7",
  "ripemd",
@@ -1654,7 +1654,7 @@ dependencies = [
 [[package]]
 name = "iavl"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "foldhash",
  "hash",
@@ -1683,7 +1683,7 @@ dependencies = [
 [[package]]
 name = "ics23-proofs"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "iavl",
  "ics23",
@@ -1826,7 +1826,7 @@ dependencies = [
 [[package]]
 name = "kvdb"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "libc",
  "redb",
@@ -1836,7 +1836,7 @@ dependencies = [
 [[package]]
 name = "kvstore"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "iavl",
 ]
@@ -1984,7 +1984,7 @@ dependencies = [
 [[package]]
 name = "light"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "base64 0.23.1",
  "ctypes",
@@ -2099,7 +2099,7 @@ dependencies = [
 [[package]]
 name = "math"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "num-bigint",
  "num-traits",
@@ -2135,7 +2135,7 @@ dependencies = [
 [[package]]
 name = "merkle"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "hash",
  "thiserror 2.0.24",
@@ -2199,7 +2199,7 @@ checksum = "1fafa6961cabd9c63bcd77a45d7e3b7f3b552b70417831fb0f56db717e72407e"
 [[package]]
 name = "multistore"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "encoding",
  "hash",
@@ -2742,7 +2742,7 @@ dependencies = [
 [[package]]
 name = "prost-gostr"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "gostr",
  "prost 0.13.5",
@@ -2751,7 +2751,7 @@ dependencies = [
 [[package]]
 name = "prost-gostr-std"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "prost-gostr",
  "protobuf-wkt",
@@ -2780,7 +2780,7 @@ dependencies = [
 [[package]]
 name = "protobuf-wkt"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "bytes",
  "pbjson",
@@ -3183,7 +3183,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "sdk"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "celestia-core-proto",
  "celestia-proto",
@@ -3464,13 +3464,14 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "snapshots"
 version = "0.0.1"
-source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=6851dfadb63cb4bfa5d2c59504e4b12ac737332f#6851dfadb63cb4bfa5d2c59504e4b12ac737332f"
 dependencies = [
  "flate2",
  "hash",
  "iavl",
  "multistore",
  "prost 0.13.5",
+ "rustix",
  "tracing",
 ]
 

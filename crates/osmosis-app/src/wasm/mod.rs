@@ -5,8 +5,6 @@
 mod bridge;
 mod host;
 
-use std::fs::File;
-use std::io::Read as _;
 use std::path::Path;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -17,14 +15,13 @@ use cosmwasm_vm::internals::{compile_module, instance_from_module};
 use cosmwasm_vm::{Backend, Instance, Size, call_query};
 use osmosis_state::{Local, OrderedStore, Store};
 use prost::Message;
-use sha2::{Digest as _, Sha256};
 use wasmer::{Engine, Module};
 
 use crate::replay::balances::address;
 use bridge::{Api, Bridge, Finished, Request};
 use host::Host;
 
-const MAX_CODE_BYTES: u64 = 8 << 20;
+const MAX_CODE_BYTES: usize = 8 << 20;
 const MEMORY_LIMIT: Size = Size::mebi(32);
 const VM_GAS: u64 = 140_000_000_000;
 const MAX_QUERY_BYTES: usize = 64 << 10;
@@ -86,20 +83,7 @@ fn checksum(store: &impl Store, addr: &[u8]) -> Result<[u8; 32]> {
 }
 
 fn load(dir: &Path, digest: [u8; 32]) -> Result<(Module, Engine)> {
-    let path = dir.join("wasm").join(hex::encode(digest));
-    ensure!(path.symlink_metadata()?.is_file(), "invalid Wasm code file");
-    let mut code = Vec::new();
-    File::open(&path)?
-        .take(MAX_CODE_BYTES + 1)
-        .read_to_end(&mut code)?;
-    ensure!(
-        code.len() as u64 <= MAX_CODE_BYTES,
-        "contract exceeds local code size limit"
-    );
-    ensure!(
-        <[u8; 32]>::from(Sha256::digest(&code)) == digest,
-        "contract checksum mismatch"
-    );
+    let code = osmosis_state::read_contract(dir, &digest, MAX_CODE_BYTES)?;
     compile_module(&code, Some(MEMORY_LIMIT)).map_err(|err| anyhow!("compiling Wasm code: {err}"))
 }
 
