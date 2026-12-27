@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::{
     capability::v1::CapabilityOwners,
     ibc::{
-        applications::transfer::v1::{DenomTrace, MsgTransfer, MsgTransferResponse, Params},
+        applications::transfer::v1::{DenomTrace, MsgTransfer, Params},
         core::{
             channel::v1::{Channel, Counterparty, Order, Packet, State},
             connection::v1::{ConnectionEnd, State as ConnectionState},
@@ -18,7 +18,7 @@ use ctypes::Time;
 use ibc_types::{height, host, packet, transfer};
 use osmosis_state::{Changes, Store};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{Any, CLIENT, Client, Consensus, STORE, decode, nanos, read};
 use crate::{bank, codec::amount, fees::validate_denom};
@@ -31,10 +31,36 @@ const MAX_CAPABILITIES: u64 = 1_024;
 #[serde(deny_unknown_fields)]
 struct Callback {
     ibc_callback: String,
+    #[serde(default, deserialize_with = "forward_metadata")]
+    forward: Option<Value>,
+}
+
+// A present forward field must be an object. Treating JSON null as
+// absent would change the commitment after the local callback is stripped.
+fn forward_metadata<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    let value = Value::deserialize(d)?;
+    if !value.is_object() {
+        return Err(serde::de::Error::custom(
+            "expected packet forwarding metadata",
+        ));
+    }
+    Ok(Some(value))
+}
+
+impl Callback {
+    fn remote_memo(self) -> Result<String> {
+        match self.forward {
+            None => Ok(String::new()),
+            Some(forward) => {
+                let bytes = crate::replay::tx::amino::hook_message(json!({"forward":forward}))?;
+                Ok(String::from_utf8(bytes)?)
+            }
+        }
+    }
 }
 
 // The Go packet JSON follows the protobuf field order. Its bytes are
-// committed verbatim. This path accepts only a local callback as memo.
+// committed verbatim. Only the local callback is removed at send time.
 #[derive(Serialize)]
 struct Data<'a> {
     denom: String,
@@ -111,12 +137,16 @@ pub(super) fn active_client(store: &impl Store, now: Time, id: &str) -> Result<(
     Ok((client, trusted))
 }
 
-fn counterparty(store: &impl Store, now: Time, msg: &MsgTransfer) -> Result<Counterparty> {
+fn counterparty(
+    store: &impl Store,
+    now: Time,
+    msg: &MsgTransfer,
+) -> Result<(Counterparty, String)> {
     ensure!(msg.source_port == PORT, "wrong transfer port");
     let id = &msg.source_channel;
     let params: Params = decode(&read(store, PORT, transfer::PARAMS_KEY)?)?;
     ensure!(params.send_enabled, "IBC sends disabled");
-    let (cp, connection) = endpoint(store, id)?;
+    let (cp, connection, connection_id) = endpoint(store, id)?;
     let (client, trusted) = active_client(store, now, &connection.client_id)?;
     ensure!(
         !height::timeout_elapsed(
@@ -127,10 +157,13 @@ fn counterparty(store: &impl Store, now: Time, msg: &MsgTransfer) -> Result<Coun
         ),
         "IBC timeout elapsed"
     );
-    Ok(cp)
+    Ok((cp, connection_id))
 }
 
-pub(super) fn endpoint(store: &impl Store, id: &str) -> Result<(Counterparty, ConnectionEnd)> {
+pub(super) fn endpoint(
+    store: &impl Store,
+    id: &str,
+) -> Result<(Counterparty, ConnectionEnd, String)> {
     let n = id.strip_prefix("channel-").context("invalid channel")?;
     ensure!(n.parse::<u64>()?.to_string() == n, "invalid channel number");
     ensure!(
@@ -157,10 +190,10 @@ pub(super) fn endpoint(store: &impl Store, id: &str) -> Result<(Counterparty, Co
         "connection closed"
     );
     check_owners(store, id)?;
-    Ok((cp, connection))
+    Ok((cp, connection, hop.clone()))
 }
 
-fn callback(msg: &MsgTransfer, signer: &str, store: &impl Store) -> Result<Vec<u8>> {
+fn callback(msg: &MsgTransfer, signer: &str, store: &impl Store) -> Result<(Vec<u8>, String)> {
     ensure!(msg.sender == signer, "IBC transfer signer mismatch");
     ensure!(msg.memo.len() <= 256, "transfer memo outside replay limit");
     let hook: Callback = serde_json::from_str(&msg.memo)?;
@@ -180,7 +213,7 @@ fn callback(msg: &MsgTransfer, signer: &str, store: &impl Store) -> Result<Vec<u
         msg.timeout_timestamp != 0 && height::is_zero(&msg.timeout_height.unwrap_or_default()),
         "expected timestamp-only timeout"
     );
-    Ok(owner)
+    Ok((owner, hook.remote_memo()?))
 }
 
 /// No writes escape until the configured rate limiter has accepted this
@@ -191,9 +224,9 @@ pub(in crate::replay) fn send(
     signer: &str,
     msg: &MsgTransfer,
     authorize: impl FnOnce(&Changes, &str, &[u8]) -> Result<Changes>,
-) -> Result<(Changes, MsgTransferResponse)> {
-    let owner = callback(msg, signer, store)?;
-    let cp = counterparty(store, now, msg)?;
+) -> Result<(Changes, Packet, String)> {
+    let (owner, forwarded) = callback(msg, signer, store)?;
+    let (cp, connection) = counterparty(store, now, msg)?;
     let channel = &msg.source_channel;
     let coin = msg.token.as_ref().context("missing transfer token")?;
     let value = amount(coin.amount.as_bytes())?;
@@ -235,7 +268,7 @@ pub(in crate::replay) fn send(
         delta.extend(writes);
     }
 
-    data.memo = "";
+    data.memo = &forwarded;
     let packet = Packet {
         sequence,
         source_port: PORT.to_owned(),
@@ -249,5 +282,28 @@ pub(in crate::replay) fn send(
     delta.set(STORE, next, following.to_be_bytes().to_vec());
     delta.set(STORE, commitment, packet::commit_packet(&packet));
     delta.set(HOOKS, hook, signer.as_bytes().to_vec());
-    Ok((delta, MsgTransferResponse { sequence }))
+    Ok((delta, packet, connection))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_memo_removes_only_the_callback_and_orders_forward_fields() -> Result<()> {
+        let local: Callback = serde_json::from_str(r#"{"ibc_callback":"owner"}"#)?;
+        assert_eq!(local.remote_memo()?, "");
+        let combined: Callback = serde_json::from_str(
+            r#"{"ibc_callback":"owner","forward":{"timeout":86400000000000,"receiver":"r","channel":"channel-132","port":"transfer","retries":2}}"#,
+        )?;
+        assert_eq!(
+            combined.remote_memo()?,
+            r#"{"forward":{"channel":"channel-132","port":"transfer","receiver":"r","retries":2,"timeout":86400000000000}}"#
+        );
+        assert!(
+            serde_json::from_str::<Callback>(r#"{"ibc_callback":"owner","forward":null}"#).is_err()
+        );
+        assert!(serde_json::from_str::<Callback>(r#"{"ibc_callback":"owner","other":1}"#).is_err());
+        Ok(())
+    }
 }

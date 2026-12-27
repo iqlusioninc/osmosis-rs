@@ -271,14 +271,14 @@ impl Trade {
         })
     }
 
-    // Only a single exact-in hop can be handled by the VM pool adapter.
-    // Mixed paths still fail in native quoting.
+    // A single path may start with a CosmWasm pool. The native router
+    // quotes any remaining hops after the pool has settled its output.
     #[cfg(feature = "wasm")]
     pub(super) fn contract_pool(&self, store: &impl Store) -> Result<Option<ContractPool>> {
         let [path] = self.trade.paths.as_slice() else {
             return Ok(None);
         };
-        let [route] = path.pools.as_slice() else {
+        let [route, tail @ ..] = path.pools.as_slice() else {
             return Ok(None);
         };
         if self.kind != Kind::ExactIn || pools::route_type(store, route.pool_id)? != 3 {
@@ -293,8 +293,38 @@ impl Trade {
                 amount: path.specified.clone(),
             },
             output: route.denom.clone(),
-            minimum,
+            // RouteExactAmountIn sets a minimum of one for each
+            // intermediate hop. The signed minimum is for the final asset.
+            minimum: if tail.is_empty() {
+                minimum
+            } else {
+                Int::from_u64(1)
+            },
         }))
+    }
+
+    #[cfg(feature = "wasm")]
+    pub(super) fn native_remainder(&self, received: &Int) -> Option<Self> {
+        let [path] = self.trade.paths.as_slice() else {
+            return None;
+        };
+        let (first, tail) = path.pools.split_first()?;
+        if tail.is_empty() {
+            return None;
+        }
+        Some(Self {
+            trade: Split::single(
+                self.trade.sender.clone(),
+                tail.to_vec(),
+                Coin {
+                    denom: first.denom.clone(),
+                    amount: received.marshal(),
+                },
+                self.trade.limit.clone(),
+            ),
+            kind: Kind::ExactIn,
+            address: self.address.clone(),
+        })
     }
 
     pub(super) fn settle(
@@ -302,6 +332,18 @@ impl Trade {
         store: &impl OrderedStore,
         changes: &mut Changes,
         touched: &mut Activity,
+    ) -> Result<Vec<u8>> {
+        self.settle_observed(store, changes, touched, |_, _, _, _| Ok(()))
+    }
+
+    // Contract replies need bank and swap events in the order the router
+    // applied them. Ordinary SDK transactions only consume the state writes.
+    pub(super) fn settle_observed(
+        &self,
+        store: &impl OrderedStore,
+        changes: &mut Changes,
+        touched: &mut Activity,
+        mut observe: impl FnMut(&str, &Hop, &Estimate, &Prices) -> Result<()>,
     ) -> Result<Vec<u8>> {
         let trade = &self.trade;
         let kind = self.kind;
@@ -344,6 +386,7 @@ impl Trade {
                     kind,
                 )
                 .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
+                observe(input, hop, quote, &prices)?;
                 activity.prices.insert(hop.pool_id, prices);
                 activity.swaps.push(Swap {
                     pool: hop.pool_id,

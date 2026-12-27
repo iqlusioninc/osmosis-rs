@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use super::Dispatch;
 use crate::bank;
 use crate::fees::validate_denom;
+use crate::replay::tx::amino::hook_message;
 use crate::replay::{amount, decode, ibc::relay, read, tx};
 
 #[derive(Deserialize, Serialize)]
@@ -55,31 +56,6 @@ fn intermediary(channel: &str, sender: &str) -> Result<String> {
         address.to_base32(),
         Variant::Bech32,
     )?)
-}
-
-// The Go hook decodes the memo into an interface{} before re-encoding
-// the message. Whole numbers pass through float64, including timestamps.
-// This replay path supports unsigned integer literals in the u64 range.
-fn hook_message(mut msg: Value) -> Result<Vec<u8>> {
-    ensure!(msg.is_object(), "expected an object as Wasm hook message");
-    let mut stack = vec![&mut msg];
-    while let Some(node) = stack.pop() {
-        match node {
-            Value::Number(n) => {
-                ensure!(n.is_u64(), "unsupported Wasm hook number");
-                let rounded = n
-                    .as_f64()
-                    .context("invalid hook number")?
-                    .to_string()
-                    .parse::<u64>()?;
-                *n = rounded.into();
-            }
-            Value::Array(values) => stack.extend(values),
-            Value::Object(fields) => stack.extend(fields.values_mut()),
-            _ => {}
-        }
-    }
-    tx::amino::sorted_json(msg)
 }
 
 fn voucher(store: &impl Store, channel: &str, base: &str) -> Result<String> {

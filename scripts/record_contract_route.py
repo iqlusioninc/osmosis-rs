@@ -15,6 +15,8 @@ POOL_2477 = "448b4d311a8c178949eb394037ad944eed098d23dd0f8fe8fc5ada63568f5a9f"
 
 
 def keys():
+    # The router distinguishes a first contract hop from a native one.
+    yield "poolmanager", b"\x021339"
     for pool in (1339, 2477, 1460, 1464):
         yield "gamm", b"\x02" + pool.to_bytes(8, "big")
     for denom in (TOKEN, HOP, OUTPUT):

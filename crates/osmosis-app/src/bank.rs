@@ -94,7 +94,6 @@ pub(crate) fn transfer(
     if value.is_zero() {
         return Ok(());
     }
-    ensure!(from != to, "self-transfer unsupported");
     let debit = key(from, denom)?;
     let credit = key(to, denom)?;
     let balance = |key: &[u8]| -> Result<Int> {
@@ -103,8 +102,14 @@ pub(crate) fn transfer(
         };
         stored_amount(&raw)
     };
-    let left = balance(&debit)?.checked_sub(value)?;
+    let start = balance(&debit)?;
+    let left = start.checked_sub(value)?;
     ensure!(!left.is_negative(), "insufficient balance");
+    if from == to {
+        // Go debits and then credits the same account. Validate the debit
+        // first and keep the write even when the final amount is unchanged.
+        return write(changes, from, denom, start);
+    }
     let received = balance(&credit)?.checked_add(value)?;
     write(changes, from, denom, left)?;
     write(changes, to, denom, received)
@@ -211,6 +216,37 @@ mod tests {
         assert!(balance(&Empty, &owner.to_uppercase(), "uosmo").is_err());
         assert!(balance(&Empty, "osmo1bad", "uosmo").is_err());
         assert!(stored_amount(&[]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn paying_oneself_validates_the_debit_and_keeps_the_credit_write() -> Result<()> {
+        let owner = [7; 32];
+        let debit = key(&owner, "uosmo")?;
+        let mut pending = Changes::default();
+        let encoded = b"\x0a\x05uosmo\x12\x01\x31".to_vec();
+        pending.set("bank", debit.clone(), encoded.clone());
+        assert!(
+            transfer(
+                &Empty,
+                &mut pending,
+                &owner,
+                &owner,
+                "uosmo",
+                &amount(b"2")?
+            )
+            .is_err()
+        );
+        assert_eq!(pending.get(&Empty, "bank", &debit)?, Some(encoded));
+        transfer(
+            &Empty,
+            &mut pending,
+            &owner,
+            &owner,
+            "uosmo",
+            &amount(b"1")?,
+        )?;
+        assert_eq!(pending.get(&Empty, "bank", &debit)?, Some(b"1".to_vec()));
         Ok(())
     }
 

@@ -58,7 +58,8 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         sender: &str,
         msg: &MsgTransfer,
     ) -> Result<MsgTransferResponse> {
-        let (writes, result) = {
+        self.events.burn(msg)?;
+        let (writes, packet, connection) = {
             let state = self.changes.overlay(self.store);
             transfer::send(
                 &state,
@@ -74,12 +75,16 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                         response.messages.is_empty(),
                         "rate limiter submessages unsupported"
                     );
+                    self.events.call("sudo", limiter, &response)?;
                     Ok(writes)
                 },
             )?
         };
+        self.events.packet(msg, &packet, &connection)?;
         self.changes.extend(writes);
-        Ok(result)
+        Ok(MsgTransferResponse {
+            sequence: packet.sequence,
+        })
     }
 }
 

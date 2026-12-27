@@ -300,10 +300,13 @@ Other execution failures stop replay.
 
 With the optional `wasm` feature, local replay can execute existing contracts
 and nested bank sends, contract calls and exact-input swaps. Contract
-messages can use the same native routes as signed transactions, or one
-zero-fee CosmWasm pool. The pool input goes to its registered module
-account after matching the module name, address and live contract code ID.
-Ordinary transfers still require a base account.
+messages can use the same native routes as signed transactions. A
+zero-fee CosmWasm pool can also precede a native route. Its input goes
+to the registered module account after matching the module name, address
+and live contract code ID. The next hop uses the actual output credit.
+Only the final hop takes the caller’s minimum. A pool mint checks the
+token factory admin, bank metadata, absence of a transfer hook and the
+factory module’s mint permission. Ordinary transfers require a base account.
 An isolated two-hop test checks the adapter’s
 Balancer trade through pools 1339 and 2477 at height 79,255,111.
 
@@ -311,7 +314,8 @@ Contract transfers can return a single-hop ICS-20 voucher with a
 timestamp timeout and a callback to the sender. Replay checks the channel
 owners in the first 1,024 capability records, debits and burns the voucher,
 calls the configured rate limiter, and strips the local callback before
-computing the packet commitment. A test for the ATOM return at 79,255,111
+computing the packet commitment. A forwarding instruction survives the
+callback removal with its fields in Go JSON order. A test for the ATOM return at 79,255,111
 compares eight stored values or deletions with the archive. It substitutes
 small Wasm exports to check the authorization and reply messages. This
 fixture covers one leg of the transaction. A second test uses the shared
@@ -352,6 +356,13 @@ executes the selected route and burns the principal again. User and
 protocol swaps share the same settlement code. TWAP uses each pool's
 final price at the end of the block.
 
+At 79,255,169 a contract receives a voucher, swaps it in CosmWasm pool
+1878 and concentrated pool 1948, then sends the result back over IBC.
+The self-call reply includes the child events with stable attribute order.
+A protocol route through pool 2932 has no initial price or tick. The
+v33 search skips this first probe without spending pool points. Missing
+state and unrecognized pricing errors still stop replay.
+
 At 79,255,111, the swap in pool 1339 changes the optimum to 5,000,000
 uosmo in and 5,003,144 out. The route consumes 11 points. The full
 154-write transition on a local mainnet snapshot matches the app hash
@@ -366,8 +377,10 @@ routes and tick-crossing settlement are outside this subset.
 
 For legacy Amino signatures, the inline message must use integers that
 survive Go's JSON number conversion. The test at
-79,255,003 checks a recorded signature and a modified payload. Only successful
-ICS-20 sends support replies. Per-message gas limits, new contracts and
+79,255,003 checks a recorded signature and a modified payload. Replay supports replies to
+successful ICS-20 sends and successful Wasm self-calls. A self-call reply
+can carry up to 1,024 events, 8,192 attributes and 1 MiB of event text.
+Nested Wasm replies, per-message gas limits, new contracts and
 account creation outside the intermediary path are unsupported. Each block is limited to 32 calls and eight distinct binaries.
 
 Validator changes and many other transitions are outside this subset. An unsupported block
@@ -434,6 +447,7 @@ python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_packets.py https://rpc.osmosis.zone
+python3 scripts/record_factory.py https://rpc.osmosis.zone
 python3 scripts/record_exact_out.py https://rpc.osmosis.zone
 python3 scripts/record_rewards.py https://rpc.osmosis.zone
 python3 scripts/record_withdraw.py https://rpc.osmosis.zone

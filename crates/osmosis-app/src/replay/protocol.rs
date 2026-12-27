@@ -74,14 +74,17 @@ fn comparison_value(store: &impl OrderedStore, base: &str, profit: &Int) -> Resu
         pool_id,
         token_out: OSMO.to_owned(),
     };
-    let quote = pools::route_with_fee(
+    let quote = match pools::route_with_fee(
         store,
         base,
         &[hop],
         profit,
         Kind::ExactIn,
         TakerFee::Protocol,
-    )?;
+    ) {
+        Err(error) if error.is::<crate::concentrated::NoPosition>() => return Ok(None),
+        result => result?,
+    };
     Ok(quote.first().map(|q| q.output().clone()))
 }
 

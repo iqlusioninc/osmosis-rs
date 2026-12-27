@@ -10,14 +10,14 @@ use crate::fees::Int;
 use cosmwasm_std::AnyMsg;
 use osmosis_state::{Neighbors, Store};
 
-const ADAPTER: &str = "osmo1xzphwrc9aahmq7smwaggukwx5w2w8mmtqf5mk0ky0v6hh75paxsszfnlu5";
+pub(super) const ADAPTER: &str = "osmo1xzphwrc9aahmq7smwaggukwx5w2w8mmtqf5mk0ky0v6hh75paxsszfnlu5";
 const INPUT: &str =
     "factory/osmo1f5vfcph2dvfeqcqkhetwv75fda69z7e5c2dldm3kvgj23crkv6wqcn47a0/umilkTIA";
 const HOP: &str = "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4";
 const OUTPUT: &str = "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2";
 
 #[derive(serde::Deserialize)]
-struct Parent(Vec<(String, String, Option<String>)>);
+pub(super) struct Parent(Vec<(String, String, Option<String>)>);
 
 impl Store for Parent {
     fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -203,5 +203,119 @@ fn a_single_contract_pool_keeps_its_input_and_minimum() -> Result<()> {
     assert_eq!(pool.input.amount, swap.token_in.amount);
     assert_eq!(pool.output, OUTPUT);
     assert_eq!(pool.minimum, Int::from_u64(8));
+    assert!(trade.native_remainder(&Int::from_u64(8)).is_none());
+    Ok(())
+}
+
+#[test]
+fn intermediate_contract_pool_only_requires_one_output_unit() -> Result<()> {
+    let mut parent = Parent(vec![(
+        "poolmanager".into(),
+        hex::encode(b"\x023497"),
+        Some("0803".into()),
+    )]);
+    let swap = swaps::ExactIn {
+        sender: ADAPTER.to_owned(),
+        routes: vec![
+            swaps::Route {
+                pool_id: 3497,
+                denom: HOP.into(),
+            },
+            swaps::Route {
+                pool_id: 2477,
+                denom: OUTPUT.into(),
+            },
+        ],
+        token_in: Coin {
+            denom: INPUT.into(),
+            amount: b"12".to_vec(),
+        },
+        minimum_output: b"8".to_vec(),
+    };
+    let trade = swaps::Trade::decode(ADAPTER, swaps::EXACT_IN, &swap.encode_to_vec())?;
+    let pool = trade.contract_pool(&parent)?.context("expected VM pool")?;
+    assert_eq!(pool.output, HOP);
+    assert_eq!(pool.minimum, Int::from_u64(1));
+    let tail = trade
+        .native_remainder(&Int::from_u64(3))
+        .context("expected second hop")?;
+    // Inspect the reconstructed route without executing the second pool.
+    parent.0.push((
+        "poolmanager".into(),
+        hex::encode(b"\x022477"),
+        Some("0803".into()),
+    ));
+    let last = tail
+        .contract_pool(&parent)?
+        .context("expected final pool")?;
+    assert_eq!(last.input.denom, HOP);
+    assert_eq!(last.input.amount, b"3");
+    assert_eq!(last.output, OUTPUT);
+    assert_eq!(last.minimum, Int::from_u64(8));
+    Ok(())
+}
+
+#[test]
+fn reply_keeps_ordered_events_and_typed_execute_response() -> Result<()> {
+    use cosmwasm_std::{Binary, Event, Response, SubMsgResult};
+    let mut events = events::Events::default();
+    events.transfer("ignored", "outside", "1uosmo")?;
+    events.start()?;
+    assert!(events.start().is_err());
+    events.transfer("from", "to", "1uosmo")?;
+    let response = Response::new()
+        .add_attribute("z", "first")
+        .add_attribute(" a", " middle ")
+        .add_attribute("z", "last")
+        .add_event(Event::new(" custom ").add_attribute("amount", "7"));
+    events.call("execute", "dest", &response)?;
+    let reply = execute_reply(17, Binary::from(b"payload"), b"a".to_vec(), events.finish());
+    assert_eq!(reply.id, 17);
+    assert_eq!(reply.payload.as_slice(), b"payload");
+    let SubMsgResult::Ok(ok) = reply.result else {
+        bail!("expected successful reply")
+    };
+    assert_eq!(ok.msg_responses[0].value.as_slice(), b"\x0a\x01a");
+    assert_eq!(
+        ok.events.iter().map(|e| e.ty.as_str()).collect::<Vec<_>>(),
+        [
+            "coin_spent",
+            "coin_received",
+            "transfer",
+            "execute",
+            "wasm",
+            "wasm-custom"
+        ]
+    );
+    assert_eq!(
+        ok.events[4]
+            .attributes
+            .iter()
+            .map(|a| (a.key.as_str(), a.value.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("_contract_address", "dest"),
+            ("a", "middle"),
+            ("z", "first"),
+            ("z", "last")
+        ]
+    );
+    events.start()?;
+    assert!(events.finish().is_empty());
+    Ok(())
+}
+
+#[test]
+fn reject_invalid_or_excessive_reply_attributes() -> Result<()> {
+    use cosmwasm_std::Response;
+    for response in [
+        Response::new().add_attribute(" _reserved", "x"),
+        Response::new().add_attribute(" ", "x"),
+        Response::new().add_attribute("price", "x".repeat(1 << 20)),
+    ] {
+        let mut events = events::Events::default();
+        events.start()?;
+        assert!(events.call("execute", ADAPTER, &response).is_err());
+    }
     Ok(())
 }

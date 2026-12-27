@@ -1,6 +1,8 @@
 //! Replay successful contract calls, bank sends and native or contract pool
 //! swaps. All writes remain in the candidate until its app hash is checked.
 
+mod events;
+mod factory;
 mod ibc;
 mod packets;
 
@@ -28,6 +30,7 @@ pub(super) struct Dispatch<'a, 'code, S> {
     header: &'a Header,
     touched: &'a mut swaps::Activity,
     remaining: usize,
+    events: events::Events,
 }
 
 #[derive(Clone, Message)]
@@ -93,6 +96,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             header,
             touched,
             remaining: MAX_MESSAGES,
+            events: events::Events::default(),
         }
     }
 
@@ -108,6 +112,15 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
 
     fn send(&mut self, from: &str, to: &str, funds: &[Funds]) -> Result<()> {
         ensure!((1..=MAX_FUNDS).contains(&funds.len()), "invalid coin count");
+        self.events.transfer(
+            from,
+            to,
+            &funds
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        )?;
         let from = balances::address(from)?;
         let to = balances::address(to)?;
         tx::existing_recipient(&self.changes.overlay(self.store), &to)?;
@@ -156,6 +169,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             depth <= MAX_DEPTH,
             "contract call depth exceeds replay limit"
         );
+        let kind = if info.is_some() { "execute" } else { "sudo" };
         let (writes, response) = self.vm.dispatch(
             &self.changes.overlay(self.store),
             self.index,
@@ -163,6 +177,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             info,
             msg,
         )?;
+        self.events.call(kind, contract, &response)?;
         let result = self.respond(contract, writes, response, depth)?;
         Ok(result.map_or_else(Vec::new, |data| data.to_vec()))
     }
@@ -182,29 +197,46 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         let mut data = response.data;
         for sub in response.messages {
             ensure!(sub.gas_limit.is_none(), "contract gas caps unsupported");
-            if let Some(msg) = ibc::parse(contract, &sub.msg)? {
+            let wants_reply = matches!(sub.reply_on, ReplyOn::Success | ReplyOn::Always);
+            // Replay only handles successful children. An error still
+            // rejects the whole candidate even for ReplyOn::Error.
+            let reply = if let Some(msg) = ibc::parse(contract, &sub.msg)? {
                 ensure!(depth < MAX_DEPTH, "transfer exceeds contract call depth");
                 let sent = self.transfer(contract, &msg)?;
-                if matches!(sub.reply_on, ReplyOn::Success | ReplyOn::Always) {
-                    let reply = ibc::success(sub.id, sub.payload, sent);
-                    let (writes, response) = self.vm.reply(
-                        &self.changes.overlay(self.store),
-                        self.index,
-                        contract,
-                        &reply,
-                    )?;
-                    if let Some(replacement) =
-                        self.respond(contract, writes, response, depth + 1)?
-                    {
-                        data = Some(replacement);
-                    }
-                }
-            } else {
+                wants_reply.then(|| ibc::success(sub.id, sub.payload, sent))
+            } else if wants_reply {
+                ensure!(depth < MAX_DEPTH, "reply exceeds contract call depth");
+                let CosmosMsg::Wasm(cosmwasm_std::WasmMsg::Execute {
+                    contract_addr,
+                    msg,
+                    funds,
+                }) = sub.msg
+                else {
+                    bail!("unsupported non-Wasm reply");
+                };
                 ensure!(
-                    matches!(sub.reply_on, ReplyOn::Never),
-                    "unsupported contract reply"
+                    contract_addr == contract,
+                    "reply to a different contract unsupported"
                 );
+                self.events.start()?;
+                let result = self.execute(contract, contract, funds, &msg, depth + 1)?;
+                let events = self.events.finish();
+                Some(execute_reply(sub.id, sub.payload, result, events))
+            } else {
                 self.message(contract, sub.msg, depth + 1)?;
+                None
+            };
+            if let Some(reply) = reply {
+                let (writes, response) = self.vm.reply(
+                    &self.changes.overlay(self.store),
+                    self.index,
+                    contract,
+                    &reply,
+                )?;
+                self.events.call("reply", contract, &response)?;
+                if let Some(replacement) = self.respond(contract, writes, response, depth + 1)? {
+                    data = Some(replacement);
+                }
             }
         }
         Ok(data)
@@ -225,10 +257,22 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 self.execute(sender, &contract_addr, funds, &msg, depth)?;
                 Ok(())
             }
-            CosmosMsg::Any(any) => self.swap(sender, &any.type_url, &any.value, depth),
-            CosmosMsg::Stargate { type_url, value } => self.swap(sender, &type_url, &value, depth),
+            CosmosMsg::Any(any) => self.sdk_message(sender, &any.type_url, &any.value, depth),
+            CosmosMsg::Stargate { type_url, value } => {
+                self.sdk_message(sender, &type_url, &value, depth)
+            }
             _ => bail!("unsupported contract submessage"),
         }
+    }
+
+    fn sdk_message(&mut self, sender: &str, url: &str, bytes: &[u8], depth: usize) -> Result<()> {
+        if url == factory::MINT {
+            let issued = factory::mint(&self.changes.overlay(self.store), sender, bytes)?;
+            self.events.mint(&issued.recipient, &issued.coins)?;
+            self.changes.extend(issued.changes);
+            return Ok(());
+        }
+        self.swap(sender, url, bytes, depth)
     }
 
     fn check_pool(&mut self, id: u64, token_in: &str, token_out: &str) -> Result<(Pool, Vec<u8>)> {
@@ -259,6 +303,24 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         Ok((pool, address))
     }
 
+    fn native(&mut self, sender: &str, trade: &swaps::Trade) -> Result<()> {
+        let mut delta = Changes::default();
+        {
+            let state = self.changes.overlay(self.store);
+            trade.settle_observed(
+                &state,
+                &mut delta,
+                self.touched,
+                |input, hop, quote, prices| {
+                    self.events
+                        .native(&state, sender, input, hop, quote, prices)
+                },
+            )?;
+        }
+        self.changes.extend(delta);
+        Ok(())
+    }
+
     fn swap(&mut self, sender: &str, url: &str, msg: &[u8], depth: usize) -> Result<()> {
         ensure!(
             matches!(url, swaps::EXACT_IN | swaps::GAMM_EXACT_IN),
@@ -272,10 +334,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             minimum,
         }) = trade.contract_pool(&self.changes.overlay(self.store))?
         else {
-            let mut delta = Changes::default();
-            trade.settle(&self.changes.overlay(self.store), &mut delta, self.touched)?;
-            self.changes.extend(delta);
-            return Ok(());
+            return self.native(sender, &trade);
         };
         let (pool, address) = self.check_pool(id, &input.denom, &output)?;
         let token = funds(&input)?;
@@ -290,6 +349,11 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             &input.denom,
             &value,
         )?;
+        self.events
+            .taker_fee(sender, &fees::Int::zero(), &input.denom)?;
+        self.events
+            .transfer(sender, &pool.address, &token.to_string())?;
+        let start = balances::balance(&self.changes.overlay(self.store), sender, &output)?;
         let payload = serde_json::to_vec(&json!({
             "swap_exact_amount_in":{
                 "sender":sender,"token_in":token,"token_out_denom":output,
@@ -308,6 +372,11 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             received >= minimum && !received.is_zero(),
             "insufficient CosmWasm swap output"
         );
+        let end = balances::balance(&self.changes.overlay(self.store), sender, &output)?;
+        ensure!(
+            start.checked_add(&received)? == end,
+            "CosmWasm output credit mismatch"
+        );
         let mut delta = Changes::default();
         swaps::update_volume(
             &self.changes.overlay(self.store),
@@ -318,7 +387,44 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             &value,
         )?;
         self.changes.extend(delta);
+        self.events.swap(
+            id,
+            sender,
+            &token.to_string(),
+            &format!("{received}{output}"),
+        )?;
+        if let Some(native) = trade.native_remainder(&received) {
+            self.native(sender, &native)?;
+        }
         Ok(())
+    }
+}
+
+#[allow(
+    deprecated,
+    reason = "wasmd v0.54 returns both legacy data and typed replies"
+)]
+fn execute_reply(
+    id: u64,
+    payload: cosmwasm_std::Binary,
+    data: Vec<u8>,
+    events: Vec<cosmwasm_std::Event>,
+) -> cosmwasm_std::Reply {
+    use cosmwasm_std::{Binary, MsgResponse, Reply, SubMsgResponse, SubMsgResult};
+
+    let value = Binary::from(data.encode_to_vec());
+    Reply {
+        id,
+        payload,
+        gas_used: 0,
+        result: SubMsgResult::Ok(SubMsgResponse {
+            events,
+            data: (!value.is_empty()).then(|| value.clone()),
+            msg_responses: vec![MsgResponse {
+                type_url: "/cosmwasm.wasm.v1.MsgExecuteContractResponse".to_owned(),
+                value,
+            }],
+        }),
     }
 }
 
