@@ -34,12 +34,13 @@ pub struct Transition {
 }
 
 struct Receipt {
+    code: u32,
     gas_wanted: i64,
     data: Vec<u8>,
 }
 
 impl Transition {
-    /// Compare successful execution, response data and requested gas with
+    /// Compare the result code, response data and requested gas with
     /// independently authenticated ABCI results. Gas used is not simulated.
     pub fn check_results(&self, results: &[ExecTxResult]) -> Result<()> {
         ensure!(
@@ -47,7 +48,10 @@ impl Transition {
             "wrong transaction result count"
         );
         for (index, (receipt, result)) in self.receipts.iter().zip(results).enumerate() {
-            ensure!(result.code == 0, "unsupported failed transaction {index}");
+            ensure!(
+                result.code == receipt.code,
+                "result code mismatch for transaction {index}"
+            );
             ensure!(
                 result.gas_wanted == receipt.gas_wanted,
                 "gas wanted mismatch for transaction {index}"
@@ -112,7 +116,7 @@ fn execute_inner(
         .transpose()?;
     let mut receipts = Vec::new();
     let mut touched = swaps::Activity::default();
-    for (index, raw) in block.data.txs.iter().enumerate() {
+    'transactions: for (index, raw) in block.data.txs.iter().enumerate() {
         let mut ante = Changes::default();
         let tx = tx::authenticate(
             &changes.overlay(store),
@@ -160,8 +164,27 @@ fn execute_inner(
                     | swaps::EXACT_OUT
                     | swaps::GAMM_EXACT_OUT
                     | swaps::SPLIT_OUT => {
-                        swaps::Trade::decode(&tx.sender, &message.type_url, &message.value)?
-                            .settle(&parent, &mut writes, &mut touched)?
+                        let trade =
+                            swaps::Trade::decode(&tx.sender, &message.type_url, &message.value)?;
+                        match trade.settle(&parent, &mut writes, &mut touched) {
+                            Ok(data) => data,
+                            Err(error)
+                                if tx.messages.len() == 1
+                                    && message.type_url == swaps::GAMM_EXACT_IN
+                                    && error.is::<swaps::MinimumOutput>() =>
+                            {
+                                // The signed fee, key and sequence were applied in ante.
+                                // Discard the only message's writes. Trade publishes
+                                // its hooks and prices only after verifying the limit.
+                                receipts.push(Receipt {
+                                    code: 1,
+                                    gas_wanted: tx.gas_wanted,
+                                    data: Vec::new(),
+                                });
+                                continue 'transactions;
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
                     other => anyhow::bail!("unsupported message {other}"),
                 }
@@ -184,6 +207,7 @@ fn execute_inner(
         }
         // Each response keeps the message's type URL prefix and wire order.
         receipts.push(Receipt {
+            code: 0,
             gas_wanted: tx.gas_wanted,
             data: Responses { responses }.encode_to_vec(),
         });
@@ -221,4 +245,36 @@ struct Any {
 struct Responses {
     #[prost(message, repeated, tag = "2")]
     responses: Vec<Any>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_receipts_bind_code_gas_and_empty_response() -> Result<()> {
+        let tx = Transition {
+            changes: Changes::default(),
+            receipts: vec![Receipt {
+                code: 1,
+                gas_wanted: 330_000,
+                data: Vec::new(),
+            }],
+        };
+        let mut result = ExecTxResult {
+            code: 1,
+            gas_wanted: 330_000,
+            ..Default::default()
+        };
+        tx.check_results(std::slice::from_ref(&result))?;
+        result.code = 0;
+        assert!(tx.check_results(std::slice::from_ref(&result)).is_err());
+        result.code = 1;
+        result.gas_wanted += 1;
+        assert!(tx.check_results(std::slice::from_ref(&result)).is_err());
+        result.gas_wanted -= 1;
+        result.data.push(0);
+        assert!(tx.check_results(&[result]).is_err());
+        Ok(())
+    }
 }

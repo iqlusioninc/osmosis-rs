@@ -214,12 +214,25 @@ impl Split {
     fn check_limit(&self, kind: Kind, total: &Int) -> Result<()> {
         let limit = amount(&self.limit)?;
         match kind {
-            Kind::ExactIn => ensure!(total >= &limit, "minimum output not met"),
+            Kind::ExactIn => ensure!(total >= &limit, MinimumOutput),
             Kind::ExactOut => ensure!(total <= &limit, "maximum input exceeded"),
         }
         Ok(())
     }
 }
+
+/// A fully priced swap failed its signed minimum. This is the only
+/// failure the replay engine currently turns into a GAMM error receipt.
+#[derive(Debug)]
+pub(super) struct MinimumOutput;
+
+impl std::fmt::Display for MinimumOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("minimum output not met")
+    }
+}
+
+impl std::error::Error for MinimumOutput {}
 
 // Transient swap hooks are ordered and consumed once per transaction.
 // EndBlock, in contrast, needs only the final price in each pool.
