@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/osmosis-app", "crates/osmosis-verify", "crates/osmosis-rs"]
+default-members = ["crates/osmosis-rs"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/iqlusioninc/osmosis-rs"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[workspace.dependencies]
+# Match the exact Celestia revision used by gaia-verify so the types interoperate.
+ctypes = { git = "https://github.com/celestiaorg/celestia-rs", rev = "21c945d7e4299c321490eeac7faf418d7c305dee" }
+light = { git = "https://github.com/celestiaorg/celestia-rs", rev = "21c945d7e4299c321490eeac7faf418d7c305dee" }
+math = { git = "https://github.com/celestiaorg/celestia-rs", rev = "21c945d7e4299c321490eeac7faf418d7c305dee" }
+gaia-verify = { git = "https://github.com/iqlusioninc/gaia-rs", rev = "7190ed8ea742b3a3b642dac296d34b006eacf349" }
+osmosis-app = { path = "crates/osmosis-app" }
+osmosis-verify = { path = "crates/osmosis-verify" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+prost = "0.13"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
