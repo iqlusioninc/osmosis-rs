@@ -16,6 +16,7 @@ anyhow.workspace = true
 bech32.workspace = true
 ctypes.workspace = true
 hex.workspace = true
+light.workspace = true
 math.workspace = true
 num-bigint.workspace = true
 num-integer.workspace = true

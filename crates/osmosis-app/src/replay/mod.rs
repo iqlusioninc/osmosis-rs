@@ -5,6 +5,7 @@
 
 mod balances;
 mod begin;
+mod ibc;
 mod send;
 mod swaps;
 mod twap;
@@ -95,6 +96,13 @@ pub fn execute(
             let value = {
                 let parent = changes.overlay(store);
                 match message.type_url.as_str() {
+                    ibc::UPDATE => ibc::apply(
+                        &parent,
+                        &block.header,
+                        &tx.sender,
+                        &message.value,
+                        &mut writes,
+                    )?,
                     send::MSG_SEND => send::apply(&parent, &tx, &message.value, &mut writes)?,
                     swaps::EXACT_IN | swaps::GAMM_EXACT_IN | swaps::SPLIT_IN => swaps::apply(
                         &parent,

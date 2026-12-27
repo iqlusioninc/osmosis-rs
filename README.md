@@ -190,6 +190,13 @@ order comes from the previous verified header. The slashing test compares
 the bitmaps and counters for a new absence and an expired miss at
 79,255,003 with the next committed state. Blocks that would jail a validator remain unsupported.
 
+For IBC, replay supports Tendermint client updates from the latest stored
+consensus height to a higher one. It verifies the remote signed header and
+validator sets, records the new consensus state and host metadata, and
+prunes at most one expired consensus state. Offline examples cover clients
+for Gitopia, Lumera and XRPL EVM. Packet handling, misbehaviour and client
+upgrades are outside this subset.
+
 Replay supports empty blocks and up to 64 successful
 single-signer transactions of at most 128 KiB each. Each transaction must
 use direct secp256k1 signing, native fees and up to eight ordered messages.
@@ -237,6 +244,9 @@ The offline checkpoints matched both `rpc.osmosis.zone` and
 | Height | Header hash |
 | --- | --- |
 | 79,255,001 | `F4E4400B99D87B4A9B3821EDDEB27558AAADCBA48A5C55EFC1300B204FAB229A` |
+| 79,255,004 | `C1C2E21915DA6464ABA3BBB88949C0E7528E33DB68EA48DC2926024E2EBF2A53` |
+| 79,255,006 | `388109C544A0727ACF4E42CA082789A41060D4D8A318372057E47878FF82B53F` |
+| 79,255,025 | `9E37CEF07B6FFE3D739E42BF936A15DCAE62EA7AF9E4434BC4CD4FF05C228B9F` |
 | 79,255,336 | `51F2AB8F1BA13CB83925EF8E3B2D07FCE0928AC6DBC159A949AC9395F5C5B9E3` |
 | 79,255,657 | `4CAEABC6E3A4FF611C8BAFB8370DEA2C51383311A203B63B76BF0E3E91409944` |
 | 79,256,000 | `D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA` |
@@ -255,6 +265,7 @@ python3 scripts/record_routes.py https://rpc.osmosis.zone
 python3 scripts/record_bank.py https://rpc.osmosis.zone
 python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
+python3 scripts/record_ibc.py https://rpc.osmosis.zone
 ```
 
 ## License
