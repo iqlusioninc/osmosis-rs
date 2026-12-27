@@ -59,6 +59,18 @@ struct Fee {
     amount: Vec<Coin>,
     #[prost(uint64, tag = "2")]
     gas_limit: u64,
+    #[prost(string, tag = "3")]
+    payer: String,
+}
+
+impl Fee {
+    fn check_payer(&self, signer: &str) -> Result<()> {
+        ensure!(
+            self.payer.is_empty() || self.payer == signer,
+            "separate fee payer unsupported"
+        );
+        Ok(())
+    }
 }
 
 #[derive(Clone, Message)]
@@ -169,6 +181,7 @@ pub(super) fn authenticate(
         .context("invalid direct signature")?;
 
     let fee = auth.fee.context("missing fee")?;
+    fee.check_payer(&account.address)?;
     ensure!(fee.amount.len() <= 1, "multiple fee tokens unsupported");
     if let Some(coin) = fee.amount.first() {
         ensure!(
@@ -203,4 +216,19 @@ pub(super) fn authenticate(
         messages: body.messages,
         gas_wanted: i64::try_from(fee.gas_limit)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_signer_must_pay_its_own_fee() -> Result<()> {
+        let mut fee = Fee::default();
+        fee.check_payer("signer")?;
+        fee.payer = "signer".to_owned();
+        fee.check_payer("signer")?;
+        assert!(fee.check_payer("other").is_err());
+        Ok(())
+    }
 }
