@@ -35,7 +35,7 @@ celestia-proto = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72
 sdk = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 # Same IBC store and packet helpers as the Gaia keeper. Use the standalone
 # crate from celestiaorg/celestia-rs#1183 until it is available on main.
-ibc-types = { git = "https://github.com/zmanian/celestia-rs", rev = "93e4421cc61f0a79162f7e6b195feae1ea23b012" }
+ibc-types = { git = "https://github.com/zmanian/celestia-rs", rev = "c58e2ea5e8526cb244af6361d3d9b081209474c3" }
 gaia-verify = { git = "https://github.com/iqlusioninc/gaia-rs", rev = "a7a9f9c3545c30ca3a633469ce6fcacbfcbc88f1" }
 osmosis-state = { path = "crates/osmosis-state" }
 osmosis-app = { path = "crates/osmosis-app" }
@@ -66,7 +66,7 @@ sha2 = "0.10"
 tempfile = "3"
 
 # Gaia uses a Celestia fork for its application registry. Its verifier
-# only needs upstream types. Pin the protocol crate's two dependencies here
+# only needs upstream types. Pin the protocol crate's Celestia dependencies here
 # as well so every consumer uses the same generated types and primitives.
 [patch."https://github.com/zmanian/celestia-rs"]
 ctypes = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }

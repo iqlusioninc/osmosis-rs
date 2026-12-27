@@ -23,24 +23,7 @@ impl OrderedStore for State {
 
 // A small ABI v8 contract. The response is read from the contract's own
 // storage key "k" through the VM import, including the reply allocation.
-const CONTRACT: &str = r#"(module
-    (import "env" "db_read" (func $read (param i32) (result i32)))
-    (memory (export "memory") 2)
-    (global $heap (mut i32) (i32.const 1024))
-    (func (export "interface_version_8"))
-    (func (export "allocate") (param $n i32) (result i32)
-      (local $p i32)
-      (local.set $p (global.get $heap))
-      (i32.store (local.get $p) (i32.add (local.get $p) (i32.const 12)))
-      (i32.store offset=4 (local.get $p) (local.get $n))
-      (i32.store offset=8 (local.get $p) (i32.const 0))
-      (global.set $heap (i32.add (local.get $p) (i32.add (local.get $n) (i32.const 12))))
-      (local.get $p))
-    (func (export "deallocate") (param i32))
-    (data (i32.const 16) "\40\00\00\00\01\00\00\00\01\00\00\00")
-    (data (i32.const 64) "k")
-    (func (export "query") (param i32 i32) (result i32)
-      (call $read (i32.const 16))))"#;
+const CONTRACT: &str = include_str!("../../tests/fixtures/abi.wat");
 
 #[test]
 fn query_uses_only_its_own_keys_and_checksum_matched_bytecode() -> Result<()> {

@@ -1,6 +1,8 @@
 //! Replay successful contract calls, bank sends and native or contract pool
 //! swaps. All writes remain in the candidate until its app hash is checked.
 
+mod ibc;
+
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -136,19 +138,51 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             info,
             msg,
         )?;
-        self.changes.extend(writes);
+        let result = self.respond(contract, writes, response, depth)?;
+        Ok(result.map_or_else(Vec::new, |data| data.to_vec()))
+    }
+
+    fn respond(
+        &mut self,
+        contract: &str,
+        writes: Changes,
+        response: cosmwasm_std::Response,
+        depth: usize,
+    ) -> Result<Option<cosmwasm_std::Binary>> {
         self.remaining = self
             .remaining
             .checked_sub(response.messages.len())
             .context("too many contract messages")?;
+        self.changes.extend(writes);
+        let mut data = response.data;
         for sub in response.messages {
-            ensure!(
-                matches!(sub.reply_on, ReplyOn::Never) && sub.gas_limit.is_none(),
-                "contract replies or gas caps unsupported"
-            );
-            self.message(contract, sub.msg, depth + 1)?;
+            ensure!(sub.gas_limit.is_none(), "contract gas caps unsupported");
+            if let Some(msg) = ibc::parse(contract, &sub.msg)? {
+                ensure!(depth < MAX_DEPTH, "transfer exceeds contract call depth");
+                let sent = self.transfer(contract, &msg)?;
+                if matches!(sub.reply_on, ReplyOn::Success | ReplyOn::Always) {
+                    let reply = ibc::success(sub.id, sub.payload, sent);
+                    let (writes, response) = self.vm.reply(
+                        &self.changes.overlay(self.store),
+                        self.index,
+                        contract,
+                        &reply,
+                    )?;
+                    if let Some(replacement) =
+                        self.respond(contract, writes, response, depth + 1)?
+                    {
+                        data = Some(replacement);
+                    }
+                }
+            } else {
+                ensure!(
+                    matches!(sub.reply_on, ReplyOn::Never),
+                    "unsupported contract reply"
+                );
+                self.message(contract, sub.msg, depth + 1)?;
+            }
         }
-        Ok(response.data.map_or_else(Vec::new, |data| data.to_vec()))
+        Ok(data)
     }
 
     // Deployed v33 contracts also use the Stargate name for Any.

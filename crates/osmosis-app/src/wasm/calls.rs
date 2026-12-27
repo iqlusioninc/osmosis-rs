@@ -136,4 +136,28 @@ impl<'a> Runtime<'a> {
             }
         })
     }
+
+    /// Deliver a successful submessage result to the contract that issued
+    /// it, with a fresh host over the post-send overlay.
+    pub(crate) fn reply(
+        &mut self,
+        store: &impl OrderedStore,
+        index: u32,
+        contract: &str,
+        msg: &cosmwasm_std::Reply,
+    ) -> Result<(Changes, Response)> {
+        ensure!(msg.payload.len() <= 128 * 1024, "reply payload too large");
+        let env = self.env(contract, index);
+        self.invoke(
+            store,
+            contract,
+            true,
+            |instance| match cosmwasm_vm::call_reply(instance, &env, msg)
+                .map_err(|e| anyhow!("VM reply: {e}"))?
+            {
+                ContractResult::Ok(response) => Ok(response),
+                ContractResult::Err(msg) => bail!("contract reply failed: {msg}"),
+            },
+        )
+    }
 }

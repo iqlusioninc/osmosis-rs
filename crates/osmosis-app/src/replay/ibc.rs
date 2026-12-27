@@ -2,6 +2,9 @@
 //! The counterparty header is checked against the on-chain client and
 //! consensus state. Only the normal forward update path is supported.
 
+#[cfg(feature = "wasm")]
+pub(super) mod transfer;
+
 use anyhow::{Context as _, Result, anyhow, ensure};
 use celestia_proto::ibc::core::client::v1::Height;
 use ctypes::{Fraction, Header, SignedHeader, Time, ValidatorSet, proto::types as tm};

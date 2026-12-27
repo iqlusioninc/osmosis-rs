@@ -1664,10 +1664,11 @@ dependencies = [
 [[package]]
 name = "ibc-types"
 version = "0.0.1"
-source = "git+https://github.com/zmanian/celestia-rs?rev=93e4421cc61f0a79162f7e6b195feae1ea23b012#93e4421cc61f0a79162f7e6b195feae1ea23b012"
+source = "git+https://github.com/zmanian/celestia-rs?rev=c58e2ea5e8526cb244af6361d3d9b081209474c3#c58e2ea5e8526cb244af6361d3d9b081209474c3"
 dependencies = [
  "celestia-proto",
  "hash",
+ "hex",
 ]
 
 [[package]]

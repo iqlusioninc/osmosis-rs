@@ -1,6 +1,5 @@
 """Inputs for the Osmosis adapter's second route in block 79,255,111."""
 
-import base64
 import hashlib
 import json
 import sys
@@ -46,16 +45,7 @@ def keys():
 def capture():
     if record.fetch(f"/block?height={HEIGHT}")["block_id"]["hash"] != HASH:
         raise ValueError("wrong parent block")
-    entries = []
-    for store, key in keys():
-        record.query(store, key, HEIGHT)
-        response = record.RESULTS[next(reversed(record.RESULTS))]["response"]
-        if int(response["height"]) != HEIGHT or base64.b64decode(response["key"]) != key:
-            raise ValueError("wrong state key or height")
-        raw = response["value"]
-        value = None if raw is None else base64.b64decode(raw, validate=True).hex()
-        entries.append([store, key.hex(), value])
-    return entries
+    return record.state_entries(keys(), HEIGHT)
 
 
 if __name__ == "__main__":
