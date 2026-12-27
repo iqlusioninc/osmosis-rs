@@ -38,8 +38,9 @@ struct Memo {
     wasm: Hook,
 }
 
+// ValidateAndParseMemo reads only contract and msg from the wasm object.
+// Axelar adds source_chain and source_address to that same object.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Hook {
     contract: String,
     msg: Value,

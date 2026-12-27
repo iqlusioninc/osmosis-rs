@@ -191,3 +191,21 @@ fn acknowledgements_check_both_commitments_before_releasing_a_callback() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn axelar_metadata_stays_out_of_the_contract_message() -> Result<()> {
+    let memo: Memo = serde_json::from_str(
+        r#"{"wasm":{
+        "source_chain":"Ethereum","source_address":"0x01",
+        "contract":"target","msg":{"swap_and_action_with_recover":{}}
+    }}"#,
+    )?;
+    assert_eq!(memo.wasm.contract, "target");
+    assert_eq!(
+        hook_message(memo.wasm.msg)?,
+        br#"{"swap_and_action_with_recover":{}}"#
+    );
+    assert!(serde_json::from_str::<Memo>(r#"{"wasm":{"source_chain":"Ethereum"}}"#).is_err());
+    assert!(hook_message(json!("not an object")).is_err());
+    Ok(())
+}
