@@ -246,6 +246,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "celestia-proto"
+version = "0.0.1"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+dependencies = [
+ "celestia-core-proto",
+ "gostr",
+ "ics23",
+ "pbjson",
+ "prost-gostr",
+ "prost-reflect",
+ "protobuf-wkt",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cexpr"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1028,6 +1044,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bech32",
+ "celestia-proto",
  "ctypes",
  "hex",
  "light",
@@ -1040,6 +1057,7 @@ dependencies = [
  "prost-types",
  "regex",
  "ripemd",
+ "sdk",
  "secp256k1",
  "serde",
  "serde_json",
@@ -1172,6 +1190,17 @@ source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97
 dependencies = [
  "prost-gostr",
  "protobuf-wkt",
+]
+
+[[package]]
+name = "prost-reflect"
+version = "0.14.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b5edd582b62f5cde844716e66d92565d7faf7ab1445c8cebce6e00fba83ddb2"
+dependencies = [
+ "once_cell",
+ "prost",
+ "prost-types",
 ]
 
 [[package]]
@@ -1384,6 +1413,26 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "sdk"
+version = "0.0.1"
+source = "git+https://github.com/celestiaorg/celestia-rs?rev=a877bca2edb013c3f97de270e935323253782772#a877bca2edb013c3f97de270e935323253782772"
+dependencies = [
+ "celestia-core-proto",
+ "celestia-proto",
+ "encoding",
+ "gostr",
+ "hash",
+ "kvstore",
+ "math",
+ "multistore",
+ "prost",
+ "protobuf-wkt",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "secp256k1"

@@ -7,9 +7,6 @@ use prost::Message;
 
 use super::{decode, read};
 
-// app/distrmodule.BeginBlocker in v33.
-const REWARD_INTERVAL: i64 = 50;
-
 pub(super) fn timestamp(time: Time) -> Result<String> {
     ensure!(
         (0..1_000_000_000).contains(&time.nanos),
@@ -25,10 +22,6 @@ pub(super) fn timestamp(time: Time) -> Result<String> {
 
 pub(super) fn apply(store: &impl Store, block: &Block, changes: &mut Changes) -> Result<()> {
     let header = &block.header;
-    ensure!(
-        header.height % REWARD_INTERVAL != 0,
-        "reward allocation block unsupported"
-    );
     ensure!(
         header.validators_hash == header.next_validators_hash,
         "validator transition unsupported"
