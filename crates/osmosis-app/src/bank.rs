@@ -5,7 +5,8 @@ use bech32::{FromBase32 as _, Variant};
 use osmosis_state::{Changes, Store};
 use sha2::{Digest as _, Sha256};
 
-use super::{Coin, Int, amount, decode};
+use crate::codec::{Coin, amount, decode};
+use crate::fees::{Int, validate_denom};
 
 pub(crate) fn address(s: &str) -> Result<Vec<u8>> {
     ensure!(
@@ -25,20 +26,32 @@ pub(crate) fn address(s: &str) -> Result<Vec<u8>> {
     Ok(addr)
 }
 
-pub(super) fn module(name: &str) -> [u8; 20] {
+pub(crate) fn module(name: &str) -> [u8; 20] {
     let hash = Sha256::digest(name.as_bytes());
     let mut out = [0; 20];
     out.copy_from_slice(&hash[..20]);
     out
 }
 
+pub(crate) fn prefix(owner: &[u8]) -> Result<Vec<u8>> {
+    Ok([&[2, u8::try_from(owner.len())?][..], owner].concat())
+}
+
 fn key(owner: &[u8], denom: &str) -> Result<Vec<u8>> {
-    ensure!(
-        (3..=128).contains(&denom.len()),
-        "invalid bank denomination length"
-    );
-    let prefix = [2, u8::try_from(owner.len())?];
-    Ok([&prefix[..], owner, denom.as_bytes()].concat())
+    validate_denom(denom)?;
+    let mut key = prefix(owner)?;
+    key.extend_from_slice(denom.as_bytes());
+    Ok(key)
+}
+
+/// Read an account or contract balance in base units at the store's height.
+/// Only an absent key yields a default zero. Propagate proof or storage errors.
+pub fn balance(store: &(impl Store + ?Sized), owner: &str, denom: &str) -> Result<Int> {
+    let key = key(&address(owner)?, denom)?;
+    match store.get("bank", &key)? {
+        Some(raw) => stored_amount(&raw),
+        None => Ok(Int::zero()),
+    }
 }
 
 /// The v33 SDK's BalanceValueCodec also reads pre-migration Coin
@@ -58,7 +71,7 @@ pub(crate) fn stored_amount(raw: &[u8]) -> Result<Int> {
     amount(&coin.amount)
 }
 
-pub(super) fn transfer(
+pub(crate) fn transfer(
     store: &impl Store,
     changes: &mut Changes,
     from: &[u8],
@@ -122,6 +135,17 @@ mod tests {
         fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
             Ok(None)
         }
+    }
+
+    #[test]
+    fn missing_and_malformed_balances_are_distinct() -> Result<()> {
+        let owner = "osmo1ykzdxdwpudgy4lew7mpae9cfayk4m9lrzz3kqc";
+        assert!(balance(&Empty, owner, "uosmo")?.is_zero());
+        assert!(balance(&Empty, owner, "1uosmo").is_err());
+        assert!(balance(&Empty, &owner.to_uppercase(), "uosmo").is_err());
+        assert!(balance(&Empty, "osmo1bad", "uosmo").is_err());
+        assert!(stored_amount(&[]).is_err());
+        Ok(())
     }
 
     #[test]

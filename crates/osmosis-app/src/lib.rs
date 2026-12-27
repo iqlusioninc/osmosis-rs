@@ -1,5 +1,7 @@
 //! Osmosis v33 module logic over committed state.
 
+pub mod bank;
+mod codec;
 pub mod concentrated;
 pub mod fees;
 mod fixed;
