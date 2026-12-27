@@ -572,7 +572,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 [[package]]
 name = "gaia-verify"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/gaia-rs?rev=8efa851b1362f7747d438147fd4d8181499aa050#8efa851b1362f7747d438147fd4d8181499aa050"
+source = "git+https://github.com/iqlusioninc/gaia-rs?rev=1ad8e62e8ff77d1f43c4cd714f67db0fcc65d440#1ad8e62e8ff77d1f43c4cd714f67db0fcc65d440"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1104,7 +1104,6 @@ dependencies = [
  "gaia-verify",
  "hex",
  "ics23",
- "light",
  "osmosis-app",
  "osmosis-state",
  "prost",

@@ -1,9 +1,9 @@
 osmosis-rs
 Copyright 2026 iqlusion
 
-The Osmosis block follower adapts chain.rs from iqlusioninc/gaia-rs
-at 7190ed8ea742b3a3b642dac296d34b006eacf349 (Copyright 2026 iqlusion,
-Apache-2.0 OR MIT). The chain ID, trust policy and state interface differ.
+Block verification and RPC decoding use gaia-verify from iqlusioninc/gaia-rs
+(Copyright 2026 iqlusion, Apache-2.0 OR MIT). Osmosis supplies its chain
+ID and trust policy.
 
 The snapshot reader adapts the format and tests in gaia-state at
 4931f28 (Copyright 2026 iqlusion, Apache-2.0 OR MIT). Osmosis requires
