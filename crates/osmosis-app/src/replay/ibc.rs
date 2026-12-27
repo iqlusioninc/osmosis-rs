@@ -3,6 +3,8 @@
 //! consensus state. Only the normal forward update path is supported.
 
 #[cfg(feature = "wasm")]
+pub(super) mod relay;
+#[cfg(feature = "wasm")]
 pub(super) mod transfer;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
@@ -55,7 +57,7 @@ struct Client {
     frozen: Height,
     #[prost(message, required, tag = "7")]
     latest: Height,
-    // Retain proof specs verbatim. This path verifies no packet proofs.
+    // Preserve the exact proof specs through updates for packet verification.
     #[prost(bytes, repeated, tag = "8")]
     specs: Vec<Vec<u8>>,
     #[prost(string, repeated, tag = "9")]

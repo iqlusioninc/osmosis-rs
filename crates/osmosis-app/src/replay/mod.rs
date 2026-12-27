@@ -140,16 +140,22 @@ fn execute_inner(
                         &mut writes,
                     )?,
                     #[cfg(feature = "wasm")]
-                    tx::amino::EXECUTE => contracts::Dispatch::new(
-                        &parent,
-                        &mut writes,
-                        vm.as_mut()
-                            .context("contract execution needs a local code directory")?,
-                        u32::try_from(index)?,
-                        &block.header,
-                        &mut touched,
-                    )
-                    .apply(&tx.sender, &message.value)?,
+                    tx::amino::EXECUTE | ibc::relay::RECV | ibc::relay::ACK => {
+                        contracts::Dispatch::new(
+                            &parent,
+                            &mut writes,
+                            vm.as_mut()
+                                .context("contract execution needs a local code directory")?,
+                            u32::try_from(index)?,
+                            &block.header,
+                            &mut touched,
+                        )
+                        .apply_message(
+                            &tx.sender,
+                            &message.type_url,
+                            &message.value,
+                        )?
+                    }
                     ibc::UPDATE => ibc::apply(
                         &parent,
                         &block.header,

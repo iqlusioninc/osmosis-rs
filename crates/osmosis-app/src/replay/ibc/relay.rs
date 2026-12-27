@@ -1,0 +1,205 @@
+//! Authenticate unordered ICS-20 packets against a local Tendermint
+//! client. Only open channels with zero connection delay are supported.
+
+use anyhow::{Context as _, Result, ensure};
+use celestia_proto::ibc::core::{
+    channel::v1::{MsgAcknowledgement, MsgRecvPacket, Packet},
+    client::v1::Height,
+};
+use cosmos_sdk_proofs::verify_ibc_membership;
+use ctypes::Header;
+use ibc_types::{height, host, packet};
+use osmosis_state::{Changes, Store};
+
+use super::transfer::{HOOKS, PORT, active_client, endpoint};
+use super::{Consensus, STORE, decode, read};
+
+pub(in crate::replay) const RECV: &str = "/ibc.core.channel.v1.MsgRecvPacket";
+pub(in crate::replay) const ACK: &str = "/ibc.core.channel.v1.MsgAcknowledgement";
+pub(in crate::replay) const SUCCESS: &[u8] = br#"{"result":"AQ=="}"#;
+
+enum Evidence<'a> {
+    Packet(&'a [u8]),
+    Acknowledgement { proof: &'a [u8], data: &'a [u8] },
+}
+
+fn verify(
+    store: &impl Store,
+    header: &Header,
+    packet: &Packet,
+    proof_height: &Height,
+    evidence: Evidence<'_>,
+) -> Result<()> {
+    ensure!(
+        packet.source_port == PORT && packet.destination_port == PORT,
+        "expected transfer ports"
+    );
+    ensure!(
+        packet.sequence != 0 && !packet.data.is_empty(),
+        "invalid packet"
+    );
+    let timeout = packet.timeout_height.unwrap_or_default();
+    ensure!(
+        timeout.revision_height > 0 || packet.timeout_timestamp > 0,
+        "missing packet timeout"
+    );
+    let seq = packet.sequence;
+    let src = packet.source_channel.as_str();
+    let dst = packet.destination_channel.as_str();
+    let (local, counterparty, key, commitment, proof) = match evidence {
+        Evidence::Packet(proof) => {
+            ensure!(
+                header.chain_id == "osmosis-1",
+                "wrong packet destination chain"
+            );
+            let current = Height {
+                revision_number: 1,
+                revision_height: u64::try_from(header.height)?,
+            };
+            ensure!(
+                !height::timeout_elapsed(
+                    &timeout,
+                    packet.timeout_timestamp,
+                    &current,
+                    u64::try_from(header.time.unix_nanos())?
+                ),
+                "packet timed out"
+            );
+            (
+                dst,
+                src,
+                host::packet_commitment_key(PORT, src, seq),
+                packet::commit_packet(packet),
+                proof,
+            )
+        }
+        Evidence::Acknowledgement { proof, data } => (
+            src,
+            dst,
+            host::packet_acknowledgement_key(PORT, dst, seq),
+            packet::commit_acknowledgement(data),
+            proof,
+        ),
+    };
+    let (remote, connection) = endpoint(store, local)?;
+    ensure!(
+        remote.channel_id == counterparty,
+        "packet counterparty mismatch"
+    );
+    ensure!(
+        connection.delay_period == 0,
+        "delayed IBC connection unsupported"
+    );
+    let prefix = connection
+        .counterparty
+        .and_then(|cp| cp.prefix)
+        .context("missing commitment prefix")?;
+    ensure!(
+        prefix.key_prefix == STORE.as_bytes(),
+        "unexpected IBC prefix"
+    );
+    let id = &connection.client_id;
+    let (client, _) = active_client(store, header.time, id)?;
+    ensure!(
+        proof_height.revision_height != 0
+            && proof_height.revision_number == client.latest.revision_number
+            && height::lte(proof_height, &client.latest),
+        "invalid proof height"
+    );
+    let state = Consensus::load(store, &host::full_consensus_state_key(id, proof_height))?;
+    let root: Vec<u8> = decode(&state.root)?;
+    verify_ibc_membership(
+        &client.specs,
+        &root,
+        &prefix.key_prefix,
+        &key,
+        &commitment,
+        proof,
+    )?;
+    Ok(())
+}
+
+/// Stage only a fresh packet with a verified counterparty commitment.
+/// The caller also has to execute the application and write its response.
+pub(in crate::replay) fn receive(
+    store: &impl Store,
+    header: &Header,
+    sender: &str,
+    msg: MsgRecvPacket,
+    changes: &mut Changes,
+) -> Result<Packet> {
+    ensure!(msg.signer == sender, "packet signer mismatch");
+    let packet = msg.packet.context("missing received packet")?;
+    let height = msg.proof_height.context("missing receipt proof height")?;
+    let channel = &packet.destination_channel;
+    let receipt = host::packet_receipt_key(PORT, channel, packet.sequence);
+    let ack = host::packet_acknowledgement_key(PORT, channel, packet.sequence);
+    ensure!(
+        store.get(STORE, &receipt)?.is_none(),
+        "packet already received"
+    );
+    ensure!(
+        store.get(STORE, &ack)?.is_none(),
+        "packet already acknowledged"
+    );
+    verify(
+        store,
+        header,
+        &packet,
+        &height,
+        Evidence::Packet(&msg.proof_commitment),
+    )?;
+    changes.set(STORE, receipt, vec![1]);
+    Ok(packet)
+}
+
+pub(in crate::replay) fn write_ack(changes: &mut Changes, packet: &Packet, data: &[u8]) {
+    let key = host::packet_acknowledgement_key(PORT, &packet.destination_channel, packet.sequence);
+    changes.set(STORE, key, packet::commit_acknowledgement(data));
+}
+
+/// Authenticate both ends before scheduling a successful sender callback.
+/// Refunds and duplicate acknowledgements require separate execution paths.
+pub(in crate::replay) fn acknowledge(
+    store: &impl Store,
+    header: &Header,
+    sender: &str,
+    msg: MsgAcknowledgement,
+    changes: &mut Changes,
+) -> Result<(Packet, Option<String>)> {
+    ensure!(msg.signer == sender, "acknowledgement signer mismatch");
+    ensure!(
+        msg.acknowledgement == SUCCESS,
+        "unsupported acknowledgement"
+    );
+    let packet = msg.packet.context("missing acknowledged packet")?;
+    let height = msg
+        .proof_height
+        .context("missing acknowledgement proof height")?;
+    let channel = &packet.source_channel;
+    let key = host::packet_commitment_key(PORT, channel, packet.sequence);
+    ensure!(
+        read(store, STORE, &key)? == packet::commit_packet(&packet),
+        "packet commitment mismatch"
+    );
+    verify(
+        store,
+        header,
+        &packet,
+        &height,
+        Evidence::Acknowledgement {
+            proof: &msg.proof_acked,
+            data: &msg.acknowledgement,
+        },
+    )?;
+    let hook = format!("{channel}::{}", packet.sequence).into_bytes();
+    let callback = store
+        .get(HOOKS, &hook)?
+        .map(String::from_utf8)
+        .transpose()?;
+    changes.remove(STORE, key);
+    if callback.is_some() {
+        changes.remove(HOOKS, hook);
+    }
+    Ok((packet, callback))
+}

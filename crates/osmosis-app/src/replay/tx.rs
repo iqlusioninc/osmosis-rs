@@ -123,6 +123,45 @@ pub(super) fn existing_recipient(store: &impl Store, address: &[u8]) -> Result<(
     base_account(store, address).map(|_| ())
 }
 
+fn write_account(changes: &mut Changes, address: &[u8], account: &Account) {
+    let wrapper = Any {
+        type_url: BASE_ACCOUNT.to_owned(),
+        value: account.encode_to_vec(),
+    };
+    // x/auth's IndexedMap.Set rewrites the unique index on every sequence
+    // update. Even the same address acquires the block's IAVL version.
+    changes.set("acc", auth::number_key(account.number), address.to_vec());
+    changes.set("acc", auth::account_key(address), wrapper.encode_to_vec());
+}
+
+#[cfg(feature = "wasm")]
+pub(super) fn receive_account(
+    store: &impl Store,
+    changes: &mut Changes,
+    sender: &str,
+) -> Result<Vec<u8>> {
+    let address = balances::address(sender)?;
+    if store.get("acc", &auth::account_key(&address))?.is_some() {
+        existing_recipient(store, &address)?;
+        return Ok(address);
+    }
+    let key = auth::next_number_key(crate::SDK_VERSION);
+    let number = u64::from_be_bytes(read(store, "acc", key)?.as_slice().try_into()?);
+    let next = number.checked_add(1).context("account number overflow")?;
+    ensure!(
+        store.get("acc", &auth::number_key(number))?.is_none(),
+        "account number already allocated"
+    );
+    changes.set("acc", key.to_vec(), next.to_be_bytes().to_vec());
+    let account = Account {
+        address: sender.to_owned(),
+        number,
+        ..Default::default()
+    };
+    write_account(changes, &address, &account);
+    Ok(address)
+}
+
 pub(super) fn authenticate(
     store: &impl Store,
     header: &Header,
@@ -221,14 +260,7 @@ pub(super) fn authenticate(
         .sequence
         .checked_add(1)
         .context("sequence overflow")?;
-    let wrapper = Any {
-        type_url: BASE_ACCOUNT.to_owned(),
-        value: account.encode_to_vec(),
-    };
-    // x/auth's IndexedMap.Set rewrites the unique index on every sequence
-    // update. Even the same address acquires the block's IAVL version.
-    changes.set("acc", auth::number_key(account.number), address.clone());
-    changes.set("acc", auth::account_key(&address), wrapper.encode_to_vec());
+    write_account(changes, &address, &account);
     // The Wasm keeper counts delivered transactions per height even if the
     // tx has no contract messages.
     let counter = [&header.height.to_be_bytes()[..], &count.to_be_bytes()].concat();
