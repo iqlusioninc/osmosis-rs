@@ -27,7 +27,7 @@ def main():
         result = record.RESULTS[next(reversed(record.RESULTS))]
         return base64.b64decode(result["response"]["value"] or "")
 
-    validators = record.RESULTS[f"/validators?height={HEIGHT}&page=1&per_page=100"]
+    validators = record.validators_at(HEIGHT)
     record_slashing.collect(HEIGHT, 1, lambda k, h: read("slashing", k, h), validators)
     read("staking", b"\x51")
     read("distribution", b"\x01", HEIGHT + 1)
