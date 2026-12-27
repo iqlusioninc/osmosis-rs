@@ -22,10 +22,11 @@ expect_used = "warn"
 panic = "warn"
 
 [workspace.dependencies]
-cosmos-sdk-math = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d13b24992338b63844c9240b4fa2c4f4c3685420" }
-cosmos-sdk-slashing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d13b24992338b63844c9240b4fa2c4f4c3685420" }
-cosmos-sdk-store = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d13b24992338b63844c9240b4fa2c4f4c3685420" }
-cosmos-sdk-version = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d13b24992338b63844c9240b4fa2c4f4c3685420" }
+cosmos-sdk-types = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "f351e1c936812e1e7e6922329acf496ceca07693" }
+cosmos-sdk-math = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "f351e1c936812e1e7e6922329acf496ceca07693" }
+cosmos-sdk-slashing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "f351e1c936812e1e7e6922329acf496ceca07693" }
+cosmos-sdk-store = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "f351e1c936812e1e7e6922329acf496ceca07693" }
+cosmos-sdk-version = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "f351e1c936812e1e7e6922329acf496ceca07693" }
 # One revision supplies the RPC, proof and persistent store types.
 ctypes = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 light = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
@@ -61,7 +62,6 @@ num-bigint = "0.4"
 num-integer = "0.1"
 num-traits = "0.2"
 prost = "0.13"
-regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 flate2 = "1"
@@ -86,4 +86,4 @@ prost-gostr = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72
 # Use Celestia's numeric adapter from PR 1185 for every crate, including
 # its SDK and transaction types, until the adapter reaches the storage pin.
 [patch."https://github.com/celestiaorg/celestia-rs"]
-math = { git = "https://github.com/zmanian/celestia-rs", rev = "d9308a4380f2ecc825151e74ef623092a6d00570" }
+math = { git = "https://github.com/zmanian/celestia-rs", rev = "eb3c10712c9cbf569cd0156c24de3d81af751a5e" }

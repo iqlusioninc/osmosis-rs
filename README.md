@@ -9,8 +9,9 @@ in P2P consensus or operate as a validator.
 
 The SDK version is the Osmosis fork at `v0.50.14-v30-osmo`. Shared
 [cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs) crates
-supply the integer scanner, store keys, bank index updates and missed-vote
-layout. The 18- and 36-place fixed-point calculations share the same
+supply the integer scanner, denomination rules, store keys, bank index
+updates and missed-vote layout. Coin validation uses the Go 1.26 Unicode
+15.0 tables selected for Osmosis v33. The 18- and 36-place fixed-point calculations share the same
 half-even rounding operation.
 Osmosis selects the vote position relative to the bonding height and
 leaves the stored offset unchanged.

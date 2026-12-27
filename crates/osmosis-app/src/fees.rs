@@ -3,19 +3,14 @@
 //! The caller chooses the effective rate, including any exemption. All
 //! amounts use the input token's smallest unit. No balances are changed.
 
-use std::sync::LazyLock;
-
 use anyhow::{Context as _, Result, ensure};
+use cosmos_sdk_types::{DenomError, DenomRules};
 pub use math::{Int, LegacyDec};
 use prost::Message as _;
-use regex::Regex;
 
 use crate::Store;
 
-// MatchDenom in the Osmosis SDK fork checks byte length and the first byte,
-// then allows Unicode letters and decimal digits in the rest of the denom.
-static DENOM: LazyLock<Result<Regex, regex::Error>> =
-    LazyLock::new(|| Regex::new(r"\A[a-zA-Z][\p{L}\p{Nd}/:._-]+\z"));
+const DENOMS: DenomRules = DenomRules::for_sdk(crate::SDK_VERSION);
 
 fn validate_rate(rate: &LegacyDec) -> Result<()> {
     ensure!(!rate.is_negative(), "taker fee rate must be nonnegative");
@@ -35,10 +30,19 @@ fn pair_rate(value: &[u8]) -> Result<LegacyDec> {
 }
 
 pub(crate) fn validate_denom(denom: &str) -> Result<()> {
-    let pattern = DENOM.as_ref().map_err(|err| anyhow::anyhow!("{err}"))?;
-    ensure!((3..=128).contains(&denom.len()), "invalid denom length");
-    ensure!(pattern.is_match(denom), "invalid denom");
-    Ok(())
+    validate_next("", denom)
+}
+
+pub(crate) fn validate_next(previous: &str, denom: &str) -> Result<()> {
+    DENOMS
+        .validate_next(previous, denom)
+        .map_err(|error| match error {
+            DenomError::Length => anyhow::anyhow!("invalid denom length"),
+            DenomError::Syntax => anyhow::anyhow!("invalid denom"),
+            DenomError::Duplicate | DenomError::Unsorted => {
+                anyhow::anyhow!("duplicate or unordered denomination")
+            }
+        })
 }
 
 /// Read the effective rate for an ordered pair, before sender exemptions.
@@ -160,6 +164,18 @@ mod tests {
     }
 
     // An override is directional. Only the missing reverse pair uses params.
+    #[test]
+    fn denominations_follow_the_osmosis_go_toolchain() -> Result<()> {
+        validate_denom("aé")?;
+        validate_denom("utoken٩")?;
+        assert!(validate_denom("éosmo").is_err());
+        // U+1C89 became a letter in Unicode 16. Go 1.26 uses 15.0.
+        assert!(validate_denom("u\u{1c89}").is_err());
+        assert!(validate_next("uosmo", "uosmo").is_err());
+        assert!(validate_next("uosmo", "uatom").is_err());
+        Ok(())
+    }
+
     #[test]
     fn ordered_pair_and_default_rates() -> Result<()> {
         let direct = trading_pair_fee(&Rates, "uosmo", "uion")?;
