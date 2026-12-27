@@ -1,18 +1,23 @@
-//! One exact-input CL swap with no tick crossing, hooks or backrun.
+//! Exact-input trades across native two-token pools. Each hop sees all
+//! preceding writes and sends the actual integer output to the next hop.
 
-use anyhow::{Context as _, Result, ensure};
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Context as _, Result, bail, ensure};
 use ctypes::Header;
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
-use super::{Coin, amount, balances, decode, read, twap, tx::Authenticated};
-use crate::concentrated::{self, Kind, Quote};
+use super::{Any, Coin, amount, balances, decode, read, twap::Prices, tx::Authenticated};
+use crate::concentrated::Quote;
 use crate::fees::{Int, LegacyDec};
-use crate::pools::{self, Concentrated};
+use crate::pools::{self, Estimate, Kind};
 
 const CL: &str = "concentratedliquidity";
+const GAMM: &str = "gamm";
 pub(super) const GAMM_EXACT_IN: &str = "/osmosis.gamm.v1beta1.MsgSwapExactAmountIn";
 pub(super) const EXACT_IN: &str = "/osmosis.poolmanager.v1beta1.MsgSwapExactAmountIn";
+pub(super) const SPLIT_IN: &str = "/osmosis.poolmanager.v1beta1.MsgSplitRouteSwapExactAmountIn";
 
 #[derive(Clone, Message)]
 struct Route {
@@ -34,115 +39,217 @@ struct ExactIn {
     minimum_output: Vec<u8>,
 }
 
+#[derive(Clone, Message)]
+struct Path {
+    #[prost(message, repeated, tag = "1")]
+    pools: Vec<Route>,
+    #[prost(bytes, tag = "2")]
+    input_amount: Vec<u8>,
+}
+
+#[derive(Clone, Message)]
+struct SplitIn {
+    #[prost(string, tag = "1")]
+    sender: String,
+    #[prost(message, repeated, tag = "2")]
+    paths: Vec<Path>,
+    #[prost(string, tag = "3")]
+    input_denom: String,
+    #[prost(bytes, tag = "4")]
+    minimum_output: Vec<u8>,
+}
+
+impl SplitIn {
+    fn from_message(message: &Any) -> Result<Self> {
+        let trade = match message.type_url.as_str() {
+            SPLIT_IN => decode(&message.value)?,
+            EXACT_IN | GAMM_EXACT_IN => {
+                let msg: ExactIn = decode(&message.value)?;
+                Self {
+                    sender: msg.sender,
+                    paths: vec![Path {
+                        pools: msg.routes,
+                        input_amount: msg.token_in.amount,
+                    }],
+                    input_denom: msg.token_in.denom,
+                    minimum_output: msg.minimum_output,
+                }
+            }
+            _ => bail!("unsupported swap message"),
+        };
+        trade.validate()?;
+        Ok(trade)
+    }
+
+    fn validate(&self) -> Result<()> {
+        let last = self
+            .paths
+            .first()
+            .and_then(|p| p.pools.last())
+            .context("empty swap path")?;
+        let mut seen = BTreeSet::new();
+        for path in &self.paths {
+            ensure!(
+                path.pools
+                    .last()
+                    .is_some_and(|p| p.token_out == last.token_out),
+                "inconsistent split output"
+            );
+            ensure!(
+                amount(&path.input_amount)?.is_positive(),
+                "nonpositive split input"
+            );
+            for route in &path.pools {
+                ensure!(
+                    route.pool_id != 0 && seen.insert(route.pool_id),
+                    "invalid or repeated pool ID"
+                );
+                ensure!(
+                    seen.len() <= pools::MAX_HOPS,
+                    "swap exceeds replay hop limit"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn apply(
     store: &impl OrderedStore,
     header: &Header,
     tx: &Authenticated,
-    bytes: &[u8],
+    message: &Any,
     changes: &mut Changes,
-) -> Result<(Vec<u8>, Concentrated)> {
-    let msg: ExactIn = decode(bytes)?;
-    ensure!(msg.sender == tx.sender, "swap signer mismatch");
-    ensure!(msg.routes.len() == 1, "multi-hop execution unsupported");
-    let route = &msg.routes[0];
-    let input = &msg.token_in.denom;
-    let exemptions: Vec<String> = serde_json::from_slice(&read(
+    touched: &mut BTreeMap<u64, Prices>,
+) -> Result<Vec<u8>> {
+    let trade = SplitIn::from_message(message)?;
+    ensure!(trade.sender == tx.sender, "swap signer mismatch");
+    let exempt: Vec<String> = serde_json::from_slice(&read(
         store,
         "params",
         b"poolmanager/ReducedTakerFeeByWhitelist",
     )?)?;
     ensure!(
-        !exemptions.contains(&tx.sender),
+        !exempt.contains(&tx.sender),
         "reduced-fee sender unsupported"
     );
-    let gross = amount(&msg.token_in.amount)?;
-    let result = concentrated::quote(
-        store,
-        route.pool_id,
-        input,
-        &route.token_out,
-        &gross,
-        Kind::ExactIn,
-    )?;
+    let mut total = Int::zero();
+    for path in &trade.paths {
+        let mut gross = amount(&path.input_amount)?;
+        let mut input = trade.input_denom.as_str();
+        for hop in &path.pools {
+            let mut step = Changes::default();
+            let (output, prices) = apply_hop(
+                &changes.overlay(store),
+                &mut step,
+                &tx.address,
+                input,
+                hop,
+                &gross,
+            )
+            .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
+            touched.insert(prices.id, prices);
+            changes.extend(step);
+            gross = output;
+            input = &hop.token_out;
+        }
+        total = total.checked_add(&gross)?;
+    }
+    // SplitRouteExactAmountIn checks the combined output, not each path.
     ensure!(
-        result.ticks_crossed == 0,
-        "tick-crossing writes unsupported"
-    );
-    ensure!(
-        result.output >= amount(&msg.minimum_output)?,
+        total >= amount(&trade.minimum_output)?,
         "minimum output not met"
     );
-    let mut pool = pools::concentrated(store, route.pool_id)?;
-    let pool_key = format!("\x03{}", pool.id).into_bytes();
-    ensure!(
-        pool.encode_to_vec() == read(store, CL, &pool_key)?,
-        "unsupported pool fields"
-    );
-    let output = &route.token_out;
-    move_tokens(store, changes, &pool, tx, input, output, &result)?;
-    update_liquidity(store, changes, input, &result.input.net, true)?;
-    update_liquidity(store, changes, output, &result.output, false)?;
-    update_spread(store, changes, pool.id, input, &result)?;
     update_protorev(store, changes, header.height)?;
-    pool.current_tick = result.tick;
-    pool.current_sqrt_price = result.sqrt_price.to_string();
-    pool.current_tick_liquidity = result.liquidity.as_scaled().to_string();
-    update_volume(store, changes, &pool, input, &gross)?;
-    changes.set(CL, pool_key, pool.encode_to_vec());
-
-    Ok((result.output.marshal().encode_to_vec(), pool))
+    Ok(total.marshal().encode_to_vec())
 }
 
-fn move_tokens(
-    store: &impl Store,
+fn apply_hop(
+    store: &impl OrderedStore,
     changes: &mut Changes,
-    pool: &Concentrated,
-    tx: &Authenticated,
+    sender: &[u8],
     input: &str,
-    output: &str,
-    result: &Quote,
-) -> Result<()> {
-    let address = balances::address(&pool.address)?;
-    let rewards = balances::address(&pool.spread_rewards_address)?;
-    let spread = result.spread.ceil()?.truncate_int();
-    let principal = result.input.net.checked_sub(&spread)?;
+    hop: &Route,
+    gross: &Int,
+) -> Result<(Int, Prices)> {
+    let id = hop.pool_id;
+    let output = hop.token_out.as_str();
+    let quote = pools::quote(store, id, input, output, gross, Kind::ExactIn)?;
+    let net = &quote.input().net;
     let collector = balances::module("taker_fee_collector");
     balances::transfer(
         store,
         changes,
-        &tx.address,
+        sender,
         &collector,
         input,
-        &result.input.fee,
+        &quote.input().fee,
     )?;
-    balances::transfer(store, changes, &tx.address, &address, input, &principal)?;
-    balances::transfer(store, changes, &tx.address, &rewards, input, &spread)?;
-    balances::transfer(
-        store,
-        changes,
-        &address,
-        &tx.address,
-        output,
-        &result.output,
-    )
+    let (module, address, prices) = match &quote {
+        Estimate::Balancer(result) => {
+            let pool = pools::update_balancer(store, changes, id, input, output, result)?;
+            let address = balances::address(&pool.address)?;
+            balances::transfer(store, changes, sender, &address, input, net)?;
+            let prices = Prices::new(
+                id,
+                input,
+                output,
+                pool.input_per_output,
+                pool.output_per_input,
+            )?;
+            (GAMM, address, prices)
+        }
+        Estimate::Concentrated(result) => {
+            ensure!(
+                result.ticks_crossed == 0,
+                "tick-crossing writes unsupported"
+            );
+            let mut pool = pools::concentrated(store, id)?;
+            let key = format!("\x03{id}").into_bytes();
+            ensure!(
+                pool.encode_to_vec() == read(store, CL, &key)?,
+                "unsupported pool fields"
+            );
+            let address = balances::address(&pool.address)?;
+            let rewards = balances::address(&pool.spread_rewards_address)?;
+            let spread = result.spread.ceil()?.truncate_int();
+            let principal = net.checked_sub(&spread)?;
+            balances::transfer(store, changes, sender, &address, input, &principal)?;
+            balances::transfer(store, changes, sender, &rewards, input, &spread)?;
+            update_spread(store, changes, id, input, result)?;
+            pool.current_tick = result.tick;
+            pool.current_sqrt_price = result.sqrt_price.to_string();
+            pool.current_tick_liquidity = result.liquidity.as_scaled().to_string();
+            changes.set(CL, key, pool.encode_to_vec());
+            (CL, address, Prices::concentrated(&pool)?)
+        }
+        Estimate::Stableswap(_) => bail!("Stableswap execution unsupported"),
+    };
+    balances::transfer(store, changes, &address, sender, output, quote.output())?;
+    update_liquidity(store, changes, module, input, net, true)?;
+    update_liquidity(store, changes, module, output, quote.output(), false)?;
+    update_volume(store, changes, &prices, input, gross)?;
+    Ok((quote.output().clone(), prices))
 }
 
 fn update_liquidity(
     store: &impl Store,
     changes: &mut Changes,
+    module: &str,
     denom: &str,
     value: &Int,
     add: bool,
 ) -> Result<()> {
-    let key = format!("\x13{denom}").into_bytes();
-    let before = amount(&read(store, CL, &key)?)?;
+    let prefix = if module == CL { 0x13 } else { 0x03 };
+    let key = [&[prefix][..], denom.as_bytes()].concat();
+    let before = amount(&read(store, module, &key)?)?;
     let after = if add {
         before.checked_add(value)?
     } else {
         before.checked_sub(value)?
     };
     ensure!(!after.is_negative(), "negative total liquidity");
-    changes.set(CL, key, after.marshal());
+    changes.set(module, key, after.marshal());
     Ok(())
 }
 
@@ -219,12 +326,12 @@ struct Volume {
 fn update_volume(
     store: &impl Store,
     changes: &mut Changes,
-    pool: &Concentrated,
+    prices: &Prices,
     denom: &str,
     gross: &Int,
 ) -> Result<()> {
-    let id = pool.id;
-    // Track gross volume using the most liquid OSMO pair from ProtoRev.
+    let id = prices.id;
+    // The keeper values the gross input at the post-trade spot price.
     let generated = if denom == "uosmo" {
         gross.clone()
     } else {
@@ -234,11 +341,11 @@ fn update_volume(
         };
         let reference = u64::from_be_bytes(pair.as_slice().try_into()?);
         let price = if reference == id {
-            osmo_spot(pool, denom)?
+            prices.osmo_spot(denom)?
         } else if let Some(price) = pools::balancer_spot(store, reference, "uosmo", denom)? {
             price
         } else {
-            osmo_spot(&pools::concentrated(store, reference)?, denom)?
+            Prices::concentrated(&pools::concentrated(store, reference)?)?.osmo_spot(denom)?
         };
         price.checked_mul_int(gross)?.truncate_int()
     };
@@ -252,23 +359,6 @@ fn update_volume(
     current.amount = amount(&current.amount)?.checked_add(&generated)?.marshal();
     changes.set("poolmanager", key, volume.encode_to_vec());
     Ok(())
-}
-
-fn osmo_spot(pool: &Concentrated, denom: &str) -> Result<LegacyDec> {
-    let raw = &pool.current_sqrt_price;
-    ensure!(
-        (1..=96).contains(&raw.len()) && raw.bytes().all(|d| d.is_ascii_digit()),
-        "invalid reference price"
-    );
-    let (p0, p1) = twap::spots(&raw.parse()?)?;
-    if pool.token0 == "uosmo" && pool.token1 == denom {
-        return Ok(p0);
-    }
-    ensure!(
-        pool.token1 == "uosmo" && pool.token0 == denom,
-        "volume reference pair mismatch"
-    );
-    Ok(p1)
 }
 
 fn update_protorev(store: &impl Store, changes: &mut Changes, height: i64) -> Result<()> {
@@ -286,4 +376,47 @@ fn update_protorev(store: &impl Store, changes: &mut Changes, height: i64) -> Re
         changes.set("protorev", vec![14, 14], height.to_be_bytes().to_vec());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hop(id: u64, output: &str) -> Route {
+        Route {
+            pool_id: id,
+            token_out: output.to_owned(),
+        }
+    }
+
+    #[test]
+    fn split_paths_must_be_nonempty_and_agree_on_output() -> Result<()> {
+        let mut trade = SplitIn {
+            sender: String::new(),
+            paths: vec![],
+            input_denom: "uion".into(),
+            minimum_output: b"1".to_vec(),
+        };
+        assert!(trade.validate().is_err());
+        trade.paths.push(Path {
+            pools: vec![hop(2, "uosmo"), hop(1, "uatom")],
+            input_amount: b"15".to_vec(),
+        });
+        trade.validate()?;
+        trade.paths.push(Path {
+            pools: vec![hop(6, "uosmo")],
+            input_amount: b"1".to_vec(),
+        });
+        assert!(trade.validate().is_err());
+        trade.paths[1].pools = vec![hop(6, "uatom")];
+        trade.validate()?;
+        trade.paths[1].pools = vec![hop(1, "uatom")];
+        assert!(trade.validate().is_err());
+        trade.paths[1].pools.clear();
+        assert!(trade.validate().is_err());
+        trade.paths[1].pools = vec![hop(6, "uatom")];
+        trade.paths[1].input_amount = b"0".to_vec();
+        assert!(trade.validate().is_err());
+        Ok(())
+    }
 }

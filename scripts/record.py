@@ -65,8 +65,8 @@ def record_go_queries():
     dest.write_text(json.dumps(results, indent=2) + "\n")
 
 
-def record_chain():
-    for h in range(HEIGHT, HEIGHT + 3):
+def record_chain(count=2):
+    for h in range(HEIGHT, HEIGHT + count + 1):
         signed = fetch(f"/commit?height={h}")["signed_header"]
         if h == HEIGHT and signed["commit"]["block_id"]["hash"] != HASH:
             raise ValueError("unexpected checkpoint")
@@ -206,6 +206,7 @@ def record_two_swaps():
         return b"\x50" + n.to_bytes(8, "big")
 
     inputs = [
+        ("gamm", b"\x02" + (3502).to_bytes(8, "big")),
         ("staking", b"\x51"), ("staking", history(HEIGHT)),
         ("params", b"poolmanager/ReducedTakerFeeByWhitelist"),
         ("params", b"protorev/EnableProtoRevModule"),

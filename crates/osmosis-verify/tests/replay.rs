@@ -43,11 +43,11 @@ impl Source for Recording {
 }
 
 // An accidental read of the post-state in the execution path must fail.
-struct Before<'a>(&'a Recording);
+struct Before<'a>(&'a Recording, i64);
 impl Source for Before<'_> {
     fn get(&self, path: &str) -> Result<Value> {
         ensure!(
-            path.starts_with("/abci_query?") && path.contains("&height=79255001&"),
+            path.starts_with("/abci_query?") && path.contains(&format!("&height={}&", self.1)),
             "untrusted execution input"
         );
         self.0.get(path)
@@ -98,7 +98,7 @@ fn check_writes(
 fn matches_transaction_response_and_every_proposed_write() -> Result<()> {
     let rpc = Recording::load()?;
     let (block, next) = rpc.pair()?;
-    let before = Before(&rpc);
+    let before = Before(&rpc, HEIGHT);
     let parent = State::new(&before, &block);
     let transition = replay::execute(&parent, block.block())?;
     transition.check_results(next.previous_results())?;
@@ -210,5 +210,42 @@ fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()>
     let pubkey = b"/cosmos.crypto.secp256k1.PubKey";
     assert!(!before.windows(pubkey.len()).any(|w| w == pubkey));
     assert!(updated.windows(pubkey.len()).any(|w| w == pubkey));
+    Ok(())
+}
+
+#[test]
+fn four_consecutive_swaps_use_one_parent_and_their_own_writes() -> Result<()> {
+    const START: i64 = 79_255_657;
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "fixtures/native-79255657.json"
+    ))?);
+    let hash = hex::decode("4CAEABC6E3A4FF611C8BAFB8370DEA2C51383311A203B63B76BF0E3E91409944")?;
+    let mut follower = Follower::new(&rpc, START, &hash, Config::default())?;
+    let mut blocks = Vec::new();
+    for _ in 0..5 {
+        blocks.push(follower.advance(&rpc, Time::from_unix(1_798_380_900, 0))?);
+    }
+
+    // Execution has no access to the proof responses after START. The
+    // second swap on pool 9 must use the reserves from the first one.
+    let restricted = Before(&rpc, START);
+    let parent = State::new(&restricted, &blocks[0]);
+    let mut writes = osmosis_state::Changes::default();
+    for pair in blocks.windows(2) {
+        let block = &pair[0];
+        let successor = &pair[1];
+        assert_eq!(block.txs, 1);
+        let result = replay::execute(&writes.overlay(&parent), block.block())
+            .with_context(|| format!("replaying {}", block.height()))?;
+        result.check_results(successor.previous_results())?;
+        let observed = State::new(&rpc, successor);
+        let (count, indices) = if block.height() == START + 2 {
+            (29, 7)
+        } else {
+            (26, 6)
+        };
+        check_writes(&result.changes, &observed, count, indices, 10)?;
+        writes.extend(result.changes);
+    }
     Ok(())
 }
