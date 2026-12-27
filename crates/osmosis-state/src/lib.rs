@@ -6,7 +6,7 @@ mod restore;
 
 pub use changes::{Candidate, Changes};
 pub use local::Local;
-pub use restore::{Restored, restore};
+pub use restore::{Restored, read_contract, restore};
 
 /// Reads at one state height. Only a missing key returns Ok(None).
 pub trait Store {

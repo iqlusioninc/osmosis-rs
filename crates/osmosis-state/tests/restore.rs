@@ -53,14 +53,16 @@ fn source() -> Result<(Vec<u8>, CommitId)> {
 fn extension(items: &mut Vec<u8>, name: &str, bytes: &[u8]) -> Result<()> {
     let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
     gzip.write_all(bytes)?;
+    append_payload(items, name, gzip.finish()?)
+}
+
+fn append_payload(items: &mut Vec<u8>, name: &str, payload: Vec<u8>) -> Result<()> {
     for item in [
         Item::Extension(SnapshotExtensionMeta {
             name: name.into(),
             format: 1,
         }),
-        Item::ExtensionPayload(SnapshotExtensionPayload {
-            payload: gzip.finish()?,
-        }),
+        Item::ExtensionPayload(SnapshotExtensionPayload { payload }),
     ] {
         SnapshotItem { item: Some(item) }.encode_length_delimited(items)?;
     }
@@ -188,6 +190,21 @@ fn checks_code_against_both_committed_stores() -> Result<()> {
     assert!(reject(&compressed(&items)?, &commit.hash)?.contains("wasm code"));
     extension(&mut items, "other", CLIENT)?;
     assert!(reject(&compressed(&items)?, &commit.hash)?.contains("unknown snapshot extension"));
+    Ok(())
+}
+
+#[test]
+fn each_extension_payload_is_one_gzip_member() -> Result<()> {
+    let (mut items, commit) = source()?;
+    extension(&mut items, "08-wasm", CLIENT)?;
+    let mut zip = GzEncoder::new(Vec::new(), Compression::fast());
+    zip.write_all(CONTRACT)?;
+    let mut payload = zip.finish()?;
+    payload.push(0);
+    append_payload(&mut items, "wasm", payload)?;
+    assert!(
+        reject(&compressed(&items)?, &commit.hash)?.contains("extra bytes after gzip extension")
+    );
     Ok(())
 }
 
