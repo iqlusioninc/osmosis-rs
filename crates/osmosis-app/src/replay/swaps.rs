@@ -223,6 +223,17 @@ impl Split {
     }
 }
 
+#[cfg(feature = "wasm")]
+pub(super) fn contract_trade(bytes: &[u8], sender: &str) -> Result<(u64, Coin, String, Int)> {
+    let mut trade: ExactIn = decode(bytes)?;
+    ensure!(trade.sender == sender, "contract swap signer mismatch");
+    ensure!(trade.routes.len() == 1, "expected one CosmWasm swap route");
+    let route = trade.routes.pop().context("missing route")?;
+    let min = amount(&trade.minimum_output)?;
+    ensure!(!min.is_zero(), "expected positive minimum output");
+    Ok((route.pool_id, trade.token_in, route.denom, min))
+}
+
 pub(super) fn apply(
     store: &impl OrderedStore,
     header: &Header,
@@ -351,7 +362,7 @@ fn apply_hop(
         Kind::ExactIn => &quote.input().gross,
         Kind::ExactOut => net,
     };
-    update_volume(store, changes, &prices, input, volume)?;
+    update_volume(store, changes, prices.id, Some(&prices), input, volume)?;
     Ok(prices)
 }
 
@@ -446,14 +457,14 @@ struct Volume {
     coins: Vec<Coin>,
 }
 
-fn update_volume(
+pub(super) fn update_volume(
     store: &impl Store,
     changes: &mut Changes,
-    prices: &Prices,
+    id: u64,
+    prices: Option<&Prices>,
     denom: &str,
     volume_in: &Int,
 ) -> Result<()> {
-    let id = prices.id;
     // The keeper values input at the post-trade spot price.
     let generated = if denom == "uosmo" {
         volume_in.clone()
@@ -464,7 +475,9 @@ fn update_volume(
         };
         let reference = u64::from_be_bytes(pair.as_slice().try_into()?);
         let price = if reference == id {
-            prices.osmo_spot(denom)?
+            prices
+                .context("contract pool cannot provide its own reference price")?
+                .osmo_spot(denom)?
         } else if let Some(price) = pools::balancer_spot(store, reference, "uosmo", denom)? {
             price
         } else {

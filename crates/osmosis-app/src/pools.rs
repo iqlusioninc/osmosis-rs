@@ -98,7 +98,7 @@ fn gamm(bytes: &[u8], id: u64) -> Result<Fields> {
     }
 }
 
-fn route_type(store: &impl Store, id: u64) -> Result<i32> {
+pub(crate) fn route_type(store: &impl Store, id: u64) -> Result<i32> {
     // Both keys here use decimal ASCII IDs, unlike GAMM's binary key.
     let bytes = store
         .get("poolmanager", format!("\x02{id}").as_bytes())?

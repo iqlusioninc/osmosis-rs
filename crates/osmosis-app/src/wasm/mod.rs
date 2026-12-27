@@ -1,9 +1,11 @@
-//! Local queries against contracts in an authenticated Osmosis snapshot.
+//! Contract execution and local queries against authenticated Osmosis state.
 //! The VM reads only checksum-matched code. Limits are client safeguards,
 //! not a simulation of the SDK's transaction gas meter.
 
 mod bridge;
+mod calls;
 mod host;
+pub(crate) use calls::Runtime;
 
 use std::fs::File;
 use std::io::Read as _;
