@@ -66,6 +66,19 @@ pub(crate) fn stored_amount(raw: &[u8]) -> Result<Int> {
     Ok(cosmos_sdk_coins::bank::BalanceCodec::Canonical.decode(raw)?)
 }
 
+/// A debit on a known balance failed. Store and codec errors must
+/// propagate separately, even when their message is identical.
+#[derive(Debug)]
+pub(crate) struct InsufficientBalance;
+
+impl std::fmt::Display for InsufficientBalance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("insufficient balance")
+    }
+}
+
+impl std::error::Error for InsufficientBalance {}
+
 pub(crate) fn transfer(
     store: &impl Store,
     changes: &mut Changes,
@@ -88,7 +101,7 @@ pub(crate) fn transfer(
     };
     let start = balance(&debit)?;
     let left = start.checked_sub(value)?;
-    ensure!(!left.is_negative(), "insufficient balance");
+    ensure!(!left.is_negative(), InsufficientBalance);
     if from == to {
         // Go debits and then credits the same account. Validate the debit
         // first and keep the write even when the final amount is unchanged.

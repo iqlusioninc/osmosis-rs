@@ -631,6 +631,33 @@ pub(super) struct Trader<'a> {
     pub time: ctypes::Time,
 }
 
+/// Poolmanager propagates the original bank error from chargeTakerFee.
+/// A later pool settlement or Wasm call can wrap a deficit differently.
+#[derive(Debug)]
+pub(super) struct UnpaidTakerFee;
+
+impl std::fmt::Display for UnpaidTakerFee {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("insufficient funds for taker fee")
+    }
+}
+
+pub(super) fn charge_taker_fee(
+    store: &impl Store,
+    changes: &mut Changes,
+    sender: &[u8],
+    input: &str,
+    fee: &Int,
+) -> Result<()> {
+    let collector = balances::module("taker_fee_collector");
+    match balances::transfer(store, changes, sender, &collector, input, fee) {
+        Err(error) if error.is::<balances::InsufficientBalance>() => {
+            Err(error.context(UnpaidTakerFee))
+        }
+        other => other,
+    }
+}
+
 pub(super) fn apply_hop(
     store: &impl OrderedStore,
     changes: &mut Changes,
@@ -644,15 +671,7 @@ pub(super) fn apply_hop(
     let id = hop.pool_id;
     let output = hop.token_out.as_str();
     let net = &quote.input().net;
-    let collector = balances::module("taker_fee_collector");
-    balances::transfer(
-        store,
-        changes,
-        sender,
-        &collector,
-        input,
-        &quote.input().fee,
-    )?;
+    charge_taker_fee(store, changes, sender, input, &quote.input().fee)?;
     let (module, address, prices) = match quote {
         Estimate::Balancer(_) | Estimate::Stableswap(_) => {
             let pool = pools::update_gamm(store, changes, id, input, output, quote)?;
