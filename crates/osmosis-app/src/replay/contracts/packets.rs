@@ -1,4 +1,4 @@
-//! The synchronous Wasm transfer hook for new vouchers on existing traces.
+//! Direct and synchronous Wasm voucher transfers on existing traces.
 
 use anyhow::{Context as _, Result, bail, ensure};
 use bech32::{ToBase32 as _, Variant};
@@ -45,6 +45,67 @@ struct Memo {
 struct Hook {
     contract: String,
     msg: Value,
+}
+
+// A direct packet must have no routing instruction. Accept the Axelar
+// metadata envelope found on channel-208, but never ignore an unknown
+// top-level key such as a forwarding or a second hook instruction.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Axelar {
+    source_chain: String,
+    source_address: String,
+    payload: String,
+    #[serde(rename = "type")]
+    kind: u8,
+}
+
+struct Call {
+    contract: String,
+    message: Vec<u8>,
+}
+
+impl Transfer {
+    // The limiter and the transfer module see the intermediary only
+    // for a Wasm hook. The packet proof always covers the original data.
+    fn prepare(&mut self, channel: &str) -> Result<Option<Call>> {
+        bank::address(&self.receiver)?;
+        if self.memo.is_empty() {
+            return Ok(None);
+        }
+        if let Ok(meta) = serde_json::from_str::<Axelar>(&self.memo) {
+            ensure!(
+                meta.kind == 2
+                    && !meta.source_chain.is_empty()
+                    && !meta.source_address.is_empty()
+                    && !meta.payload.is_empty(),
+                "unsupported Axelar memo"
+            );
+            return Ok(None);
+        }
+        let Memo { wasm } = serde_json::from_str(&self.memo)?;
+        ensure!(
+            self.receiver == wasm.contract,
+            "transfer hook contract mismatch"
+        );
+        let message = hook_message(wasm.msg)?;
+        self.receiver = intermediary(channel, &self.sender)?;
+        Ok(Some(Call {
+            contract: wasm.contract,
+            message,
+        }))
+    }
+
+    fn issue(&self, store: &impl Store, denom: &str) -> Result<Changes> {
+        let value = amount(self.amount.as_bytes())?;
+        ensure!(value.is_positive(), "empty voucher transfer");
+        let mut issued = Changes::default();
+        let owner = tx::receive_account(store, &mut issued, &self.receiver)?;
+        let module = bank::module(transfer::PORT_ID);
+        bank::mint(store, &mut issued, &module, denom, &value)?;
+        bank::transfer(store, &mut issued, &module, &owner, denom, &value)?;
+        Ok(issued)
+    }
 }
 
 fn intermediary(channel: &str, sender: &str) -> Result<String> {
@@ -206,23 +267,9 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         ensure!(params.receive_enabled, "IBC receives disabled");
         let mut data: Transfer = serde_json::from_slice(&packet.data)?;
         ensure!(!data.sender.trim().is_empty(), "empty transfer sender");
-        let memo: Memo = serde_json::from_str(&data.memo)?;
-        let hook = memo.wasm;
-        ensure!(
-            data.receiver == hook.contract,
-            "transfer hook contract mismatch"
-        );
-        bank::address(&hook.contract)?;
-        let msg = hook_message(hook.msg)?;
-        let value = amount(data.amount.as_bytes())?;
-        ensure!(value.is_positive(), "empty voucher transfer");
         let channel = &packet.destination_channel;
+        let call = data.prepare(channel)?;
         let denom = voucher(self.store, channel, &data.denom)?;
-        let funds = Coin::new(data.amount.parse::<u128>()?, &denom);
-
-        // hooks -> rate limiter -> transfer. Only the inner packet sees
-        // the intermediary as receiver. The proof covers the original.
-        data.receiver = intermediary(channel, &data.sender)?;
         let limiter: String =
             serde_json::from_slice(&read(self.store, "params", b"rate-limited-ibc/contract")?)?;
         if !limiter.is_empty() {
@@ -244,21 +291,25 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             );
             self.changes.extend(writes);
         }
-        let mut issued = Changes::default();
-        {
-            let state = self.changes.overlay(self.store);
-            let owner = tx::receive_account(&state, &mut issued, &data.receiver)?;
-            let module = bank::module(transfer::PORT_ID);
-            bank::mint(&state, &mut issued, &module, &denom, &value)?;
-            bank::transfer(&state, &mut issued, &module, &owner, &denom, &value)?;
-        }
+        let issued = data.issue(&self.changes.overlay(self.store), &denom)?;
         self.changes.extend(issued);
-        let result = self.execute(&data.receiver, &hook.contract, vec![funds], &msg, 0)?;
-        ensure!(
-            result.is_empty(),
-            "nonempty or asynchronous Wasm hook response unsupported"
-        );
-        relay::write_ack(self.changes, &packet, &empty_contract_ack()?);
+        if let Some(call) = call {
+            let funds = Coin::new(data.amount.parse::<u128>()?, &denom);
+            let result = self.execute(
+                &data.receiver,
+                &call.contract,
+                vec![funds],
+                &call.message,
+                0,
+            )?;
+            ensure!(
+                result.is_empty(),
+                "nonempty or asynchronous Wasm hook response unsupported"
+            );
+            relay::write_ack(self.changes, &packet, &empty_contract_ack()?);
+        } else {
+            relay::write_ack(self.changes, &packet, relay::SUCCESS);
+        }
         Ok(MsgRecvPacketResponse {
             result: ResponseResultType::Success as i32,
         }

@@ -107,9 +107,12 @@ fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Re
     let header = state.header();
     let packet = relay::receive(&state, &header, &msg.signer, msg.clone(), &mut changes)?;
     let mut data: Transfer = serde_json::from_slice(&packet.data)?;
-    let memo: Memo = serde_json::from_str(&data.memo)?;
-    assert_eq!(data.receiver, memo.wasm.contract);
-    let payload = hook_message(memo.wasm.msg)?;
+    let receiver = data.receiver.clone();
+    let call = data
+        .prepare(&packet.destination_channel)?
+        .context("missing hook")?;
+    assert_eq!(call.contract, receiver);
+    let payload = call.message;
     let normalized: Value = serde_json::from_slice(&payload)?;
     assert_eq!(
         normalized["swap_and_action"]["timeout_timestamp"],
@@ -119,7 +122,6 @@ fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Re
         voucher(&state, &packet.destination_channel, &data.denom)?,
         "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4"
     );
-    data.receiver = intermediary(&packet.destination_channel, &data.sender)?;
     assert_eq!(
         data.receiver,
         "osmo16qtgjag3t8mhzygs2cm892kxack3563krrpp2le2j605rsh06p6qtnjvqt"
@@ -362,6 +364,97 @@ fn rejects_ambiguous_empty_and_noncanonical_acknowledgements() -> Result<()> {
         r#"{ "result": "AQ==" }"#,
     ] {
         assert!(success_ack(input.as_bytes()).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_voucher_credits_the_original_receiver_and_writes_the_plain_ack() -> Result<()> {
+    use crate::replay::recorded::Recording;
+    use cosmos_sdk_store::{bank as keys, length_prefixed};
+    use osmosis_verify::chain::{Config, Follower};
+    use osmosis_verify::state::State;
+
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../../../osmosis-verify/tests/fixtures/direct-voucher-79255721.json"
+    ))?);
+    let anchor = hex::decode("17F1BC9A0B2C98329E8D83A1943FCC3E7DB7D95519F224D438065BA55228A6AB")?;
+    let mut follower = Follower::new(&rpc, 79_255_721, &anchor, Config::default())?;
+    let now = Time::from_unix(1_798_380_800, 0);
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let state = State::new(&rpc, &block);
+    let [raw] = block.block().data.txs.as_slice() else {
+        bail!("expected one transfer transaction");
+    };
+    let tx = TxRaw::decode(raw.0.as_slice())?;
+    let body = TxBody::decode(tx.body_bytes.as_slice())?;
+    let entry = body.messages.get(1).context("missing receive")?;
+    assert_eq!(entry.type_url, relay::RECV);
+    let packet = decode::<MsgRecvPacket>(&entry.value)?
+        .packet
+        .context("packet")?;
+    let mut data: Transfer = serde_json::from_slice(&packet.data)?;
+    let channel = &packet.destination_channel;
+    let before = limiter_message(&packet, &data)?;
+    assert!(data.prepare(channel)?.is_none());
+    assert_eq!(limiter_message(&packet, &data)?, before);
+    assert_eq!(data.receiver, "osmo199mfgsh9aw3jcq7gx223elu7p0fdsd5qcqeygm");
+    let denom = voucher(&state, channel, &data.denom)?;
+    let mut writes = data.issue(&state, &denom)?;
+    relay::write_ack(&mut writes, &packet, relay::SUCCESS);
+    let after = State::new(&rpc, &next);
+    let owner = bank::address(&data.receiver)?;
+    let module = bank::module(transfer::PORT_ID);
+    let index = |addr: &[u8]| -> Result<Vec<u8>> {
+        Ok(keys::reverse_key(&length_prefixed(addr)?, denom.as_bytes()))
+    };
+    assert_eq!(writes.iter().count(), 6);
+    for (store, key, value) in writes.iter() {
+        // The reverse index has empty values. Derive its writes
+        // from the authenticated balances and account addresses.
+        if store == "bank" && key == index(&owner)? {
+            assert_eq!(value, Some([].as_slice()));
+        } else if store == "bank" && key == index(&module)? {
+            assert!(value.is_none());
+        } else {
+            assert_eq!(
+                value,
+                after.get(store, key)?.as_deref(),
+                "{store}/{}",
+                hex::encode(key)
+            );
+        }
+    }
+    assert_eq!(
+        bank::balance(&after, &data.receiver, &denom)?.to_string(),
+        "6181733088"
+    );
+    assert_eq!(bank::supply(&after, &denom)?.to_string(), "2852593012646");
+    Ok(())
+}
+
+#[test]
+fn a_direct_memo_must_not_hide_a_routing_instruction() -> Result<()> {
+    let mut data = Transfer {
+        sender: "sender".into(),
+        receiver: "osmo199mfgsh9aw3jcq7gx223elu7p0fdsd5qcqeygm".into(),
+        amount: "5".into(),
+        denom: "uaxl".into(),
+        memo: String::new(),
+    };
+    let receiver = data.receiver.clone();
+    assert!(data.prepare("channel-208")?.is_none());
+    for memo in [
+        r#"{"forward":{}}"#,
+        r#"{"wasm":null}"#,
+        r#"{"source_address":"s","source_chain":"c","payload":"e30=","type":2,"forward":{}}"#,
+        r#"{"source_address":"s","source_chain":"c","payload":"e30=","type":2,"wasm":{}}"#,
+        r#"{"wasm":{"contract":"other","msg":{}}}"#,
+    ] {
+        data.memo = memo.to_owned();
+        assert!(data.prepare("channel-208").is_err());
+        assert_eq!(data.receiver, receiver);
     }
     Ok(())
 }
