@@ -328,8 +328,10 @@ Osmosis supplies its registered message names and canonical JSON values. The sig
 two-hop swap from block 79,255,089 checks the Amino name, memo and
 timeout height. Its fee balance is modeled in the test.
 Supported messages include native uosmo sends between existing base accounts
-and exact-input and exact-output swaps. The swap handler accepts up
-to eight hops across all paths.
+and exact-input and exact-output swaps. Replay accepts up to eight paths, eight
+hops per path and sixteen hops total. The same pool counts each time a
+different path uses it. The split at 79,255,657 starts all three paths
+in pool 3497 and traverses nine hops altogether.
 
 - Balancer pools must have fixed weights and two to eight assets. The
   four-asset pool 2477 case at 79,255,111 checks both changed reserves
