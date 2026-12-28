@@ -34,6 +34,34 @@ const MAX_END_BLOCK_CALLS: usize = 32;
 const BLOCK_GAS: u64 = 32 * super::VM_GAS;
 const MAX_HOST_BYTES: usize = 64 << 20;
 
+/// A completed call that returned an explicit contract error. Host
+/// failures, VM traps and local replay limits never produce this marker.
+#[derive(Debug)]
+pub(crate) struct ContractRejection {
+    entry: &'static str,
+    reason: String,
+}
+
+impl std::fmt::Display for ContractRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "contract {} failed: {}", self.entry, self.reason)
+    }
+}
+
+impl std::error::Error for ContractRejection {}
+
+impl ContractRejection {
+    pub(crate) fn response(
+        entry: &'static str,
+        result: ContractResult<Response>,
+    ) -> Result<Response> {
+        match result {
+            ContractResult::Ok(response) => Ok(response),
+            ContractResult::Err(reason) => Err(Self { entry, reason }.into()),
+        }
+    }
+}
+
 struct CallBudget {
     remaining: usize,
     compilations: usize,
@@ -228,10 +256,7 @@ impl<'a> Runtime<'a> {
         msg: &[u8],
     ) -> Result<(Changes, Response)> {
         let (changes, result) = self.dispatch_result(store, index, contract, info, msg)?;
-        match result {
-            ContractResult::Ok(response) => Ok((changes, response)),
-            ContractResult::Err(msg) => bail!("contract execution failed: {msg}"),
-        }
+        Ok((changes, ContractRejection::response("execution", result)?))
     }
 
     /// Keep the contract's explicit rejection separate from host errors,
@@ -269,19 +294,10 @@ impl<'a> Runtime<'a> {
     ) -> Result<(Changes, Response)> {
         ensure!(msg.payload.len() <= 128 * 1024, "reply payload too large");
         let env = self.env(contract, Some(index));
-        self.invoke(
-            store,
-            contract,
-            true,
-            Some(index),
-            0,
-            |instance| match cosmwasm_vm::call_reply(instance, &env, msg)
-                .map_err(|e| anyhow!("VM reply: {e}"))?
-            {
-                ContractResult::Ok(response) => Ok(response),
-                ContractResult::Err(msg) => bail!("contract reply failed: {msg}"),
-            },
-        )
+        let (changes, result) = self.invoke(store, contract, true, Some(index), 0, |instance| {
+            cosmwasm_vm::call_reply(instance, &env, msg).map_err(|e| anyhow!("VM reply: {e}"))
+        })?;
+        Ok((changes, ContractRejection::response("reply", result)?))
     }
 }
 

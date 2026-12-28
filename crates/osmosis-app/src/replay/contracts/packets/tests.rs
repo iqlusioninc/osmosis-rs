@@ -632,3 +632,86 @@ fn delayed_receipt_requires_time_height_and_the_original_proof() -> Result<()> {
     assert!(receive(&metadata, &msg).is_err());
     Ok(())
 }
+
+fn hook_rejection(entry: &'static str) -> Result<Vec<u8>> {
+    crate::wasm::ContractRejection::response(
+        entry,
+        cosmwasm_std::ContractResult::Err("not enough output".into()),
+    )
+    .map(|_| Vec::new())
+}
+
+#[test]
+fn rejected_wasm_hook_preserves_the_receipt_and_discards_application_state() -> Result<()> {
+    use crate::replay::protocol::Swap;
+    use cosmos_sdk_ibc::{host, packet};
+    let [state, ..] = cases()?;
+    let msg: MsgRecvPacket = state.message(relay::RECV)?;
+    let mut writes = Changes::default();
+    let packet = relay::receive(
+        &state,
+        &state.header(),
+        &msg.signer,
+        msg.clone(),
+        &mut writes,
+    )?
+    .context("fresh receipt")?;
+    let mut activity = swaps::Activity::default();
+    let swap = |pool| Swap {
+        pool,
+        input: "in".into(),
+        output: "out".into(),
+    };
+    activity.swaps.push(swap(5));
+    let mut app = ReceiveCache::default();
+    app.changes.set("bank", vec![1], vec![2]);
+    app.changes.set("wasm", vec![3], vec![4]);
+    app.touched.swaps.push(swap(7));
+    let ack = ReceiveAck::hook(hook_rejection("execution").context("nested wasm message"))?;
+    app.finish(ack, &packet, &mut writes, &mut activity);
+    assert_eq!(activity.swaps.len(), 1);
+    assert_eq!(activity.swaps[0].pool, 5);
+    assert_eq!(writes.iter().count(), 2);
+    let channel = &packet.destination_channel;
+    let receipt = host::packet_receipt_key("transfer", channel, packet.sequence);
+    let key = host::packet_acknowledgement_key("transfer", channel, packet.sequence);
+    let expected = packet::commit_acknowledgement(
+        br#"{"error":"ABCI code: 6: error handling packet: see events for details"}"#,
+    );
+    let after = writes.overlay(&state);
+    assert_eq!(after.get("ibc", &receipt)?, Some(vec![1]));
+    assert_eq!(after.get("ibc", &key)?, Some(expected.to_vec()));
+    let mut again = Changes::default();
+    assert!(
+        relay::receive(
+            &after,
+            &state.header(),
+            &msg.signer,
+            msg.clone(),
+            &mut again
+        )?
+        .is_none()
+    );
+    assert_eq!(again.iter().count(), 0);
+    Ok(())
+}
+
+#[test]
+fn hook_rejection_is_distinct_from_replay_and_vm_failures() {
+    assert!(matches!(
+        ReceiveAck::hook(hook_rejection("reply")),
+        Ok(ReceiveAck::Rejected)
+    ));
+    for reason in [
+        "contract execution failed: not enough output",
+        "missing state proof",
+        "VM reply: trap",
+    ] {
+        assert!(ReceiveAck::hook(Err(anyhow::anyhow!(reason))).is_err());
+    }
+    assert!(ReceiveAck::hook(Ok(vec![1])).is_err());
+    assert!(matches!(
+        ReceiveAck::hook(Ok(vec![])),
+        Ok(ReceiveAck::Success(_))
+    ));
+}

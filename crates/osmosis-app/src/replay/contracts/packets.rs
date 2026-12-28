@@ -12,7 +12,7 @@ use celestia_proto::ibc::{
     },
 };
 use cosmos_sdk_ibc::{
-    IbcGo,
+    IbcGo, acknowledgement,
     transfer::{self, ReceiveAction},
 };
 use cosmos_sdk_store::wasmd;
@@ -26,7 +26,7 @@ use super::Dispatch;
 use crate::bank;
 use crate::fees::validate_denom;
 use crate::replay::tx::amino::hook_message;
-use crate::replay::{amount, decode, ibc::relay, read, tx};
+use crate::replay::{amount, decode, ibc::relay, read, swaps, tx};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -235,7 +235,61 @@ fn empty_contract_ack() -> Result<Vec<u8>> {
         "contract_result": null,
         "ibc_ack": Binary::from(relay::SUCCESS),
     }))?;
-    Ok(serde_json::to_vec(&json!({"result": Binary::from(inner)}))?)
+    Ok(acknowledgement::result(&inner))
+}
+
+/// Cache the application's state and swap bookkeeping independently
+/// from the packet receipt, which the channel has already committed.
+#[derive(Default)]
+struct ReceiveCache {
+    changes: Changes,
+    touched: swaps::Activity,
+}
+
+enum ReceiveAck {
+    Success(Vec<u8>),
+    Forwarded,
+    Rejected,
+}
+
+impl ReceiveAck {
+    fn hook(outcome: Result<Vec<u8>>) -> Result<Self> {
+        match outcome {
+            Ok(result) => {
+                ensure!(
+                    result.is_empty(),
+                    "nonempty or asynchronous Wasm hook response unsupported"
+                );
+                Ok(Self::Success(empty_contract_ack()?))
+            }
+            Err(error) if error.is::<crate::wasm::ContractRejection>() => Ok(Self::Rejected),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl ReceiveCache {
+    fn finish(
+        self,
+        ack: ReceiveAck,
+        packet: &Packet,
+        changes: &mut Changes,
+        touched: &mut swaps::Activity,
+    ) {
+        if matches!(ack, ReceiveAck::Rejected) {
+            // ibc-hooks v0.0.22 returns ErrWasmError with code 6.
+            // No contract error text enters the packet commitment.
+            relay::write_ack(changes, packet, &acknowledgement::error(6));
+            return;
+        }
+        changes.extend(self.changes);
+        touched.prices.extend(self.touched.prices);
+        touched.swaps.extend(self.touched.swaps);
+        if let ReceiveAck::Success(bytes) = ack {
+            relay::write_ack(changes, packet, &bytes);
+        }
+        // Forwarded packets get their acknowledgement on the return leg.
+    }
 }
 
 pub(in crate::replay) enum Outcome {
@@ -327,12 +381,33 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             }
             .encode_to_vec());
         };
+        let mut cache = ReceiveCache::default();
+        let ack = {
+            let view = self.changes.overlay(self.store);
+            let mut app = Dispatch::new(
+                &view,
+                &mut cache.changes,
+                self.vm,
+                self.index,
+                self.header,
+                &mut cache.touched,
+            );
+            app.receive_transfer(&packet)?
+        };
+        cache.finish(ack, &packet, self.changes, self.touched);
+        Ok(MsgRecvPacketResponse {
+            result: ResponseResultType::Success as i32,
+        }
+        .encode_to_vec())
+    }
+
+    fn receive_transfer(&mut self, packet: &Packet) -> Result<ReceiveAck> {
         let params: Params = decode(&read(self.store, transfer::PORT_ID, transfer::PARAMS_KEY)?)?;
         ensure!(params.receive_enabled, "IBC receives disabled");
         let mut data: Transfer = serde_json::from_slice(&packet.data)?;
         ensure!(!data.sender.trim().is_empty(), "empty transfer sender");
         let channel = &packet.destination_channel;
-        let forward = forward::Request::parse(&packet, &data)?;
+        let forward = forward::Request::parse(packet, &data)?;
         let call = if forward.is_none() {
             data.prepare(channel)?
         } else {
@@ -342,7 +417,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             serde_json::from_slice(&read(self.store, "params", b"rate-limited-ibc/contract")?)?;
         if !limiter.is_empty() {
             bank::address(&limiter)?;
-            let body = limiter_message(&packet, &data)?;
+            let body = limiter_message(packet, &data)?;
             let (writes, response) = self
                 .vm
                 .dispatch(
@@ -364,7 +439,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         if let Some(request) = &forward {
             data.receiver.clone_from(&request.account);
         }
-        let (denom, received) = data.receive_tokens(&self.changes.overlay(self.store), &packet)?;
+        let (denom, received) = data.receive_tokens(&self.changes.overlay(self.store), packet)?;
         self.changes.extend(received);
         if let Some(request) = forward {
             let msg = request.transfer(&data, &denom, self.header.time.unix_nanos())?;
@@ -372,31 +447,23 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             request.remember(
                 self.store,
                 self.changes,
-                &packet,
+                packet,
                 &data.sender,
                 sent.sequence,
             )?;
+            Ok(ReceiveAck::Forwarded)
         } else if let Some(call) = call {
             let funds = Coin::new(data.amount.parse::<u128>()?, &denom);
-            let result = self.execute(
+            ReceiveAck::hook(self.execute(
                 &data.receiver,
                 &call.contract,
                 vec![funds],
                 &call.message,
                 0,
-            )?;
-            ensure!(
-                result.is_empty(),
-                "nonempty or asynchronous Wasm hook response unsupported"
-            );
-            relay::write_ack(self.changes, &packet, &empty_contract_ack()?);
+            ))
         } else {
-            relay::write_ack(self.changes, &packet, relay::SUCCESS);
+            Ok(ReceiveAck::Success(relay::SUCCESS.to_vec()))
         }
-        Ok(MsgRecvPacketResponse {
-            result: ResponseResultType::Success as i32,
-        }
-        .encode_to_vec())
     }
 
     fn acknowledge(&mut self, signer: &str, msg: &[u8], gas_wanted: i64) -> Result<Outcome> {
