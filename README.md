@@ -626,6 +626,16 @@ parser preserves that part of the name in the stored base denomination.
 The proof test checks all 401,589 units credited, the new supply and the
 acknowledgement. A returning packet that needs unescrow still stops replay.
 
+For a same-channel forward, the rate limiter sees the original packet.
+Packet-forward middleware credits a deterministic intermediary and sends
+the voucher back with the next memo. The local receipt precedes the
+acknowledgement. At 79,257,957 replay matched 33 writes, including the
+original packet saved for outgoing sequence 1,744,671. The recorded
+acknowledgement at 79,257,963 removes that record and completes the
+incoming packet. This path supports a string next memo, an integer timeout
+within the exact JSON number range and a successful acknowledgement.
+Other channels, object next memos, timeout retries and refunds stop replay.
+
 A Wasm hook instead mints
 to the sender's local intermediary and runs the contract. A new recipient
 gets a base account. The hook must return no data. Replay also supports
@@ -833,6 +843,7 @@ python3 scripts/record_unbonding.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_packets.py https://rpc.osmosis.zone
+python3 scripts/record_forward.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_voucher.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_axelar.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_failed_ack.py https://osmosis-rpc.polkachu.com

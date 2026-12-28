@@ -41,6 +41,7 @@ def capture():
     denom = b"ibc/" + trace.hex().upper().encode()
     # Even the earlier successful client update disappears on rollback.
     unchanged = list(packet_keys(208, 1700666, False)) + [
+        ("packetfowardmiddleware", b"channel-208/transfer/1700666"),
         ("ibc", CLIENT + b"clientState"),
         ("ibc", CLIENT + consensus("1-39874600")),
         ("ibc", CLIENT + consensus(OLDEST)),

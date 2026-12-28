@@ -1,4 +1,6 @@
-//! Direct and synchronous Wasm voucher transfers on existing traces.
+//! Direct, Wasm and same-channel forwarded vouchers on existing traces.
+
+mod forward;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use bech32::{ToBase32 as _, Variant};
@@ -289,7 +291,12 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         let mut data: Transfer = serde_json::from_slice(&packet.data)?;
         ensure!(!data.sender.trim().is_empty(), "empty transfer sender");
         let channel = &packet.destination_channel;
-        let call = data.prepare(channel)?;
+        let forward = forward::Request::parse(&packet, &data)?;
+        let call = if forward.is_none() {
+            data.prepare(channel)?
+        } else {
+            None
+        };
         let denom = received_voucher(self.store, &packet, &data.denom)?;
         let limiter: String =
             serde_json::from_slice(&read(self.store, "params", b"rate-limited-ibc/contract")?)?;
@@ -312,9 +319,24 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             );
             self.changes.extend(writes);
         }
+        // The rate limiter wraps packet-forward middleware, so it sees
+        // the original receiver and memo. Only the transfer sees the override.
+        if let Some(request) = &forward {
+            data.receiver.clone_from(&request.account);
+        }
         let issued = data.issue(&self.changes.overlay(self.store), &denom)?;
         self.changes.extend(issued);
-        if let Some(call) = call {
+        if let Some(request) = forward {
+            let msg = request.transfer(&data, &denom, self.header.time.unix_nanos())?;
+            let sent = self.transfer(&request.account, &msg)?;
+            request.remember(
+                self.store,
+                self.changes,
+                &packet,
+                &data.sender,
+                sent.sequence,
+            )?;
+        } else if let Some(call) = call {
             let funds = Coin::new(data.amount.parse::<u128>()?, &denom);
             let result = self.execute(
                 &data.receiver,
@@ -342,6 +364,13 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         let success = success_ack(&msg.acknowledgement)?;
         let (packet, callback) =
             relay::acknowledge(self.store, self.header, signer, msg, self.changes)?;
+        forward::settle(
+            self.store,
+            self.changes,
+            &packet,
+            success.as_deref(),
+            callback.is_some(),
+        )?;
         let data: Transfer = serde_json::from_slice(&packet.data)?;
         ensure!(
             success.is_some() || callback.is_some(),
