@@ -510,8 +510,10 @@ At 79,255,169 a contract receives a voucher, swaps it in CosmWasm pool
 1878 and concentrated pool 1948, then sends the result back over IBC.
 The self-call reply includes the child events with stable attribute order.
 A protocol route through pool 2932 has no initial price or tick. The
-v33 search skips this first probe without spending pool points. Missing
-state and unrecognized pricing errors still stop replay.
+v33 search skips this first probe without spending pool points. The
+same applies when the last initialized tick exhausts liquidity in a
+direction, as in pool 1996 at 79,255,680. Missing proofs and unrecognized
+pricing errors still stop replay.
 
 At 79,255,494 a voucher receive swaps through native pool 3505 and
 contract pool 3497. The latter burns 12,086,966 units of allUSDC. The
@@ -616,6 +618,7 @@ python3 scripts/record_return.py https://rpc.osmosis.zone
 python3 scripts/record_limits.py https://rpc.osmosis.zone
 python3 scripts/record_protocol.py https://rpc.osmosis.zone
 python3 scripts/record_crossing.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_exhausted.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_unbonding.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_slashing.py https://rpc.osmosis.zone

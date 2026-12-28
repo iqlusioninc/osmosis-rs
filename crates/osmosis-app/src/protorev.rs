@@ -62,9 +62,9 @@ pub fn search(
             quotes,
         })
     };
-    // IterateRoutes skips a route when its first quote has no
-    // position or returns zero. No points have been charged yet. Missing proofs and unknown
-    // pricing failures must still stop replay.
+    // IterateRoutes skips a first probe with no position, no further
+    // ticks, or zero output. No points have been charged yet. A failed
+    // read or missing proof still stops replay.
     let first = match price(1) {
         Err(error) if error.is::<NoQuote>() => return Ok(Search::Unprofitable),
         result => result?,
