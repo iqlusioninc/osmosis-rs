@@ -422,6 +422,14 @@ in pool 3497 and traverses nine hops altogether.
   differ. Price protection applies to the total output or total input,
   including fees.
 
+Replay can collect spread rewards for up to 64 positions owned by the
+signer. Claims run in message order. In pool 1728 at 79,256,365, each
+claim redistributes fractional dust over the pool's shares before the
+next one. Pool 3499 at 79,256,877 uses scaled rewards and discards the
+remainder. The fixtures check the positions, global growth, transfers
+and response under the following signed headers. A failed claim rolls
+back the whole message.
+
 For unlocked positions inside the active price range, replay supports
 adding liquidity to a pool with other positions. Replay checks each
 reward scale separately.
@@ -737,6 +745,7 @@ python3 scripts/record_delegate.py https://rpc.osmosis.zone
 python3 scripts/record_multisend.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_twap.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_auction.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_spread.py https://osmosis-rpc.polkachu.com
 ```
 
 To regenerate the small local database fixture from a freshly restored

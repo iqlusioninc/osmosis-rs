@@ -231,3 +231,6 @@ pub(super) fn apply(
     pool.current_tick_liquidity = quote.liquidity.as_scaled().to_string();
     Ok(())
 }
+
+#[cfg(test)]
+mod spread_tests;
