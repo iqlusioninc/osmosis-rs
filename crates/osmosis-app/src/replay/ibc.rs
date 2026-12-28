@@ -17,6 +17,7 @@ use prost_types::{Duration, Timestamp};
 
 use super::{Any, decode, read};
 
+pub(super) const TRANSFER: &str = "/ibc.applications.transfer.v1.MsgTransfer";
 pub(super) const UPDATE: &str = "/ibc.core.client.v1.MsgUpdateClient";
 const HEADER: &str = "/ibc.lightclients.tendermint.v1.Header";
 const CLIENT: &str = "/ibc.lightclients.tendermint.v1.ClientState";

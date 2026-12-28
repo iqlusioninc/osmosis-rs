@@ -1,7 +1,9 @@
 //! Legacy Amino JSON sign bytes in the Osmosis SDK x/tx encoder.
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use celestia_proto::cosmos::distribution::v1beta1::MsgWithdrawDelegatorReward;
+use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
+use cosmos_sdk_signing::{Extensions, SignDoc, json_string};
 use serde_json::{Value, json};
 
 use super::{Body, Fee};
@@ -61,6 +63,34 @@ fn coins(input: &[Coin]) -> Result<Vec<Value>> {
         .collect()
 }
 
+// ibc-go v8.8.0 keeps the height object even for timestamp-only
+// transfers. As for other Amino uint64 fields, zero components are
+// omitted and nonzero components are strings.
+fn transfer(bytes: &[u8]) -> Result<Value> {
+    let msg: MsgTransfer = decode(bytes)?;
+    let coin = msg.token.context("missing transfer token")?;
+    let height = msg.timeout_height.unwrap_or_default();
+    let mut value = json!({
+        "source_port":msg.source_port, "source_channel":msg.source_channel,
+        "sender":msg.sender, "receiver":msg.receiver,
+        "token":{"denom":coin.denom, "amount":amount(coin.amount.as_bytes())?.to_string()},
+        "timeout_height":{},
+    });
+    if height.revision_number != 0 {
+        value["timeout_height"]["revision_number"] = json!(height.revision_number.to_string());
+    }
+    if height.revision_height != 0 {
+        value["timeout_height"]["revision_height"] = json!(height.revision_height.to_string());
+    }
+    if msg.timeout_timestamp != 0 {
+        value["timeout_timestamp"] = json!(msg.timeout_timestamp.to_string());
+    }
+    if !msg.memo.is_empty() {
+        value["memo"] = json!(msg.memo);
+    }
+    Ok(json!({"type":"cosmos-sdk/MsgTransfer","value":value}))
+}
+
 pub(super) fn sign_bytes(
     chain: &str,
     account: u64,
@@ -86,6 +116,7 @@ pub(super) fn sign_bytes(
                     }
                 })
             }
+            crate::replay::ibc::TRANSFER => transfer(&entry.value)?,
             WITHDRAW => {
                 let msg: MsgWithdrawDelegatorReward = decode(&entry.value)?;
                 // The Amino name uses Delegation, the proto uses Delegator.
@@ -100,23 +131,34 @@ pub(super) fn sign_bytes(
             swaps::EXACT_IN | swaps::GAMM_EXACT_IN => swaps::legacy_exact_in(entry)?,
             _ => anyhow::bail!("unsupported legacy Amino message"),
         };
-        messages.push(value);
+        messages.push(sorted_text(value)?);
     }
-    let mut doc = json!({
-        "account_number":account.to_string(),
-        "chain_id":chain,
-        "fee":{"amount":coins(&fee.amount)?,"gas":fee.gas_limit.to_string()},
-        "memo":body.memo,
-        "msgs":messages,
-        "sequence":sequence.to_string(),
-    });
-    if !fee.payer.is_empty() {
-        doc["fee"]["payer"] = json!(fee.payer);
-    }
-    if body.timeout > 0 {
-        doc["timeout_height"] = json!(body.timeout.to_string());
-    }
-    sorted_json(doc)
+    let amount = coins(&fee.amount)?;
+    let doc = SignDoc {
+        account_number: account,
+        chain_id: chain,
+        amount: &amount,
+        gas: fee.gas_limit,
+        granter: "",
+        payer: &fee.payer,
+        memo: &body.memo,
+        messages: &messages,
+        sequence,
+        timeout_height: body.timeout,
+    };
+    let text = doc.encode(
+        json_string,
+        |coin, out| {
+            out.push_str(&sorted_text(coin.clone())?);
+            Ok(())
+        },
+        |_, message, out| {
+            out.push_str(message);
+            Ok(())
+        },
+        || Ok::<_, anyhow::Error>(Extensions::default()),
+    )?;
+    Ok(text.into_bytes())
 }
 
 // The Go hook decodes the memo into an interface{} before re-encoding
@@ -142,10 +184,10 @@ pub(in crate::replay) fn hook_message(mut msg: Value) -> Result<Vec<u8>> {
             _ => {}
         }
     }
-    sorted_json(msg)
+    Ok(sorted_text(msg)?.into_bytes())
 }
 
-pub(in crate::replay) fn sorted_json(mut doc: Value) -> Result<Vec<u8>> {
+pub(in crate::replay) fn sorted_text(mut doc: Value) -> Result<String> {
     doc.sort_all_objects();
     // encoding/json.Marshal escapes HTML and the two JavaScript line
     // separators, including in transaction memos.
@@ -154,8 +196,7 @@ pub(in crate::replay) fn sorted_json(mut doc: Value) -> Result<Vec<u8>> {
         .replace('<', "\\u003c")
         .replace('>', "\\u003e")
         .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
-        .into_bytes())
+        .replace('\u{2029}', "\\u2029"))
 }
 
 #[cfg(test)]
@@ -195,6 +236,45 @@ mod tests {
             }
             Ok(None)
         }
+    }
+
+    #[test]
+    fn signed_voucher_return_commits_the_height_and_receiver() -> Result<()> {
+        let before = Before {
+            sender: "osmo18am0a8g26yc536w68znrmaamy5aczkyh0p9txm",
+            number: 168_589,
+            sequence: 199,
+        };
+        let bytes =
+            hex::decode(include_str!("../../../tests/fixtures/legacy-79255296.hex").trim())?;
+        let header = Header {
+            height: 79_255_296,
+            chain_id: "osmosis-1".into(),
+            ..Default::default()
+        };
+        let tx = authenticate(&before, &header, &bytes, 1, &mut Changes::default())?;
+        assert_eq!(tx.sender, before.sender);
+        assert_eq!(tx.gas_wanted, 291_759);
+        let mut raw: Raw = decode(&bytes)?;
+        let mut body: Body = decode(&raw.body)?;
+        let transfer: MsgTransfer = decode(&body.messages[0].value)?;
+        let mut later = transfer.clone();
+        later
+            .timeout_height
+            .as_mut()
+            .context("missing timeout")?
+            .revision_height += 1;
+        let mut redirected = transfer;
+        redirected.receiver.push('x');
+        for changed in [later, redirected] {
+            body.messages[0].value = changed.encode_to_vec();
+            raw.body = body.encode_to_vec();
+            let mut writes = Changes::default();
+            let bad = authenticate(&before, &header, &raw.encode_to_vec(), 1, &mut writes);
+            assert!(bad.is_err_and(|e| e.to_string().contains("invalid legacy Amino signature")));
+            assert_eq!(writes.iter().count(), 0);
+        }
+        Ok(())
     }
 
     #[test]

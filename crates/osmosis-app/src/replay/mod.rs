@@ -200,7 +200,11 @@ fn run_messages(
                     &mut writes,
                 )?,
                 #[cfg(feature = "wasm")]
-                tx::amino::EXECUTE | ibc::relay::RECV | ibc::relay::ACK | contracts::EXEC => {
+                tx::amino::EXECUTE
+                | ibc::TRANSFER
+                | ibc::relay::RECV
+                | ibc::relay::ACK
+                | contracts::EXEC => {
                     let mut dispatcher = contracts::Dispatch::new(
                         &parent,
                         &mut writes,
