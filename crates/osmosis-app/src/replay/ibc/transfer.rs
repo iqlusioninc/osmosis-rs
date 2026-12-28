@@ -148,10 +148,7 @@ impl<'a> Outgoing<'a> {
     pub(in crate::replay) fn resolve(store: &impl Store, msg: &'a MsgTransfer) -> Result<Self> {
         let coin = msg.token.as_ref().context("missing transfer token")?;
         let mut value = amount(coin.amount.as_bytes())?;
-        // ibc-go v8 accepts an unbounded spend limit for the entire balance.
-        if coin.amount
-            == "115792089237316195423570985008687907853269984665640564039457584007913129639935"
-        {
+        if IbcGo::V8.send_amount(&coin.amount) == transfer::SendAmount::TotalBalance {
             value = bank::balance(store, &msg.sender, &coin.denom)?;
         }
         ensure!(value.is_positive(), "empty transfer");

@@ -6,40 +6,17 @@ mod staking;
 use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::cosmos::bank::v1beta1::QuerySupplyOfRequest;
 use cosmos_sdk_store::wasmd;
+use cosmos_sdk_wasmd::bank::{AllBalances, single_coin};
 use cosmwasm_std::{
     BankQuery, Binary, ContractResult, Empty, Order, QueryRequest, Record, SystemResult, WasmQuery,
 };
 use osmosis_state::{Changes, OrderedStore};
-use serde::Serialize;
 
 use crate::{bank, codec};
 
 const MAX_OPERATIONS: usize = 32_768;
 const MAX_HOST_BYTES: usize = 32 << 20;
-const MAX_BALANCES: usize = 256;
 const MAX_CURSORS: usize = 1024;
-
-// Go's bank and Stargate JSON codecs emit the fields of a coin in
-// declaration order. Preserve it when returning the raw response bytes.
-#[derive(Serialize)]
-struct Coin {
-    denom: String,
-    amount: String,
-}
-
-#[derive(Serialize)]
-struct Amount<T> {
-    amount: T,
-}
-
-fn single_coin(denom: String, amount: &cosmos_sdk_math::Int) -> Result<Vec<u8>> {
-    Ok(serde_json::to_vec(&Amount {
-        amount: Coin {
-            denom,
-            amount: amount.to_string(),
-        },
-    })?)
-}
 
 struct Cursor {
     start: Vec<u8>,
@@ -182,8 +159,39 @@ impl<'a> Host<'a> {
         Ok(Some((row.key[self.prefix.len()..].to_vec(), row.value)))
     }
 
-    // The legacy AllBalances call is used by deployed adapters. Limit the
-    // list here because the legacy API has no pagination.
+    // AllBalances has no pagination. Each row costs a host operation
+    // and its key and value bytes. The final query charge covers the
+    // complete encoded response, including nested calls' shared limit.
+    fn all_balances(&mut self, owner: &str) -> Result<Vec<u8>> {
+        let prefix = bank::prefix(&bank::address(owner)?)?;
+        let end = cosmos_sdk_store::prefix_end(&prefix).context("unbounded bank prefix")?;
+        let mut key = prefix.clone();
+        let budget = self
+            .shared_bytes
+            .as_ref()
+            .map_or(self.remaining_bytes, |shared| {
+                shared.get().min(self.remaining_bytes)
+            });
+        let mut balances = AllBalances::new(budget)?;
+        for _ in 0..self.remaining_calls {
+            let Some(row) = self.base.first_in_range("bank", &key, &end, false)? else {
+                return Ok(balances.finish());
+            };
+            self.charge(row.key.len() + row.value.len())?;
+            ensure!(
+                row.key.starts_with(&prefix) && row.key >= key && row.key < end,
+                "invalid bank iterator"
+            );
+            let denom = &row.key[prefix.len()..];
+            ensure!(!denom.is_empty(), "empty bank denomination");
+            let amount = bank::stored_amount(&row.value)?;
+            balances.push(denom, &amount.to_string())?;
+            key = row.key;
+            key.push(0);
+        }
+        bail!("bank query exceeds host operation budget")
+    }
+
     #[allow(
         deprecated,
         reason = "Osmosis v33 supports AllBalances and whitelisted Stargate queries"
@@ -203,11 +211,11 @@ impl<'a> Host<'a> {
                 denom,
             }) => {
                 let value = bank::balance(self.base, &owner, &denom)?;
-                single_coin(denom, &value)?
+                single_coin(denom.as_bytes(), &value.to_string())
             }
             QueryRequest::Bank(BankQuery::Supply { denom }) => {
                 let value = bank::supply(self.base, &denom)?;
-                single_coin(denom, &value)?
+                single_coin(denom.as_bytes(), &value.to_string())
             }
             QueryRequest::Stargate { path, data }
                 if path == "/osmosis.poolmanager.v1beta1.Query/Pool" =>
@@ -237,7 +245,7 @@ impl<'a> Host<'a> {
                 ensure!(data.len() <= 131, "oversized SupplyOf request");
                 let request: QuerySupplyOfRequest = codec::decode(&data)?;
                 let value = bank::supply(self.base, &request.denom)?;
-                single_coin(request.denom, &value)?
+                single_coin(request.denom.as_bytes(), &value.to_string())
             }
             QueryRequest::Staking(cosmwasm_std::StakingQuery::Delegation {
                 delegator,
@@ -247,32 +255,7 @@ impl<'a> Host<'a> {
                 self.all_delegations(&delegator)?
             }
             QueryRequest::Bank(BankQuery::AllBalances { address: owner }) => {
-                let prefix = bank::prefix(&bank::address(&owner)?)?;
-                let end = cosmos_sdk_store::prefix_end(&prefix).context("unbounded bank prefix")?;
-                let mut key = prefix.clone();
-                let mut balances = Vec::new();
-                for _ in 0..=MAX_BALANCES {
-                    let Some(row) = self.base.first_in_range("bank", &key, &end, false)? else {
-                        break;
-                    };
-                    self.charge(row.key.len() + row.value.len())?;
-                    ensure!(
-                        balances.len() < MAX_BALANCES,
-                        "too many balances in bank query"
-                    );
-                    ensure!(
-                        row.key.starts_with(&prefix) && row.key >= key,
-                        "invalid bank iterator"
-                    );
-                    let denom = std::str::from_utf8(&row.key[prefix.len()..])?;
-                    balances.push(Coin {
-                        denom: denom.to_owned(),
-                        amount: bank::stored_amount(&row.value)?.to_string(),
-                    });
-                    key = row.key;
-                    key.push(0);
-                }
-                serde_json::to_vec(&Amount { amount: balances })?
+                self.all_balances(&owner)?
             }
             _ => bail!(
                 "unsupported contract query {}",
@@ -281,5 +264,79 @@ impl<'a> Host<'a> {
         };
         self.charge(data.len())?;
         Ok(SystemResult::Ok(ContractResult::Ok(Binary::from(data))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osmosis_state::{Neighbors, Store};
+
+    struct EmptyBank;
+
+    impl Store for EmptyBank {
+        fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    impl OrderedStore for EmptyBank {
+        fn neighbors(&self, _: &str, _: &[u8]) -> Result<Neighbors> {
+            Ok(Neighbors {
+                left: None,
+                right: None,
+            })
+        }
+    }
+
+    #[test]
+    fn all_balances_returns_the_entire_account_within_host_budgets() -> Result<()> {
+        const OWNER: &str = "osmo1terperqs85x46axyye3k533894m8ute577tnju";
+        let prefix = bank::prefix(&bank::address(OWNER)?)?;
+        let request = serde_json::to_vec(&serde_json::json!({
+            "bank":{"all_balances":{"address":OWNER}}
+        }))?;
+        let mut rows = Changes::default();
+        let mut read_bytes = 0;
+        let mut expected = Vec::new();
+        // The account queried by the tracking hook at 79,259,660
+        // holds 481 balances. Insert in reverse to check store order.
+        for i in (0..481).rev() {
+            let denom = format!("u{i:04}");
+            let key = [prefix.as_slice(), denom.as_bytes()].concat();
+            let amount = (i + 1).to_string();
+            read_bytes += key.len() + amount.len();
+            rows.set("bank", key, amount.as_bytes().to_vec());
+            expected.push(serde_json::json!({"denom":denom,"amount":amount}));
+        }
+        expected.reverse();
+        let state = rows.overlay(&EmptyBank);
+        let mut host = Host::new(&state, &[7; 32], false);
+        let result = host.query(&request)?;
+        let SystemResult::Ok(ContractResult::Ok(data)) = result else {
+            bail!("all balances query failed");
+        };
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&data)?,
+            serde_json::json!({"amount":expected})
+        );
+        assert_eq!(host.remaining_calls, MAX_OPERATIONS - 482);
+        assert_eq!(
+            host.remaining_bytes,
+            MAX_HOST_BYTES - read_bytes - data.len()
+        );
+        for (calls, bytes) in [(481, MAX_HOST_BYTES), (482, read_bytes + data.len() - 1)] {
+            let mut host = Host::new(&state, &[7; 32], false);
+            host.remaining_calls = calls;
+            host.remaining_bytes = bytes;
+            assert!(host.query(&request).is_err());
+            assert_eq!(host.changes.iter().count(), 0);
+        }
+        let shared = std::rc::Rc::new(std::cell::Cell::new(read_bytes + data.len() - 1));
+        let mut limited = Host::new(&state, &[7; 32], false);
+        limited.shared_bytes = Some(shared);
+        assert!(limited.query(&request).is_err());
+        assert_eq!(limited.changes.iter().count(), 0);
+        Ok(())
     }
 }

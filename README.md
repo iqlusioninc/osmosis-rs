@@ -292,6 +292,14 @@ v33 Go protobuf codec.
 The VM has a 32 MiB memory limit. Local resource limits are independent
 of the fee a transaction would pay.
 
+Wasm bank queries use the shared wasmd response encoder. AllBalances
+visits the account in store order. Each coin consumes one host operation
+and its key and value bytes. The complete response also consumes one
+operation and its encoded size. A call has 32,768 host operations and
+32 MiB of host traffic available, subject to the shared block limit.
+An over-budget query fails as a whole. The tracking contract in block
+79,259,660 read an account with 481 balances.
+
 ## Replay a finalized block
 
 Use a database restored at H, a trusted header at H and an RPC that retains
