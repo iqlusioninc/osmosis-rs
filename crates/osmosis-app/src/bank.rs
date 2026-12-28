@@ -105,6 +105,26 @@ pub(crate) fn transfer(
     write(changes, to, denom, received)
 }
 
+/// Update one balance in a payment cache. A sender must be able to
+/// cover the full debit before any outputs, even a payment to itself.
+pub(crate) fn adjust(
+    store: &impl Store,
+    changes: &mut Changes,
+    owner: &[u8],
+    denom: &str,
+    delta: &Int,
+) -> Result<()> {
+    let current = changes
+        .get(store, "bank", &key(owner, denom)?)?
+        .as_deref()
+        .map(stored_amount)
+        .transpose()?
+        .unwrap_or_else(Int::zero);
+    let next = current.checked_add(delta)?;
+    ensure!(!next.is_negative(), "insufficient balance");
+    write(changes, owner, denom, next)
+}
+
 /// Issue coins to a module account. Write supply even when the protocol
 /// burns the same principal before the transaction ends.
 pub(crate) fn mint(

@@ -277,6 +277,9 @@ fn run_messages(
                 ibc::UPDATE => {
                     ibc::apply(&parent, header, &tx.sender, &message.value, &mut writes)?
                 }
+                send::multi::MULTI_SEND => {
+                    send::multi::apply(&parent, tx, &message.value, &mut writes)?
+                }
                 send::MSG_SEND => send::apply(&parent, tx, &message.value, &mut writes)?,
                 swaps::EXACT_IN
                 | swaps::GAMM_EXACT_IN

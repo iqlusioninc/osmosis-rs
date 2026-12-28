@@ -1,5 +1,7 @@
 //! Osmosis native sends between existing base accounts.
 
+pub(super) mod multi;
+
 use anyhow::{Result, ensure};
 use osmosis_state::{Changes, Store};
 use prost::Message;

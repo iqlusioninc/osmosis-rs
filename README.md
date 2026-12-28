@@ -350,6 +350,16 @@ Replay supports direct signatures and legacy Amino signatures for
 native bank sends, withdrawals, single-route exact-input swaps and
 ICS-20 transfers. A signed transfer of 50,000 uosmo at 79,255,633 checks
 the legacy bank field names, recipient and amount.
+Multi-send replay supports one native input and existing base accounts.
+It verifies the bank send flag and absence of a before-send hook, then
+uses the shared Osmosis keeper order. The seven outputs at 79,222,446
+total 2,305,065 uosmo. Each recipient ends with 2,000,000 uosmo.
+The fixture checks the signed result and all eight account balances.
+It models the absence of a per-denomination override. The recorded
+absence proof borders an empty reverse-index entry that ICS-23 cannot
+authenticate. A proof-only read stops there. Database replay reads the
+actual override and rejects disabled sends.
+
 Direct signing borrows the original transaction body and authentication
 bytes. Both direct and legacy Amino encoding use cosmos-sdk-signing.
 The application uses the same `Int` and `LegacyDec` types as the bank
@@ -685,6 +695,7 @@ python3 scripts/record_rewards.py https://rpc.osmosis.zone
 python3 scripts/record_withdraw.py https://rpc.osmosis.zone
 python3 scripts/record_position.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_delegate.py https://rpc.osmosis.zone
+python3 scripts/record_multisend.py https://osmosis-rpc.polkachu.com
 ```
 
 To regenerate the small local database fixture from a freshly restored
