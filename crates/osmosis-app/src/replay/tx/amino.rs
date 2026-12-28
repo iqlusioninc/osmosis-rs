@@ -117,6 +117,7 @@ pub(super) fn sign_bytes(
                     }
                 })
             }
+            send::multi::MULTI_SEND => send::multi::legacy(&entry.value)?,
             send::MSG_SEND => {
                 let msg: send::Send = decode(&entry.value)?;
                 json!({
