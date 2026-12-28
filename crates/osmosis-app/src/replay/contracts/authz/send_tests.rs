@@ -225,7 +225,6 @@ fn delegated_send_checks_recipient_expiration_and_identity() -> Result<()> {
     let later = Time::from_unix(1_859_232_864, 499_457_000);
     assert!(authorize(&state, later, DELEGATE, &bytes).is_err());
     assert!(authorize(&state, EXPIRES, OWNER, &bytes).is_err());
-    drop(state);
     initial.remove("authz", key()?);
     assert!(authorize(&initial.overlay(&empty), EXPIRES, DELEGATE, &bytes).is_err());
     Ok(())

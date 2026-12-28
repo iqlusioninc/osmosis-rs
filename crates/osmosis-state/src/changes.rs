@@ -54,10 +54,8 @@ impl Changes {
     /// A view that reads the latest pending values first. An ordered
     /// lookup can replace a neighbor's value. It rejects changes to the
     /// keys delimiting the authenticated gap or writes inside that gap.
-    pub fn overlay<'a, S: OrderedStore + ?Sized>(
-        &'a self,
-        parent: &'a S,
-    ) -> impl OrderedStore + 'a {
+    #[must_use]
+    pub fn overlay<'a, S: Store + ?Sized>(&'a self, parent: &'a S) -> Overlay<'a, S> {
         Overlay {
             changes: self,
             parent,
@@ -160,7 +158,9 @@ impl Candidate<'_> {
     }
 }
 
-struct Overlay<'a, S: ?Sized> {
+/// An overlay always supports point reads. It supports ordered lookups
+/// only when the parent can authenticate the neighboring keys.
+pub struct Overlay<'a, S: ?Sized> {
     changes: &'a Changes,
     parent: &'a S,
 }

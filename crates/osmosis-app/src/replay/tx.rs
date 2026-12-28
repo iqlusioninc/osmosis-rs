@@ -155,15 +155,41 @@ pub(super) fn existing_recipient(store: &impl Store, address: &[u8]) -> Result<(
     base_account(store, address).map(|_| ())
 }
 
-fn write_account(changes: &mut Changes, address: &[u8], account: &Account) {
+fn write_account(
+    store: &impl Store,
+    changes: &mut Changes,
+    address: &[u8],
+    account: &Account,
+    previous: Option<u64>,
+) -> Result<()> {
     let wrapper = Any {
         type_url: BASE_ACCOUNT.to_owned(),
         value: account.encode_to_vec(),
     };
-    // x/auth's IndexedMap.Set rewrites the unique index on every sequence
-    // update. Even the same address acquires the block's IAVL version.
-    changes.set("acc", auth::number_key(account.number), address.to_vec());
-    changes.set("acc", auth::account_key(address), wrapper.encode_to_vec());
+    // Admission already read the signer and recipient creation established
+    // absence. Reuse that result. Rewriting an unchanged index still changes
+    // its IAVL version, so apply the ordered operations to the overlay.
+    let writes = auth::account_writes::<anyhow::Error>(
+        crate::SDK_VERSION,
+        address.to_vec(),
+        account.number,
+        wrapper.encode_to_vec(),
+        |_| Ok(previous),
+    )?;
+    for write in writes {
+        match write {
+            auth::Write::Remove(key) => changes.remove("acc", key),
+            auth::Write::Set(key, value) => changes.set("acc", key, value),
+            auth::Write::Insert(key, value) => {
+                ensure!(
+                    changes.get(store, "acc", &key)?.is_none(),
+                    "account number already allocated"
+                );
+                changes.set("acc", key, value);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(feature = "wasm")]
@@ -189,25 +215,33 @@ pub(super) fn ensure_recipient(
     if let Some(raw) = changes.get(store, "acc", &auth::account_key(address))? {
         return decode_account(address, &raw).map(|_| ());
     }
-    let key = auth::next_number_key(crate::SDK_VERSION);
-    let raw = changes
-        .get(store, "acc", key)?
-        .context("missing account number counter")?;
-    let number = u64::from_be_bytes(raw.as_slice().try_into()?);
-    let next = number.checked_add(1).context("account number overflow")?;
-    ensure!(
-        changes
-            .get(store, "acc", &auth::number_key(number))?
-            .is_none(),
-        "account number already allocated"
-    );
+    let allocation =
+        auth::next_account_number(crate::SDK_VERSION, |key| changes.get(store, "acc", key))
+            .map_err(|error| match error {
+                auth::SequenceError::Read(err) => err,
+                auth::SequenceError::InvalidNumber => {
+                    anyhow::anyhow!("invalid account number counter")
+                }
+                auth::SequenceError::Legacy(err) => err.into(),
+            })?;
+    let number = allocation.number;
+    // The supported mainnet subset stops before reusing account numbers.
+    ensure!(number != u64::MAX, "account number overflow");
     let account = Account {
         address: bech32::encode("osmo", address.to_base32(), Variant::Bech32)?,
         number,
         ..Default::default()
     };
-    changes.set("acc", key.to_vec(), next.to_be_bytes().to_vec());
-    write_account(changes, address, &account);
+    let mut staged = Changes::default();
+    staged.set("acc", allocation.key.to_vec(), allocation.value);
+    write_account(
+        &changes.overlay(store),
+        &mut staged,
+        address,
+        &account,
+        None,
+    )?;
+    changes.extend(staged);
     Ok(())
 }
 
@@ -456,7 +490,7 @@ fn admit(
         .sequence
         .checked_add(1)
         .context("sequence overflow")?;
-    write_account(changes, &address, &account);
+    write_account(store, changes, &address, &account, Some(account.number))?;
     let tx = Authenticated {
         sender: account.address,
         address,
