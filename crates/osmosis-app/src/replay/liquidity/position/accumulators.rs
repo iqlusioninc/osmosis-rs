@@ -13,7 +13,7 @@ use super::super::{
     incentives::{self, UPTIMES},
     parse, tick_key, time,
 };
-use super::{Position, balances, read};
+use super::{LegacyDec, Position, balances, read};
 
 const SECOND: i64 = 1_000_000_000;
 const DURATIONS: [i64; UPTIMES] = [
@@ -79,6 +79,18 @@ impl Record {
     }
 }
 
+// Reading outside growth from the far side of a tick complements the
+// stored value. A withdrawal does not cross a tick or persist that flip.
+fn growth(raw: &[RawCoin], global: &[DecCoin], flip: bool) -> Result<Vec<DecCoin>> {
+    let value = parse(raw)?;
+    if !flip {
+        return Ok(value);
+    }
+    let (opposite, negative) = coins::safe_sub(global, &value)?;
+    ensure!(!negative, "tick growth exceeds global rewards");
+    Ok(opposite)
+}
+
 fn outside(
     store: &impl Store,
     pos: &Position,
@@ -87,20 +99,33 @@ fn outside(
 ) -> Result<Vec<DecCoin>> {
     // The active range includes the lower tick and excludes the upper.
     let boundary = |index: i64, flip: bool| -> Result<Vec<DecCoin>> {
-        let mut tick: Tick = decode(&read(store, STORE, &tick_key(pool.id, index))?)?;
+        let tick: Tick = decode(&read(store, STORE, &tick_key(pool.id, index))?)?;
         ensure!(
             decimal(&tick.gross)? >= decimal(&pos.liquidity)?,
             "position exceeds tick liquidity"
         );
-        if flip {
-            super::super::opposite(&mut tick.spread, global)?;
-        }
-        parse(&tick.spread)
+        growth(&tick.spread, global, flip)
     };
     Ok(coins::add(
         &boundary(pos.lower, pool.current_tick < pos.lower)?,
         &boundary(pos.upper, pool.current_tick >= pos.upper)?,
     )?)
+}
+
+// Unscaled pools redistribute fractional spread rewards over the
+// shares left when the claim completes. A full exit already removed
+// the position's shares at that point. Migrated pools discard dust.
+fn redistribute(
+    value: &mut Vec<DecCoin>,
+    scale: &Int,
+    shares: &LegacyDec,
+    dust: &[DecCoin],
+) -> Result<bool> {
+    if *scale != Int::from_u64(1) || shares.is_zero() || dust.is_empty() {
+        return Ok(false);
+    }
+    *value = coins::add(value, &coins::quo_truncate(dust, shares)?)?;
+    Ok(true)
 }
 
 pub(super) fn collect(
@@ -120,7 +145,7 @@ pub(super) fn collect(
     ensure!(record.shares == pos.liquidity, "wrong position shares");
     let own = decimal(&record.shares)?;
     ensure!(own.is_positive() && own <= shares, "invalid spread shares");
-    let value = parse(&global.value)?;
+    let mut value = parse(&global.value)?;
     let outside = outside(store, pos, pool, &value)?;
     let (inside, earned) = record.rewards(&value, &outside)?;
     record.initial = encode(&inside);
@@ -136,11 +161,8 @@ pub(super) fn collect(
         }
     }
     changes.set(STORE, pos_key, record.encode_to_vec());
-    // Migrated pools discard scaled dust. Earlier pools redistribute it
-    // over all shares after updating this position's interval.
-    if scale == Int::from_u64(1) && !dust.is_empty() {
-        let per_share = coins::quo_truncate(&dust, &shares)?;
-        global.value = encode(&coins::add(&value, &per_share)?);
+    if redistribute(&mut value, &scale, &shares, &dust)? {
+        global.value = encode(&value);
         changes.set(STORE, key, global.encode_to_vec());
     }
     Ok(payout)
@@ -154,13 +176,21 @@ struct Boundary {
 }
 
 impl Boundary {
-    fn update(store: &impl Store, old: &Position, new: &Position, lower: bool) -> Result<Self> {
+    fn update(
+        store: &impl Store,
+        old: &Position,
+        new: Option<&Position>,
+        lower: bool,
+    ) -> Result<Self> {
         let index = if lower { old.lower } else { old.upper };
         let key = tick_key(old.pool, index).to_vec();
         let mut tick: Tick = decode(&read(store, STORE, &key)?)?;
         ensure!(tick.uptimes.values.len() == UPTIMES, "wrong uptime count");
         let before = decimal(&old.liquidity)?;
-        let after = decimal(&new.liquidity)?;
+        let after = new
+            .map(|position| decimal(&position.liquidity))
+            .transpose()?
+            .unwrap_or_else(LegacyDec::zero);
         let remaining = decimal(&tick.gross)?.checked_sub(&before)?;
         ensure!(!remaining.is_negative(), "position exceeds tick liquidity");
         let net = decimal(&tick.net)?;
@@ -208,7 +238,7 @@ impl Boundary {
 struct Replacement<'a> {
     pool: &'a Concentrated,
     before: &'a Position,
-    after: &'a Position,
+    after: Option<&'a Position>,
     lower: Boundary,
     upper: Boundary,
     age: i64,
@@ -228,11 +258,6 @@ impl Replacement<'_> {
         let mut global: Accumulator = decode(&read(store, STORE, &key)?)?;
         let old_key = kind.key(self.before);
         let mut prior: Record = decode(&read(store, STORE, &old_key)?)?;
-        let next_key = kind.key(self.after);
-        ensure!(
-            store.get(STORE, &next_key)?.is_none(),
-            "position accumulator already exists"
-        );
         ensure!(
             prior.shares == self.before.liquidity,
             "wrong position shares"
@@ -244,16 +269,26 @@ impl Replacement<'_> {
         ensure!(prior.options == options, "unsupported position options");
 
         let old = decimal(&prior.shares)?;
-        let fresh = decimal(&self.after.liquidity)?;
         let remaining = decimal(&global.shares)?.checked_sub(&old)?;
         ensure!(!remaining.is_negative(), "insufficient accumulator shares");
-        let value = coins::add(&parse(&global.value)?, emitted)?;
+        let mut value = coins::add(&parse(&global.value)?, emitted)?;
         let outside = coins::add(
-            &parse(self.lower.outside(kind))?,
-            &parse(self.upper.outside(kind))?,
+            &growth(
+                self.lower.outside(kind),
+                &value,
+                self.pool.current_tick < self.before.lower,
+            )?,
+            &growth(
+                self.upper.outside(kind),
+                &value,
+                self.pool.current_tick >= self.before.upper,
+            )?,
         )?;
         let (inside, earned) = prior.rewards(&value, &outside)?;
-        self.pay(store, changes, kind, &earned)?;
+        let dust = self.pay(store, changes, kind, &earned)?;
+        if matches!(kind, Kind::Spread) {
+            redistribute(&mut value, &self.spread_scale, &remaining, &dust)?;
+        }
 
         match kind {
             Kind::Uptime(_) => {
@@ -265,20 +300,31 @@ impl Replacement<'_> {
             Kind::Spread => changes.remove(STORE, old_key),
         }
 
-        let outside = coins::add(
-            &self.lower.reopen(kind, &value)?,
-            &self.upper.reopen(kind, &value)?,
-        )?;
-        let (initial, _) = coins::safe_sub(&value, &outside)?;
-        let next = Record {
-            shares: self.after.liquidity.clone(),
-            initial: encode(&initial),
-            earned: Vec::new(),
-            options,
+        global.shares = if let Some(after) = self.after {
+            let next_key = kind.key(after);
+            ensure!(
+                store.get(STORE, &next_key)?.is_none(),
+                "position accumulator already exists"
+            );
+            let outside = coins::add(
+                &self.lower.reopen(kind, &value)?,
+                &self.upper.reopen(kind, &value)?,
+            )?;
+            let (initial, _) = coins::safe_sub(&value, &outside)?;
+            let next = Record {
+                shares: after.liquidity.clone(),
+                initial: encode(&initial),
+                earned: Vec::new(),
+                options,
+            };
+            changes.set(STORE, next_key, next.encode_to_vec());
+            remaining
+                .checked_add(&decimal(&after.liquidity)?)?
+                .marshal()
+        } else {
+            remaining.marshal()
         };
-        changes.set(STORE, next_key, next.encode_to_vec());
         global.value = encode(&value);
-        global.shares = remaining.checked_add(&fresh)?.marshal();
         changes.set(STORE, key, global.encode_to_vec());
         Ok(())
     }
@@ -289,8 +335,8 @@ impl Replacement<'_> {
         changes: &mut Changes,
         kind: Kind,
         earned: &[DecCoin],
-    ) -> Result<()> {
-        let (scaled, _) = coins::truncate(earned, |d, n| (d.to_owned(), n))?;
+    ) -> Result<Vec<DecCoin>> {
+        let (scaled, dust) = coins::truncate(earned, |d, n| (d.to_owned(), n))?;
         let (address, scale) = match kind {
             Kind::Uptime(i) => {
                 ensure!(
@@ -306,19 +352,22 @@ impl Replacement<'_> {
         for (denom, units) in scaled {
             ensure!(units.is_positive(), "negative accumulated rewards");
             let amount = units.checked_quo(scale)?;
-            balances::transfer(store, changes, &from, &to, &denom, &amount)?;
+            if !amount.is_zero() {
+                super::check_payout(store, &denom)?;
+                balances::transfer(store, changes, &from, &to, &denom, &amount)?;
+            }
         }
-        Ok(())
+        Ok(dust)
     }
 }
 
-pub(super) fn replace(
+pub(super) fn close(
     store: &impl OrderedStore,
     changes: &mut Changes,
     pool: &Concentrated,
     now: Time,
     before: &Position,
-    after: &Position,
+    after: Option<&Position>,
 ) -> Result<()> {
     let mut position = Replacement {
         pool,
@@ -338,7 +387,90 @@ pub(super) fn replace(
     }
     position.settle(store, changes, Kind::Spread, &[])?;
     for boundary in [position.lower, position.upper] {
-        changes.set(STORE, boundary.key, boundary.tick.encode_to_vec());
+        if after.is_none() && boundary.reset {
+            changes.remove(STORE, boundary.key);
+        } else {
+            changes.set(STORE, boundary.key, boundary.tick.encode_to_vec());
+        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fees::LegacyDec;
+
+    struct Empty;
+
+    impl Store for Empty {
+        fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn closing_redistributes_unscaled_dust_only_to_remaining_shares() -> Result<()> {
+        let owner = "osmo1y2x6q7x762e2mpqhe26cr889mkl633mh3p9dg0";
+        let pool = Concentrated {
+            id: 1,
+            spread_rewards_address: owner.into(),
+            ..Default::default()
+        };
+        let old = Position {
+            id: 5,
+            owner: owner.into(),
+            pool: pool.id,
+            lower: -1,
+            upper: 1,
+            liquidity: LegacyDec::one().marshal(),
+            ..Default::default()
+        };
+        let boundary = |lower| Boundary {
+            key: Vec::new(),
+            tick: Tick::default(),
+            reset: false,
+            lower,
+        };
+        let key = format!("accum||acc||{}", Kind::Spread.name(pool.id)).into_bytes();
+        for (total, scale, expected) in [(3, 1, "0.3"), (3, 10, "0"), (1, 1, "0")] {
+            let mut input = Changes::default();
+            let global = Accumulator {
+                value: Vec::new(),
+                shares: LegacyDec::new(total).marshal(),
+            };
+            input.set(STORE, key.clone(), global.encode_to_vec());
+            let prior = Record {
+                shares: old.liquidity.clone(),
+                earned: encode(&[DecCoin::new("uosmo", LegacyDec::from_str_go("0.6")?)]),
+                ..Default::default()
+            };
+            input.set(STORE, Kind::Spread.key(&old), prior.encode_to_vec());
+            let mut close = Replacement {
+                pool: &pool,
+                before: &old,
+                after: None,
+                lower: boundary(true),
+                upper: boundary(false),
+                age: 0,
+                uptime_scale: Int::from_u64(1),
+                spread_scale: Int::from_u64(scale),
+            };
+            let base = input.overlay(&Empty);
+            let mut updates = Changes::default();
+            close.settle(&base, &mut updates, Kind::Spread, &[])?;
+            let state = updates.overlay(&base);
+            let revised: Accumulator = decode(&read(&state, STORE, &key)?)?;
+            let growth = parse(&revised.value)?;
+            assert_eq!(
+                growth
+                    .first()
+                    .map_or_else(LegacyDec::zero, |coin| coin.amount.clone()),
+                LegacyDec::from_str_go(expected)?
+            );
+            assert_eq!(decimal(&revised.shares)?, LegacyDec::new(total - 1));
+            assert!(state.get(STORE, &Kind::Spread.key(&old))?.is_none());
+        }
+        Ok(())
+    }
 }

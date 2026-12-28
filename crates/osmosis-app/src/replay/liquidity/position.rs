@@ -1,11 +1,13 @@
-//! v33 MsgAddToPosition closes the old position and opens a new one
+//! v33 position exits and additions. MsgAddToPosition reopens a position
 //! in the same range. The recorded deltas for withdrawal are negative,
 //! even though the bank sends positive amounts back to the owner.
 
 mod accumulators;
 pub(in crate::replay) mod spread;
+pub(in crate::replay) mod withdraw;
 
 use anyhow::{Context as _, Result, ensure};
+use cosmos_sdk_store::tokenfactory;
 use ctypes::Time;
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
@@ -97,14 +99,29 @@ impl Keys {
         })
     }
 
-    fn replace(self, changes: &mut Changes, new: Self, value: &Position) {
+    fn remove(self, changes: &mut Changes) {
         for key in [self.position, self.owner, self.pool] {
             changes.remove(STORE, key);
         }
+    }
+
+    fn replace(self, changes: &mut Changes, new: Self, value: &Position) {
+        self.remove(changes);
         changes.set(STORE, new.position, value.encode_to_vec());
         changes.set(STORE, new.owner, vec![1]);
         changes.set(STORE, new.pool, vec![1]);
     }
+}
+
+fn check_payout(state: &impl Store, denom: &str) -> Result<()> {
+    if denom.starts_with("factory/") {
+        let key = tokenfactory::before_send_hook_key(denom);
+        ensure!(
+            state.get(tokenfactory::STORE, &key)?.is_none(),
+            "position payout hook unsupported"
+        );
+    }
+    Ok(())
 }
 
 fn check_pool(store: &impl OrderedStore, position: &Position) -> Result<()> {
@@ -118,7 +135,7 @@ fn check_pool(store: &impl OrderedStore, position: &Position) -> Result<()> {
         "contract hooks on positions unsupported"
     );
     // Look past our own index if it is first. Removing the last position
-    // would uninitialize the pool and cannot be followed by an addition.
+    // would also require uninitializing the pool.
     let mut seek = [&[9][..], &pool.to_be_bytes()].concat();
     for _ in 0..2 {
         let row = store
@@ -128,7 +145,7 @@ fn check_pool(store: &impl OrderedStore, position: &Position) -> Result<()> {
         let key = &row.key;
         ensure!(
             key.len() == 18 && key[..9] == seek[..9] && key[9] == b'|' && row.value == [1],
-            "cannot add to last position"
+            "last position in pool unsupported"
         );
         if key[10..] != position.id.to_be_bytes() {
             return Ok(());
@@ -139,19 +156,24 @@ fn check_pool(store: &impl OrderedStore, position: &Position) -> Result<()> {
     anyhow::bail!("missing other pool position")
 }
 
-fn owned(store: &impl Store, tx: &tx::Authenticated, id: u64) -> Result<Position> {
+fn owned(store: &impl Store, owner: &str, id: u64) -> Result<Position> {
     let position: Position = decode(&read(store, STORE, format!("\x08{id}").as_bytes())?)?;
     ensure!(
         position.id == id && id != 0 && position.pool != 0,
         "invalid position ID"
     );
-    ensure!(position.owner == tx.sender, "sender does not own position");
+    ensure!(position.owner == owner, "sender does not own position");
     Ok(position)
 }
 
-fn load(store: &impl OrderedStore, tx: &tx::Authenticated, id: u64) -> Result<(Position, Keys)> {
-    let position = owned(store, tx, id)?;
-    let keys = Keys::unlocked(store, &tx.address, position.pool, id)?;
+fn load(
+    store: &impl OrderedStore,
+    owner: &str,
+    address: &[u8],
+    id: u64,
+) -> Result<(Position, Keys)> {
+    let position = owned(store, owner, id)?;
+    let keys = Keys::unlocked(store, address, position.pool, id)?;
     ensure!(
         read(store, STORE, &keys.owner)? == [1],
         "missing position owner"
@@ -162,6 +184,16 @@ fn load(store: &impl OrderedStore, tx: &tx::Authenticated, id: u64) -> Result<(P
     );
     check_pool(store, &position)?;
     Ok((position, keys))
+}
+
+fn pool_record(store: &impl Store, position: &Position) -> Result<(Vec<u8>, Concentrated)> {
+    let pool_key = format!("\x03{}", position.pool).into_bytes();
+    let pool: Concentrated = decode(&read(store, STORE, &pool_key)?)?;
+    ensure!(
+        pool.id == position.pool && pool.token0 != pool.token1,
+        "invalid concentrated pool"
+    );
+    Ok((pool_key, pool))
 }
 
 fn created(store: &impl Store, addr: &[u8], old: &Position) -> Result<(u64, Keys)> {
@@ -205,14 +237,9 @@ pub(in crate::replay) fn apply(
 ) -> Result<Vec<u8>> {
     let msg: Add = decode(bytes)?;
     ensure!(msg.sender == tx.sender, "liquidity signer mismatch");
-    let (position, prior) = load(store, tx, msg.id)?;
+    let (position, prior) = load(store, &tx.sender, &tx.address, msg.id)?;
     let (next, new) = created(store, &tx.address, &position)?;
-    let pool_key = format!("\x03{}", position.pool).into_bytes();
-    let mut pool: Concentrated = decode(&read(store, STORE, &pool_key)?)?;
-    ensure!(
-        pool.id == position.pool && pool.token0 != pool.token1,
-        "invalid concentrated pool"
-    );
+    let (pool_key, mut pool) = pool_record(store, &position)?;
     let range = Range::active(&pool, position.lower, position.upper)?;
     let old = decimal(&position.liquidity)?;
     let withdrawn = range.withdraw(&old)?;
@@ -232,6 +259,12 @@ pub(in crate::replay) fn apply(
         "token1 minimum"
     );
 
+    for (i, denom) in [&pool.token0, &pool.token1].into_iter().enumerate() {
+        fees::validate_denom(denom)?;
+        if !withdrawn[i].is_zero() || !paid[i].is_zero() {
+            check_payout(store, denom)?;
+        }
+    }
     let new_position = Position {
         id: next,
         joined: now.to_proto().encode_to_vec(),
@@ -240,11 +273,10 @@ pub(in crate::replay) fn apply(
     };
     let liquidity = decimal(pool.current_tick_liquidity.as_bytes())?;
     ensure!(liquidity >= old, "position exceeds active liquidity");
-    accumulators::replace(store, changes, &pool, now, &position, &new_position)?;
+    accumulators::close(store, changes, &pool, now, &position, Some(&new_position))?;
     let owner = &tx.address;
     let address = balances::address(&pool.address)?;
     for (i, denom) in [&pool.token0, &pool.token1].into_iter().enumerate() {
-        fees::validate_denom(denom)?;
         balances::transfer(store, changes, &address, owner, denom, &withdrawn[i])?;
         balances::transfer(store, changes, owner, &address, denom, &paid[i])?;
         // v33 WithdrawPosition adds only *positive* deltas to tokensRemoved.

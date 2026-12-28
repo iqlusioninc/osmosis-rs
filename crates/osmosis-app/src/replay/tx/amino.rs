@@ -150,6 +150,9 @@ pub(super) fn sign_bytes(
             crate::replay::liquidity::position::spread::COLLECT => {
                 crate::replay::liquidity::position::spread::legacy(&entry.value)?
             }
+            crate::replay::liquidity::position::withdraw::WITHDRAW => {
+                crate::replay::liquidity::position::withdraw::legacy(&entry.value)?
+            }
             crate::replay::liquidity::position::ADD => {
                 crate::replay::liquidity::position::legacy(&entry.value)?
             }
@@ -363,12 +366,12 @@ mod tests {
     }
 
     #[test]
-    fn legacy_swap_messages_match_v33_amino() -> Result<()> {
+    fn legacy_liquidity_messages_match_v33_amino() -> Result<()> {
         let mut count = 0;
         for row in include_str!("../../../tests/fixtures/legacy-swaps.tsv").lines() {
             let mut fields = row.split('\t');
-            let type_url = fields.next().context("missing swap type")?;
-            let value = hex::decode(fields.next().context("missing swap body")?)?;
+            let type_url = fields.next().context("missing message type")?;
+            let value = hex::decode(fields.next().context("missing message body")?)?;
             let expected = fields.next().context("missing Go sign message")?;
             assert!(fields.next().is_none());
             let body = Body {
@@ -386,7 +389,7 @@ mod tests {
             );
             count += 1;
         }
-        assert_eq!(count, 6);
+        assert_eq!(count, 8);
         Ok(())
     }
 

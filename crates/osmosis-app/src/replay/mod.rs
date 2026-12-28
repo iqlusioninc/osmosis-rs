@@ -291,6 +291,13 @@ fn run_messages(
                 liquidity::position::spread::COLLECT => {
                     liquidity::position::spread::apply(&parent, tx, &message.value, &mut writes)?
                 }
+                liquidity::position::withdraw::WITHDRAW => liquidity::position::withdraw::apply(
+                    &parent,
+                    header.time,
+                    &tx.sender,
+                    &decode(&message.value)?,
+                    &mut writes,
+                )?,
                 liquidity::position::ADD => liquidity::position::apply(
                     &parent,
                     header.time,
