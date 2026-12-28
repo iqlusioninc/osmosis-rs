@@ -187,6 +187,9 @@ pub(super) fn calculate(
             sdk.div_ceil(&decimals)
         }
     };
+    if kind == Kind::ExactIn && result.is_zero() {
+        return Err(NoQuote::ZeroOutput.into());
+    }
     ensure!(result.is_positive(), "swap rounds to zero");
     Ok(Int::from_bigint(result)?)
 }
