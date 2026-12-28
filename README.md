@@ -563,8 +563,12 @@ delegated signature over the original sign bytes and requires an AnyOf
 list of type-only message filters. It discards writes from authentication,
 tracks the fee and confirms execution after protocol arbitrage. The
 supported configuration uses the account's existing key, one native fee
-coin and a CosmWasm authenticator with no submessages. A rejected first taker fee
-still runs confirmation against the ante state. Only the tracking and
+coin and a CosmWasm authenticator with no submessages.
+
+If the first taker fee debit fails, confirmation sees the ante state. If
+the final native GAMM hop rejects its minimum output, confirmation sees
+the earlier hops and the last taker fee, before the pool settles. Both
+paths discard the swap and confirmation writes. Only the tracking and
 ante writes survive. Other failed smart-account transactions and other
 authenticator compositions stop replay.
 

@@ -280,6 +280,18 @@ pub(super) enum MinimumOutput {
     UncheckedReturn,
 }
 
+// Typed context for a native final hop that charged its fee but stopped
+// before GAMM wrote pool balances. The underlying error remains available
+// to callers dispatching nested messages.
+#[derive(Debug)]
+pub(super) struct BeforeGammSettlement;
+
+impl std::fmt::Display for BeforeGammSettlement {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("minimum checked after taker fee and before GAMM settlement")
+    }
+}
+
 impl MinimumOutput {
     pub(super) fn native(quote: &Estimate) -> Self {
         match quote {
@@ -562,6 +574,22 @@ impl Trade {
                         specified.clone_from(quote.output());
                         if index + 1 == hops.len() && !self.split_input {
                             minimum = MinimumOutput::native(&quote);
+                            // The last native GAMM hop gets the message limit
+                            // directly. No skim, pool update or volume write
+                            // runs when SwapExactAmountIn rejects the quote.
+                            if minimum == MinimumOutput::Gamm && specified < amount(&trade.limit)? {
+                                ensure!(specified.is_positive(), "nonpositive GAMM quote");
+                                charge_taker_fee(
+                                    store,
+                                    changes,
+                                    &self.address,
+                                    input,
+                                    &quote.input().fee,
+                                )?;
+                                return Err(
+                                    anyhow::Error::new(minimum).context(BeforeGammSettlement)
+                                );
+                            }
                         }
                         quote
                     }
