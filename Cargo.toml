@@ -22,7 +22,8 @@ expect_used = "warn"
 panic = "warn"
 
 [workspace.dependencies]
-cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "1b67f060b30f3bc439a04b4f634434940bd32c33" }
+cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "0e4fe4ddfb247fcc79b5d1654dc54ae76187f292" }
+cosmos-sdk-query = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "0e4fe4ddfb247fcc79b5d1654dc54ae76187f292" }
 cosmos-sdk-types = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "1b67f060b30f3bc439a04b4f634434940bd32c33" }
 cosmos-sdk-math = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "1b67f060b30f3bc439a04b4f634434940bd32c33" }
 cosmos-sdk-slashing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "1b67f060b30f3bc439a04b4f634434940bd32c33" }
@@ -43,7 +44,7 @@ sdk = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466ed
 ibc-types = { git = "https://github.com/zmanian/celestia-rs", rev = "b87997eff99f516b47db3ad0345325ac88dea9f3" }
 snapshots = { git = "https://github.com/zmanian/celestia-rs", rev = "b87997eff99f516b47db3ad0345325ac88dea9f3" }
 gaia-state = { git = "https://github.com/iqlusioninc/gaia-rs", rev = "eadf5a662460a99a51ad769d68c694507785a53a", default-features = false }
-gaia-verify = { git = "https://github.com/iqlusioninc/gaia-rs", rev = "8567042df2eccb98ed8cef55e4d1c3dc12a5c022" }
+gaia-verify = { git = "https://github.com/iqlusioninc/gaia-rs", rev = "dcd9f511c8b91f297790c0cc4c54ab44d768015d" }
 osmosis-state = { path = "crates/osmosis-state" }
 osmosis-app = { path = "crates/osmosis-app" }
 osmosis-verify = { path = "crates/osmosis-verify" }

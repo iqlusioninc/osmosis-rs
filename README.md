@@ -187,8 +187,13 @@ the compressed stream. The IAVL adapter from Gaia feeds the shared
 `cosmos-sdk-snapshots` importer. Osmosis supplies the SDK version from
 the v33 application, its store names, cache settings and trusted root.
 The importer checks both code inventories, the persisted commit and the
-working hash after reopening the staged database. For remote state, `gaia-verify` checks the ABCI response
-and `cosmos-sdk-proofs` verifies the IAVL and multistore operations. The importer
+working hash after reopening the staged database.
+
+For remote state, the Gaia follower checks the headers and provides
+the CometBFT transport. Osmosis supplies its list of 39 stores and the
+app hash from the next verified header to `cosmos-sdk-query`. This
+library checks the ABCI response and uses `cosmos-sdk-proofs` for
+the IAVL and multistore operations. The importer
 uses an exclusive rename to publish on Linux, macOS and Android. A
 directory created during restore is preserved. Publication on other
 platforms is unsupported.
@@ -339,7 +344,7 @@ callback removal with its fields in Go JSON order. A test for the ATOM return at
 compares eight stored values or deletions with the archive. It substitutes
 small Wasm exports to check the authorization and reply messages. This
 fixture covers one leg of the transaction. A second test uses the shared
-Gaia proof reader to verify 21 inputs and six resulting records against
+shared SDK proof reader to verify 21 inputs and six resulting records against
 the app hashes signed at 79,255,111 and 79,255,112. On each side it checks
 the two absent bank indices against the proven balance deletions or
 absences. Empty neighboring index values preclude direct ICS-23 proofs.
