@@ -710,12 +710,12 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-capability"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 
 [[package]]
 name = "cosmos-sdk-coins"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "cosmos-sdk-math",
  "cosmos-sdk-version",
@@ -725,7 +725,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-comet"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -740,7 +740,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-gas"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "cosmos-sdk-version",
 ]
@@ -748,7 +748,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-ibc"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "cosmos-sdk-json",
  "cosmos-sdk-types",
@@ -759,12 +759,12 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-json"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 
 [[package]]
 name = "cosmos-sdk-math"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "num-bigint",
  "num-integer",
@@ -777,7 +777,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-proofs"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "ics23",
  "prost 0.13.5",
@@ -787,7 +787,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-query"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -799,7 +799,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-restore"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "anyhow",
  "cosmos-sdk-snapshots",
@@ -816,7 +816,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-signing"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "cosmos-sdk-json",
  "cosmos-sdk-version",
@@ -826,7 +826,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-slashing"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "cosmos-sdk-store",
  "cosmos-sdk-version",
@@ -835,7 +835,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-snapshots"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "anyhow",
  "cosmos-sdk-version",
@@ -850,7 +850,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-store"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "cosmos-sdk-version",
  "prost 0.13.5",
@@ -859,7 +859,7 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-types"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "cosmos-sdk-version",
  "sha2 0.10.9",
@@ -869,12 +869,12 @@ dependencies = [
 [[package]]
 name = "cosmos-sdk-version"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 
 [[package]]
 name = "cosmos-sdk-wasmd"
 version = "0.1.0"
-source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ff4ad898f29ed2e5a435cb1794937d8578384b6#4ff4ad898f29ed2e5a435cb1794937d8578384b6"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=3b57a66bae09b158dcd20782eb628bd17746943e#3b57a66bae09b158dcd20782eb628bd17746943e"
 dependencies = [
  "bech32 0.9.1",
  "cosmos-sdk-json",
