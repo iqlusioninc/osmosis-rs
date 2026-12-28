@@ -591,9 +591,12 @@ owners on the same capability, debits and burns the voucher,
 calls the configured rate limiter, and strips the local callback before
 computing the packet commitment. A forwarding instruction survives the
 callback removal with its fields in Go JSON order. This also covers the
-Axelar type-2 envelope at 79,256,181. The signed contract input supplies the
-destination, fee and byte array. The fixture checks both the stored callback
-and the remote packet commitment against the next signed header.
+Axelar type-2 envelopes at 79,256,181 and 79,257,821. The second follows
+three swaps and carries a 7,324-byte memo. The signed contract input
+supplies the destination, fee and byte array. Each fixture checks the
+stored callback and remote packet commitment against the next signed
+header.
+
 A test for the ATOM
 return at 79,255,111
 compares eight stored values or deletions with the archive. It substitutes
@@ -622,9 +625,9 @@ gets a base account. The hook must return no data. Replay also supports
 successful acknowledgements with or without a local Wasm callback.
 It verifies the remote acknowledgement and local packet commitment
 before deleting the commitment. A registered callback receives the original
-acknowledgement. A remote memo up to 4 KiB without a top-level
-`ibc_callback` keeps its bytes. Transfer memos are limited to
-4 KiB. A local callback may accompany a forwarding instruction or an
+acknowledgement. Transfer memos use the ICS-20 limit of 32,768 bytes.
+A remote memo without a top-level `ibc_callback` keeps its bytes.
+A local callback may accompany a forwarding instruction or an
 Orbiter instruction. Replay removes the callback and preserves the remote
 instruction in the packet commitment.
 

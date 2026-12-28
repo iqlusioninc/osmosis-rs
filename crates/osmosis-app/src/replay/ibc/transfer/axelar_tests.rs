@@ -8,11 +8,28 @@ use osmosis_verify::state::State as VerifiedState;
 
 #[test]
 fn axelar_callback_keeps_the_remote_packet_commitment() -> Result<()> {
-    let rpc = Recording(serde_json::from_str(include_str!(
-        "../../../../../osmosis-verify/tests/fixtures/axelar-79256180.json"
-    ))?);
-    let anchor = hex::decode("5A7A0F61185723C9A965323E734C26BC36BD225AC3009DE62263E12980F9ED6F")?;
-    let mut follower = Follower::new(&rpc, 79_256_180, &anchor, Config::default())?;
+    check_packet(
+        include_str!("../../../../../osmosis-verify/tests/fixtures/axelar-79256180.json"),
+        79_256_180,
+        "5A7A0F61185723C9A965323E734C26BC36BD225AC3009DE62263E12980F9ED6F",
+        1_744_668,
+    )
+}
+
+#[test]
+fn axelar_callback_after_three_swaps_preserves_large_forwarding_memo() -> Result<()> {
+    check_packet(
+        include_str!("../../../../../osmosis-verify/tests/fixtures/axelar-79257820.json"),
+        79_257_820,
+        "761C5D62CB167FC98AE681655CD5FBD188E56025C928581DBD2520431BD1953A",
+        1_744_669,
+    )
+}
+
+fn check_packet(fixture: &str, height: i64, hash: &str, sequence: u64) -> Result<()> {
+    let rpc = Recording(serde_json::from_str(fixture)?);
+    let anchor = hex::decode(hash)?;
+    let mut follower = Follower::new(&rpc, height, &anchor, Config::default())?;
     let now = Time::from_unix(1_798_388_000, 0);
     let block = follower.advance(&rpc, now)?;
     let next = follower.advance(&rpc, now)?;
@@ -29,30 +46,35 @@ fn axelar_callback_keeps_the_remote_packet_commitment() -> Result<()> {
     )?;
     let call: tx::amino::Execute = decode(&tx.messages[0].value)?;
     let request: Value = serde_json::from_slice(&call.msg)?;
-    let send = &request["multicall"]["calls"][1]["msg"]["stargate"]["value"];
+    let transfer = request["multicall"]["calls"]
+        .as_array()
+        .and_then(|calls| calls.last())
+        .context("expected a transfer call")?;
+    let send = &transfer["msg"]["stargate"]["value"];
     let text = |v: &Value| {
         v.as_str()
             .map(str::to_owned)
             .context("missing packet field")
     };
     let memo = text(&send["memo"])?;
-    let hook = local_callback(&memo)?.context("expected a local callback")?;
+    let receiver = text(&send["receiver"])?;
+    let hook = local_callback(&receiver, &memo)?.context("expected a local callback")?;
     assert_eq!(hook.ibc_callback, call.contract);
     let remote = hook.remote_memo()?;
     let data = Data {
         denom: "transfer/channel-208/uusdc".into(),
         amount: &text(&send["token"]["amount"])?,
         sender: &call.contract,
-        receiver: &text(&send["receiver"])?,
-        memo: &remote,
+        receiver: &receiver,
+        memo: &memo,
     };
     let packet = Packet {
-        sequence: 1_744_668,
+        sequence,
         source_port: PORT.to_owned(),
         source_channel: text(&send["source_channel"])?,
         destination_port: PORT.to_owned(),
         destination_channel: "channel-3".to_owned(),
-        data: serde_json::to_vec(&data)?,
+        data: data.commitment_bytes(Some(&remote)),
         timeout_height: None,
         timeout_timestamp: send["timeout_timestamp"]
             .as_u64()
@@ -61,7 +83,7 @@ fn axelar_callback_keeps_the_remote_packet_commitment() -> Result<()> {
     let after = VerifiedState::new(&rpc, &next);
     let key = host::packet_commitment_key(PORT, &packet.source_channel, packet.sequence);
     assert_eq!(read(&after, STORE, &key)?, packet_commitment(&packet));
-    let callback = read(&after, HOOKS, b"channel-208::1744668")?;
+    let callback = read(&after, HOOKS, format!("channel-208::{sequence}").as_bytes())?;
     assert_eq!(callback, call.contract.as_bytes());
     Ok(())
 }
