@@ -380,6 +380,16 @@ in pool 3497 and traverses nine hops altogether.
   differ. Price protection applies to the total output or total input,
   including fees.
 
+For unlocked positions inside the active price range, replay supports
+adding liquidity to a pool with other positions. Replay checks each
+reward scale separately.
+It withdraws the old amounts, claims matured incentives and spread rewards,
+then opens a new position. Both boundaries can be shared with other
+positions. The recorder for 79,255,798 includes the sender's Amino signature,
+the two rebuilt ticks and the six uptime records. The replay test checks
+the proposed writes and the response against the following header.
+Positions with contract hooks or forfeited rewards stop replay.
+
 Every 700 blocks, local replay queries registered alloy pools for their
 liquidity and normalization factors. It recomputes taker fee shares in
 contract order, including liquidity without agreements in each pool's
@@ -508,6 +518,12 @@ Cosmos Hub acknowledgements at 79,255,124 and 79,255,125. They use the
 updated client state and selected archive records. Full replay from
 79,255,001 through 79,255,125 reproduced the signed results and app hashes,
 including the swap and return transfer triggered by the Noble receive.
+
+Starting with the verified state at 79,255,001, the local database replayed
+999 consecutive blocks through 79,256,000. The 299 transactions and block
+handlers produced 14,356 writes. Each commit verified against the next
+signed header. After reopening the database, the app hash matched the
+independent fixture for 79,256,000 in `osmosis-verify`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -660,6 +676,7 @@ python3 scripts/record_authz.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_exact_out.py https://rpc.osmosis.zone
 python3 scripts/record_rewards.py https://rpc.osmosis.zone
 python3 scripts/record_withdraw.py https://rpc.osmosis.zone
+python3 scripts/record_position.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_delegate.py https://rpc.osmosis.zone
 ```
 

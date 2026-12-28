@@ -1,0 +1,121 @@
+//! In-range positions use the same signed deltas as swaps. Withdrawal
+//! rounds down to whole coins. Depositing rounds each input up.
+
+use anyhow::{Result, ensure};
+use num_bigint::BigUint;
+use num_traits::Zero as _;
+
+use super::{Concentrated, Direction, Int, LegacyDec, decimal, math, unsigned};
+use crate::fixed::{BIG, DEC, Precision};
+
+pub(crate) struct Range {
+    lower: BigUint,
+    price: BigUint,
+    upper: BigUint,
+}
+
+fn whole(value: BigUint) -> Result<Int> {
+    Ok(Int::from_bigint(value.into())?)
+}
+
+// osmomath.BigDec.QuoMut applies half-even at 36 places. The subsequent
+// conversion to an SDK decimal truncates the lower 18 places.
+fn quotient(value: BigUint, difference: BigUint) -> Result<BigUint> {
+    Ok(Precision::Double.quotient_unsigned(&value, &difference)? / &*DEC)
+}
+
+impl Range {
+    pub(crate) fn active(pool: &Concentrated, lo: i64, hi: i64) -> Result<Self> {
+        let spacing = i64::try_from(pool.tick_spacing)?;
+        ensure!(
+            spacing > 0 && lo % spacing == 0 && hi % spacing == 0,
+            "invalid position spacing"
+        );
+        ensure!(
+            lo >= math::MIN_TICK && hi <= math::MAX_TICK && (lo..hi).contains(&pool.current_tick),
+            "unsupported position range"
+        );
+        let lower = math::tick_sqrt(lo)?;
+        let price = unsigned(&pool.current_sqrt_price, "sqrt price")?;
+        let upper = math::tick_sqrt(hi)?;
+        ensure!(
+            lower < price && price < upper,
+            "position must contain the pool price"
+        );
+        ensure!(
+            math::tick_at(&lower)? == lo && math::tick_at(&upper)? == hi,
+            "noncanonical position boundary"
+        );
+        Ok(Self {
+            lower,
+            price,
+            upper,
+        })
+    }
+
+    pub(crate) fn withdraw(&self, shares: &LegacyDec) -> Result<[Int; 2]> {
+        ensure!(shares.is_positive(), "nonpositive position liquidity");
+        let liquidity = shares.as_scaled().magnitude();
+        let (_, first) = math::deltas(Direction::Increasing, &self.price, &self.upper, liquidity);
+        let (_, second) = math::deltas(Direction::Decreasing, &self.lower, &self.price, liquidity);
+        Ok([whole(first / &*BIG)?, whole(second / &*BIG)?])
+    }
+
+    pub(crate) fn deposit(&self, desired: &[Int; 2]) -> Result<(LegacyDec, [Int; 2])> {
+        ensure!(
+            desired.iter().all(Int::is_positive),
+            "in-range deposit needs both tokens"
+        );
+        let product = Precision::Double.round_unsigned(&(&self.price * &self.upper));
+        let from_first = quotient(
+            desired[0].as_bigint().magnitude() * product,
+            &self.upper - &self.price,
+        )?;
+        let from_second = quotient(
+            desired[1].as_bigint().magnitude() * &*BIG,
+            &self.price - &self.lower,
+        )?;
+        let liquidity = from_first.min(from_second);
+        ensure!(!liquidity.is_zero(), "zero deposit liquidity");
+        let (first, _) = math::deltas(Direction::Decreasing, &self.price, &self.upper, &liquidity);
+        let (second, _) = math::deltas(Direction::Increasing, &self.lower, &self.price, &liquidity);
+        let paid = [whole(first / &*DEC)?, whole(second / &*DEC)?];
+        ensure!(
+            paid[0] <= desired[0] && paid[1] <= desired[1],
+            "deposit exceeds available tokens"
+        );
+        Ok((decimal(&liquidity)?, paid))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn withdrawing_and_reopening_at_the_recorded_tick() -> Result<()> {
+        let mut pool = Concentrated {
+            current_sqrt_price: "255113652659542574775690748652278719".into(),
+            current_tick: -12_491_703,
+            tick_spacing: 100,
+            ..Default::default()
+        };
+        let active = Range::active(&pool, -13_385_500, -12_379_300)?;
+        let old = LegacyDec::unmarshal(b"3612168796549168337304469727")?;
+        assert_eq!(
+            active.withdraw(&old)?,
+            [120_706_664, 65_612_485].map(Int::from_u64)
+        );
+        let (liquidity, paid) = active.deposit(&[123_301_859, 67_023_154].map(Int::from_u64))?;
+        assert_eq!(liquidity.marshal(), b"3689830452018659650916124081");
+        assert_eq!(paid, [123_301_859, 67_023_154].map(Int::from_u64));
+        let (_, limited) = active.deposit(&[1_000, 100_000].map(Int::from_u64))?;
+        assert_eq!(limited[0], Int::from_u64(1_000));
+        assert!(limited[1] < Int::from_u64(1_000));
+        assert!(active.deposit(&[1, 0].map(Int::from_u64)).is_err());
+        assert!(Range::active(&pool, -13_385_501, -12_379_300).is_err());
+        pool.current_tick = -12_379_300;
+        assert!(Range::active(&pool, -13_385_500, -12_379_300).is_err());
+        Ok(())
+    }
+}

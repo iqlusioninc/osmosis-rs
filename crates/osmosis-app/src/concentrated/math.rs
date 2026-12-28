@@ -77,7 +77,7 @@ pub(super) fn tick_at(sqrt: &BigUint) -> Result<i64> {
 
 /// Input is rounded up to a whole token. Output retains 36 decimal
 /// places until the strategy converts it to an SDK decimal.
-fn deltas(
+pub(super) fn deltas(
     direction: Direction,
     start: &BigUint,
     end: &BigUint,

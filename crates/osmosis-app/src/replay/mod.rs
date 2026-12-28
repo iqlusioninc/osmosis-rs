@@ -223,6 +223,13 @@ fn run_messages(
                     &message.value,
                     &mut writes,
                 )?,
+                liquidity::position::ADD => liquidity::position::apply(
+                    &parent,
+                    header.time,
+                    tx,
+                    &message.value,
+                    &mut writes,
+                )?,
                 rewards::withdraw::WITHDRAW => rewards::withdraw::apply(
                     &parent,
                     header.height,
