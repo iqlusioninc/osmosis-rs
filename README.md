@@ -343,6 +343,16 @@ effect two heights later. The test checks both validator hashes and the
 proposed writes against signed headers and parent and successor proofs.
 Validator membership changes remain unsupported.
 
+A redelegation from a jailed, unbonded validator to a bonded validator
+can complete immediately. At 79,260,482 it paid 729,149 uosmo in rewards
+and moved 3,354,043 uosmo between staking pools. Only the destination
+changed voting power. The test checks the signed result, the reward
+periods and the delegation records. Both neighboring values in the
+incoming redelegation index are empty. The offline test models that
+lookup and checks rejection when the delegator already has stake in
+transit. Database replay reads the index and reproduced the signed
+application hash including all 40 writes.
+
 Every 50th block distributes accumulated fees using the prior validator
 set, including absent voters. Replay uses the shared SDK decimal coin
 operations for power shares, commission and community pool rounding.
@@ -1027,6 +1037,7 @@ python3 scripts/record_withdraw.py https://rpc.osmosis.zone
 python3 scripts/record_position.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_position_exit.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_delegate.py https://rpc.osmosis.zone
+python3 scripts/record_redelegate.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_delegations.py https://rpc.osmosis.zone
 python3 scripts/record_delegation_rewards.py https://rpc.osmosis.zone
 python3 scripts/record_multisend.py https://osmosis-rpc.polkachu.com

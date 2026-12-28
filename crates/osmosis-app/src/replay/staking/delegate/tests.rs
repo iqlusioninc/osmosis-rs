@@ -1,10 +1,8 @@
-//! Verify the signed delegate in transaction three of 79,255,753. The other
-//! transactions share the fee collector, but none of the message writes.
+//! Verify signed stake changes against recorded requests and post-state proofs.
 
 use super::*;
 use crate::replay::recorded::{Recording, check_balances};
 use crate::replay::{Transition, begin, run_messages, staking::power};
-use osmosis_state::Store as _;
 use osmosis_verify::chain::{Config, Follower, Time};
 use osmosis_verify::state::State;
 
@@ -108,5 +106,148 @@ fn settles_old_shares_and_updates_the_next_validator_set() -> Result<()> {
     let mut changes = Changes::default();
     assert!(begin::history(&after, &invalid, &mut changes).is_err());
     assert_eq!(changes.iter().count(), 0);
+    Ok(())
+}
+
+// The two neighbors in this reverse index have empty values. The
+// ordinary ICS-23 verifier rejects that gap, so model this one lookup
+// in the fixture. Full database replay reads the actual index instead.
+struct ReceivingIndex<'a> {
+    state: &'a State<'a>,
+    prefix: Vec<u8>,
+    pending: bool,
+}
+
+impl Store for ReceivingIndex<'_> {
+    fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.state.get(store, key)
+    }
+}
+
+impl OrderedStore for ReceivingIndex<'_> {
+    fn neighbors(&self, store: &str, key: &[u8]) -> Result<osmosis_state::Neighbors> {
+        if store != STORE || key != self.prefix {
+            return self.state.neighbors(store, key);
+        }
+        let right = self.pending.then(|| osmosis_state::Leaf {
+            key: [key, &[20], &[1; 20]].concat(),
+            value: Vec::new(),
+        });
+        Ok(osmosis_state::Neighbors { left: None, right })
+    }
+}
+
+// The only transaction at 79,260,482 immediately moves all delegated
+// shares from a jailed, unbonded validator to an active validator.
+#[test]
+fn redelegation_releases_the_old_period_and_moves_only_the_payout() -> Result<()> {
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../../../osmosis-verify/tests/fixtures/redelegate-79260481.json"
+    ))?);
+    let anchor = hex::decode("05732E81D11E5190991F4126AA28354E2CA586A2BB340E36A213992225CB06A8")?;
+    let mut follower = Follower::new(&rpc, 79_260_481, &anchor, Config::default())?;
+    let now = Time::from_unix(1_798_385_000, 0);
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let effective = follower.advance(&rpc, now)?;
+    assert_eq!(
+        next.block().header.next_validators_hash,
+        effective.block().header.validators_hash
+    );
+    let parent = State::new(&rpc, &block);
+    let after = State::new(&rpc, &next);
+    let header = &block.block().header;
+    let [bytes] = block.block().data.txs.as_slice() else {
+        anyhow::bail!("expected one transaction")
+    };
+    let mut changes = Changes::default();
+    let tx = tx::authenticate(&parent, header, &bytes.0, 1, &mut changes)?;
+    let src = hex::decode("c7c201d663b56d7458d2f1d3873afa6fe3c75721")?;
+    let mut index = ReceivingIndex {
+        state: &parent,
+        prefix: keys::receiving_redelegations(
+            &length_prefixed(&tx.address)?,
+            &length_prefixed(&src)?,
+        ),
+        pending: true,
+    };
+    let execute = |base: &ReceivingIndex<'_>| {
+        run_messages(
+            &changes.overlay(base),
+            header,
+            &tx,
+            #[cfg(feature = "wasm")]
+            None,
+            #[cfg(feature = "wasm")]
+            0,
+        )
+    };
+    assert!(execute(&index).is_err_and(|e| e.to_string().contains("transitive redelegation")));
+    index.pending = false;
+    // A partial removal keeps a delegation and initializes the remaining
+    // stake before changing the validator's rate. This is a synthetic amount.
+    let mut partial = Changes::default();
+    let mut message: MsgBeginRedelegate = decode(&tx.messages[0].value)?;
+    message.amount.as_mut().context("amount")?.amount = "1000000".into();
+    redelegate(
+        &changes.overlay(&index),
+        header.height,
+        &tx,
+        &message.encode_to_vec(),
+        &mut partial,
+    )?;
+    let owner = length_prefixed(&tx.address)?;
+    let source = length_prefixed(&src)?;
+    let key = keys::delegation(&owner, &source);
+    let record: Delegation = decode(&read(&partial.overlay(&parent), STORE, &key)?)?;
+    let remaining = LegacyDec::unmarshal(record.shares.as_bytes())?;
+    assert!(remaining.is_positive());
+    let start = cosmos_sdk_store::distribution::starting_info(&source, &owner);
+    let info: celestia_proto::cosmos::distribution::v1beta1::DelegatorStartingInfo =
+        decode(&read(&partial.overlay(&parent), "distribution", &start)?)?;
+    let old = Position::load(&parent, &tx, &message.validator_src_address)?;
+    assert_eq!(info.height, u64::try_from(header.height)?);
+    assert_eq!(
+        LegacyDec::unmarshal(info.stake.as_bytes())?,
+        old.rate().tokens_from_shares_truncated(&remaining)?
+    );
+
+    let delivery = execute(&index)?;
+    changes.extend(delivery.changes);
+    let mut transition = Transition {
+        changes,
+        receipts: vec![delivery.receipt],
+    };
+    transition.check_results(next.previous_results())?;
+    power::finish(&parent, &mut transition.changes)?;
+    let changes = &transition.changes;
+    check_balances(&after, changes, 5)?;
+    let mut owners = std::collections::BTreeMap::new();
+    let mut indexes = std::collections::BTreeMap::new();
+    for (name, key, value) in changes.iter() {
+        match (name, key[0]) {
+            ("bank", _) => continue,
+            (STORE, keys::DELEGATION_BY_VAL_INDEX) => {
+                indexes.insert(key.to_vec(), value);
+                continue;
+            }
+            (STORE, keys::DELEGATION) => {
+                let op = &key[2 + tx.address.len()..];
+                let owner = keys::delegation_by_validator(op, &tx.address);
+                owners.insert(owner, value.map(|_| [].as_slice()));
+            }
+            _ => {}
+        }
+        let actual = after
+            .get(name, key)
+            .with_context(|| format!("prove {name}/{}", hex::encode(key)))?;
+        assert_eq!(value, actual.as_deref(), "{name}/{}", hex::encode(key));
+    }
+    assert_eq!(owners.len(), 2);
+    assert_eq!(owners, indexes);
+    assert_ne!(
+        header.validators_hash,
+        next.block().header.next_validators_hash
+    );
     Ok(())
 }

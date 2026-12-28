@@ -14,6 +14,7 @@ import (
 	signing "github.com/cosmos/cosmos-sdk/types/tx/signing"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 	"github.com/cosmos/cosmos-sdk/x/auth/tx"
+	staking "github.com/cosmos/cosmos-sdk/x/staking/types"
 	"github.com/cosmos/gogoproto/proto"
 	cl "github.com/osmosis-labs/osmosis/v33/x/concentrated-liquidity/types"
 	gamm "github.com/osmosis-labs/osmosis/v33/x/gamm/types"
@@ -24,6 +25,7 @@ func main() {
 	// Mirror app/params.MakeEncodingConfig. The legacy Amino sign mode
 	// uses the protobuf descriptors and can differ from LegacyAmino JSON.
 	registry := testutil.CodecOptions{AccAddressPrefix: "osmo", ValAddressPrefix: "osmovaloper"}.NewInterfaceRegistry()
+	staking.RegisterInterfaces(registry)
 	gamm.RegisterInterfaces(registry)
 	pm.RegisterInterfaces(registry)
 	cl.RegisterInterfaces(registry)
@@ -60,6 +62,8 @@ func main() {
 		sdk.NewInt64Coin("uosmo", 507796),
 	)
 	for _, msg := range []proto.Message{
+		&staking.MsgBeginRedelegate{DelegatorAddress: "osmo1cy5v3kw9wgul7kj3008tf37aat8q7s3mhqc3cl", ValidatorSrcAddress: "osmovaloper1clpqr4nrk4khgkxj78fcwwh6dl3uw4ep88n0y4", ValidatorDstAddress: "osmovaloper130r77dtdgz3yjyyskhrr3j2c90aqezugkhr3rs", Amount: sdk.NewInt64Coin("uosmo", 3354043)},
+		&staking.MsgUndelegate{DelegatorAddress: "osmo1uq4emt355r7km40q89x3rhsfh3z6gclv57rnf4", ValidatorAddress: "osmovaloper12rzd5qr2wmpseypvkjl0spusts0eruw2g35lkn", Amount: sdk.NewInt64Coin("uosmo", 179796874)},
 		&gamm.MsgExitPool{Sender: "osmo1f2du6mkmjz2tex2a964yp5u8zjt7watjwfl0wh", PoolId: 1470, ShareInAmount: exiting, TokenOutMins: minimums},
 		&gamm.MsgExitPool{Sender: sender, PoolId: 9007199254740993, ShareInAmount: exiting},
 		&gamm.MsgJoinPool{Sender: "osmo1cw44ucscven38knc79vjgrhj20ymqkxnf5t7nw", PoolId: 976, ShareOutAmount: shares, TokenInMaxs: inputs},
@@ -88,6 +92,10 @@ func main() {
 		}
 		address := sender
 		switch position := msg.(type) {
+		case *staking.MsgBeginRedelegate:
+			address = position.DelegatorAddress
+		case *staking.MsgUndelegate:
+			address = position.DelegatorAddress
 		case *gamm.MsgExitPool:
 			address = position.Sender
 		case *gamm.MsgJoinPool:
