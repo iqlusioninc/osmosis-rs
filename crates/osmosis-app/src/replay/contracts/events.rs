@@ -6,6 +6,7 @@
 use anyhow::{Context as _, Result, bail, ensure};
 use bech32::{ToBase32 as _, Variant};
 use celestia_proto::ibc::{applications::transfer::v1::MsgTransfer, core::channel::v1::Packet};
+use cosmos_sdk_wasmd::events as keeper;
 use cosmwasm_std::{Attribute, Event, Response};
 use osmosis_state::Store;
 
@@ -90,15 +91,15 @@ impl Events {
     }
 
     fn contract_attributes(&mut self, ty: &str, contract: &str, attrs: &[Attribute]) -> Result<()> {
-        let trimmed = attrs.iter().map(|a| (a.key.trim(), a.value.trim()));
+        // Bound the borrowed list before the keeper normalizes it.
         ensure!(
-            trimmed
-                .clone()
-                .all(|(k, _)| !k.is_empty() && !k.starts_with('_')),
-            "invalid contract attribute"
+            attrs.len() < MAX_ATTRIBUTES - self.attributes,
+            "too many reply attributes"
         );
-        let first = std::iter::once(("_contract_address", contract));
-        self.push(ty, first.chain(trimmed))
+        let fields = attrs.iter().map(|a| (a.key.as_str(), a.value.as_str()));
+        let normalized = keeper::contract_attributes(contract, fields)
+            .map_err(|err| anyhow::Error::msg(err.to_string()))?;
+        self.push(ty, normalized)
     }
 
     pub(super) fn call(&mut self, kind: &str, contract: &str, response: &Response) -> Result<()> {
@@ -110,12 +111,13 @@ impl Events {
             self.contract_attributes("wasm", contract, &response.attributes)?;
         }
         for event in &response.events {
-            let kind = event.ty.trim();
             ensure!(
-                (3..=MAX_BYTES).contains(&kind.len()),
+                event.ty.trim().len() <= MAX_BYTES,
                 "unsupported Wasm event type"
             );
-            self.contract_attributes(&format!("wasm-{kind}"), contract, &event.attributes)?;
+            let kind = keeper::custom_type(&event.ty)
+                .map_err(|err| anyhow::Error::msg(err.to_string()))?;
+            self.contract_attributes(&kind, contract, &event.attributes)?;
         }
         Ok(())
     }

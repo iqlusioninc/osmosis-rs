@@ -435,6 +435,42 @@ fn reply_keeps_ordered_events_and_typed_execute_response() -> Result<()> {
 }
 
 #[test]
+fn reply_uses_the_keeper_event_type_and_error_text() -> Result<()> {
+    use cosmwasm_std::{Event, Response};
+    let mut events = events::Events::default();
+    events.start()?;
+    let custom = Event::new(" 猫 ").add_attribute(" k ", "  ");
+    events.call("execute", ADAPTER, &Response::new().add_event(custom))?;
+    let captured = events.finish();
+    assert_eq!(captured[1].ty, "wasm-猫");
+    assert_eq!(captured[1].attributes[1].key, "k");
+    assert_eq!(captured[1].attributes[1].value, "");
+    for (response, reason) in [
+        (
+            Response::new().add_event(Event::new(" é ")),
+            "Event type too short: 'é'",
+        ),
+        (
+            Response::new().add_attribute("  ", " orig "),
+            "Empty attribute key. Value:  orig ",
+        ),
+        (
+            Response::new().add_attribute(" _sys ", "3"),
+            "Attribute key starts with reserved prefix _: '_sys'",
+        ),
+    ] {
+        let mut events = events::Events::default();
+        events.start()?;
+        let err = events
+            .call("execute", ADAPTER, &response)
+            .err()
+            .context("accepted an invalid keeper event")?;
+        assert_eq!(err.to_string(), reason);
+    }
+    Ok(())
+}
+
+#[test]
 fn reject_invalid_or_excessive_reply_attributes() -> Result<()> {
     use cosmwasm_std::Response;
     for response in [
