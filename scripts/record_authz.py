@@ -45,6 +45,12 @@ if __name__ == "__main__":
     fixtures = record.ROOT / "crates/osmosis-app/tests/fixtures"
     for name, params in [
         ("authz-v33", (HEIGHT, BLOCK, 0, 0, GRANTER, GRANTEE, SWAP)),
+        ("authz-split-v33", (
+            79_258_948, "8CBB841C092CE3E6CAD28463CD53EE657F11954CB10CB2E4A5695EB64352493E", 0, 0,
+            bytes.fromhex("f2afb1052fc50ab1520966ddc2a1d025cec03439"),
+            bytes.fromhex("11beb32a91e5fea6b871b8067b5690c43a327404"),
+            b"/osmosis.poolmanager.v1beta1.MsgSplitRouteSwapExactAmountIn",
+        )),
         ("authz-contract-v33", (
             79_255_749, CONTRACT_BLOCK, 3, 1, CONTRACT_GRANTER, CONTRACT_GRANTEE, EXECUTE,
         )),

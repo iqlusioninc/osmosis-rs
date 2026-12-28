@@ -100,7 +100,7 @@ fn authorize(store: &impl OrderedStore, now: Time, signer: &str, bytes: &[u8]) -
         .map(|child| {
             let url = child.type_url.as_str();
             match url {
-                swaps::EXACT_IN | swaps::GAMM_EXACT_IN => {
+                swaps::EXACT_IN | swaps::GAMM_EXACT_IN | swaps::SPLIT_IN => {
                     swaps::Trade::authorize(url, &child.value, |_, owner| {
                         check_grant(store, now, owner, &delegate, url)
                     })

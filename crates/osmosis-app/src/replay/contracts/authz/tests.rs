@@ -160,3 +160,97 @@ fn contract_call_spends_the_granters_funds_under_a_distinct_grant() -> Result<()
     assert!(authorize(&fx.before, time, &exec.sender, &bytes).is_err());
     Ok(())
 }
+
+const SPLIT_TIME: Time = Time::from_unix(1_798_383_396, 51_673_745);
+const SPLIT_OWNER: &str = "osmo172hmzpf0c59tz5sfvmwu9gwsyh8vqdpemnur5c";
+
+fn split_fixture() -> Result<(Fixture, MsgExec)> {
+    parse(include_str!(
+        "../../../../tests/fixtures/authz-split-v33.json"
+    ))
+}
+
+#[test]
+fn split_route_grant_is_distinct_from_single_route_permission() -> Result<()> {
+    let (fx, request) = split_fixture()?;
+    let signer = &request.grantee;
+    let bytes = request.encode_to_vec();
+    let owner = length_prefixed(&balances::address(SPLIT_OWNER)?)?;
+    let delegate = length_prefixed(&balances::address(signer)?)?;
+    let key = grants::authorization(&owner, &delegate, swaps::SPLIT_IN.as_bytes());
+    let mut grant: Grant = decode(&read(&fx.before, "authz", &key)?)?;
+    let mut edits = Changes::default();
+    edits.remove("authz", key.clone());
+    grant
+        .authorization
+        .as_mut()
+        .context("missing permission")?
+        .value = GenericAuthorization {
+        msg: swaps::EXACT_IN.into(),
+    }
+    .encode_to_vec();
+    let other = grants::authorization(&owner, &delegate, swaps::EXACT_IN.as_bytes());
+    edits.set("authz", other, grant.encode_to_vec());
+    assert!(authorize(&edits.overlay(&fx.before), SPLIT_TIME, signer, &bytes).is_err());
+    edits.set("authz", key, grant.encode_to_vec());
+    assert!(authorize(&edits.overlay(&fx.before), SPLIT_TIME, signer, &bytes).is_err());
+    Ok(())
+}
+
+#[test]
+fn delegated_split_keeps_both_contract_visits_and_combines_the_output() -> Result<()> {
+    use crate::fees::Int;
+    let (fx, request) = split_fixture()?;
+    let batch = authorize(
+        &fx.before,
+        SPLIT_TIME,
+        &request.grantee,
+        &request.encode_to_vec(),
+    )?;
+    let [Authorized::Swap(trade)] = batch.actions.as_slice() else {
+        anyhow::bail!("expected a delegated swap")
+    };
+    assert!(batch.grants.iter().next().is_none());
+    assert_eq!(trade.sender(), SPLIT_OWNER);
+    // The recorded grant and tx are real. Model the dispatch table and
+    // return each pool's observed output to isolate path and response order.
+    let mut routes = Changes::default();
+    routes.set(
+        "params",
+        b"poolmanager/ReducedTakerFeeByWhitelist".to_vec(),
+        b"[]".to_vec(),
+    );
+    for id in [3497_u64, 2926, 1464, 2928] {
+        routes.remove("gamm", [&[2][..], &id.to_be_bytes()].concat());
+        routes.set(
+            "poolmanager",
+            format!("\x02{id}").into_bytes(),
+            vec![8, if id == 3497 { 3 } else { 2 }],
+        );
+    }
+    let paths = trade
+        .contract_input(&routes.overlay(&fx.before))?
+        .context("expected mixed route")?;
+    let mut legs = [
+        (3497, 4_012_488, 1, 4_012_488),
+        (2926, 4_012_488, 0, 20_164_449),
+        (3497, 1_003_122, 1, 1_003_122),
+        (1464, 1_003_122, 1, 42_965_404),
+        (2928, 42_965_404, 0, 5_084_489),
+    ]
+    .into_iter();
+    let combined = paths.settle(|_, leg, input, limit| {
+        let (id, amount, bound, out) = legs.next().context("unexpected hop")?;
+        assert_eq!(leg.hop.pool_id, id);
+        assert_eq!(leg.contract, id == 3497);
+        assert_eq!(input, &Int::from_u64(amount));
+        assert_eq!(limit, &Int::from_u64(bound));
+        Ok(Int::from_u64(out))
+    })?;
+    assert!(legs.next().is_none());
+    let result = execute(&batch.actions, |_| Ok(combined.clone()))?;
+    let expected: Responses = decode(&hex::decode(fx.data)?)?;
+    assert_eq!(expected.responses.len(), 1);
+    assert_eq!(expected.responses[0].value, result);
+    Ok(())
+}
