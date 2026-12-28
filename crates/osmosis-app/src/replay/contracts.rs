@@ -56,6 +56,11 @@ fn pool_identity(state: &impl osmosis_state::Store, owner: &str) -> Result<(Vec<
     let address = balances::address(owner)?;
     let key = cosmos_sdk_store::auth::account_key(&address);
     let wrapper: super::Any = decode(&read(state, "acc", &key)?)?;
+    check_pool_account(&wrapper, owner)?;
+    let code_id = crate::wasm::contract_code_id(state, &address)?;
+    Ok((address, code_id))
+}
+fn check_pool_account(wrapper: &super::Any, owner: &str) -> Result<()> {
     ensure!(
         wrapper.type_url == "/cosmos.auth.v1beta1.ModuleAccount",
         "expected pool module account"
@@ -70,8 +75,7 @@ fn pool_identity(state: &impl osmosis_state::Store, owner: &str) -> Result<(Vec<
             && base.sequence == 0,
         "invalid pool module account"
     );
-    let code_id = crate::wasm::contract_code_id(state, &address)?;
-    Ok((address, code_id))
+    Ok(())
 }
 
 fn funds(coin: &Coin) -> Result<Funds> {

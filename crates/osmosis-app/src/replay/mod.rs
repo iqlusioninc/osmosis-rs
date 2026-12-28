@@ -20,6 +20,8 @@ pub(crate) mod staking;
 mod swaps;
 mod twap;
 #[cfg(feature = "wasm")]
+pub(crate) use rewards::withdraw::delegation_rewards;
+#[cfg(feature = "wasm")]
 pub(crate) use twap::arithmetic_to_now;
 mod tx;
 mod votes;

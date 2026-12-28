@@ -138,3 +138,68 @@ fn transmuter_burn_matches_the_committed_supply_after_the_mixed_swap() -> Result
     assert!(apply(&revoked.overlay(&paid), admin, &encoded, Action::Burn).is_err());
     Ok(())
 }
+
+#[test]
+fn vault_burn_uses_its_own_contract_balance_and_matches_signed_supply() -> Result<()> {
+    use crate::replay::recorded::Recording;
+    use osmosis_verify::chain::{Config, Follower};
+    use osmosis_verify::state::State;
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../../../osmosis-verify/tests/fixtures/position-79258586.json"
+    ))?);
+    let hash = hex::decode("AF0EF1F8908B8A3B484ADC58B4822092B87C8C49993C7C6EEF6331DBF713F20C")?;
+    let now = ctypes::Time::from_unix(1_798_383_660, 0);
+    let mut follower = Follower::new(&rpc, 79_258_586, &hash, Config::default())?;
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let parent = State::new(&rpc, &block);
+    let after = State::new(&rpc, &next);
+    let sender = "osmo1lq8g8jax6wh0dfwfjnyqm69q6zuv08dkppeemllqlwdyhfv06njquhcejr";
+    let denom = format!("factory/{sender}/arbOSMO");
+    let mut msg = SupplyChange {
+        sender: sender.into(),
+        amount: Coin {
+            denom: denom.clone(),
+            amount: b"2787161".to_vec(),
+        },
+        account: String::new(),
+    };
+    let addr = balances::address(sender)?;
+    let vault = bank::balance_key(&cosmos_sdk_store::length_prefixed(&addr)?, denom.as_bytes());
+    let factory = bank::balance_key(
+        &cosmos_sdk_store::length_prefixed(&balances::module(keys::STORE))?,
+        denom.as_bytes(),
+    );
+    let encoded = msg.encode_to_vec();
+    assert!(super::super::pool_identity(&parent, sender).is_err());
+    assert!(parent.get("bank", &vault)?.is_none());
+    assert!(apply(&parent, sender, &encoded, Action::Burn).is_err());
+    // MsgExecuteContract transfers the shares to the vault before MsgBurn.
+    let mut funds = Changes::default();
+    funds.set("bank", vault.clone(), msg.amount.amount.clone());
+    let paid = funds.overlay(&parent);
+    let result = apply(&paid, sender, &encoded, Action::Burn)?;
+    assert_eq!(result.account, sender);
+    let output = result.changes.overlay(&paid);
+    assert_eq!(
+        balances::supply(&output, &denom)?,
+        balances::supply(&after, &denom)?
+    );
+    for key in [vault, factory] {
+        assert_eq!(output.get("bank", &key)?, after.get("bank", &key)?);
+    }
+    let mut no_code = Changes::default();
+    no_code.remove("wasm", cosmos_sdk_store::wasmd::contract_key(&addr));
+    assert!(apply(&no_code.overlay(&paid), sender, &encoded, Action::Burn).is_err());
+    let key = auth::account_key(&addr);
+    let mut wrapper: Any = decode(&read(&paid, "acc", &key)?)?;
+    let mut base: celestia_proto::cosmos::auth::v1beta1::BaseAccount = decode(&wrapper.value)?;
+    base.address = ADAPTER.to_owned();
+    wrapper.value = base.encode_to_vec();
+    let mut mismatched = Changes::default();
+    mismatched.set("acc", key, wrapper.encode_to_vec());
+    assert!(apply(&mismatched.overlay(&paid), sender, &encoded, Action::Burn).is_err());
+    msg.account = ADAPTER.into();
+    assert!(apply(&paid, sender, &msg.encode_to_vec(), Action::Burn).is_err());
+    Ok(())
+}

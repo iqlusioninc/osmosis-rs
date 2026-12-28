@@ -155,6 +155,7 @@ impl<'a> Runtime<'a> {
             .context("all compiled modules are in use")?;
         let mut host = Host::new(store, &addr, writable);
         host.time = Some(self.block.time);
+        host.height = Some(self.block.height);
         host.shared_bytes = Some(Rc::clone(&self.host_bytes));
         let mut nested = |state: &dyn OrderedStore, target: &str, msg: &[u8]| {
             ensure!(depth < MAX_QUERY_DEPTH, "smart query depth exceeded");

@@ -552,3 +552,129 @@ fn all_delegations_matches_wasmd_on_six_proven_positions() -> Result<()> {
     assert!(host.query(&request).is_err());
     Ok(())
 }
+
+// The receiving index has empty values. The proof backend must stop
+// when a range borders one of those values. Model only this exact
+// prefix here. Full database replay reads the committed index.
+struct ReceivingIndex<'a> {
+    state: &'a dyn OrderedStore,
+    prefix: Vec<u8>,
+    incoming: bool,
+}
+
+impl Store for ReceivingIndex<'_> {
+    fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.state.get(store, key)
+    }
+}
+
+impl OrderedStore for ReceivingIndex<'_> {
+    fn neighbors(&self, store: &str, key: &[u8]) -> Result<Neighbors> {
+        self.state.neighbors(store, key)
+    }
+
+    fn first_in_range(
+        &self,
+        store: &str,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+    ) -> Result<Option<osmosis_state::Leaf>> {
+        assert_eq!(store, "staking");
+        assert!(!reverse);
+        assert_eq!(start, self.prefix);
+        assert_eq!(Some(end.to_vec()), cosmos_sdk_store::prefix_end(start));
+        let mut key = self.prefix.clone();
+        key.push(20);
+        key.extend_from_slice(&[4; 20]);
+        Ok(self.incoming.then_some(osmosis_state::Leaf {
+            key,
+            value: Vec::new(),
+        }))
+    }
+}
+
+fn delegation_query(state: &dyn OrderedStore, query: &[u8]) -> Result<cosmwasm_std::Binary> {
+    let mut host = Host::new(state, &[7; 32], true);
+    host.height = Some(79_258_587);
+    let response = host.query(query)?;
+    let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(value)) = response else {
+        bail!("staking delegation query failed")
+    };
+    assert_eq!(host.changes.iter().count(), 0);
+    Ok(value)
+}
+
+#[test]
+fn single_delegation_matches_wasmd_and_go_rewards() -> Result<()> {
+    use crate::replay::recorded::Recording;
+    use osmosis_verify::chain::{Config, Follower};
+
+    let mut rpc = Recording(serde_json::from_str(include_str!(
+        "../../../osmosis-verify/tests/fixtures/position-79258586.json"
+    ))?);
+    // The unproved Go answer is only an expectation. Remove it before
+    // constructing the authenticated state used by the contract query.
+    let path = rpc
+        .0
+        .keys()
+        .find(|path| path.contains("Query/DelegationRewards"))
+        .cloned()
+        .context("missing recorded Go reward")?;
+    let go = rpc.0.remove(&path).context("missing recorded Go reward")?;
+    assert_eq!(go["response"]["height"], "79258586");
+    let encoded = go["response"]["value"]
+        .as_str()
+        .context("missing Go response bytes")?;
+    let wire = cosmwasm_std::Binary::from_base64(encoded)?;
+    let reward: celestia_proto::cosmos::distribution::v1beta1::QueryDelegationRewardsResponse =
+        crate::codec::decode(&wire)?;
+    assert_eq!(reward.rewards.len(), 1);
+    assert_eq!(reward.rewards[0].denom, "uosmo");
+    assert_eq!(reward.rewards[0].amount, "4348558581305700000000");
+
+    let hash = hex::decode("AF0EF1F8908B8A3B484ADC58B4822092B87C8C49993C7C6EEF6331DBF713F20C")?;
+    let mut follower = Follower::new(&rpc, 79_258_586, &hash, Config::default())?;
+    let verified = follower.advance(&rpc, ctypes::Time::from_unix(1_798_383_660, 0))?;
+    let state = osmosis_verify::state::State::new(&rpc, &verified);
+    let cases = include_str!("../../tests/fixtures/position-79258586.jsonl");
+    assert_eq!(cases.lines().count(), 4);
+    for line in cases.lines() {
+        let (request, expected): (serde_json::Value, String) = serde_json::from_str(line)?;
+        let query = serde_json::to_vec(&request)?;
+        if expected == "{}" {
+            assert_eq!(delegation_query(&state, &query)?.as_slice(), b"{}");
+            continue;
+        }
+        let Err(err) = delegation_query(&state, &query) else {
+            bail!("proof backend accepted empty index neighbors");
+        };
+        assert!(
+            err.to_string()
+                .contains("non-membership verification failed")
+        );
+        let lookup = &request["staking"]["delegation"];
+        let owner = address(lookup["delegator"].as_str().context("owner")?)?;
+        let validator =
+            crate::replay::staking::operator(lookup["validator"].as_str().context("operator")?)?;
+        let mut prefix = vec![0x36, 20];
+        prefix.extend_from_slice(&validator);
+        prefix.push(u8::try_from(owner.len())?);
+        prefix.extend_from_slice(&owner);
+        let mut view = ReceivingIndex {
+            state: &state,
+            prefix,
+            incoming: false,
+        };
+        assert_eq!(
+            delegation_query(&view, &query)?.as_slice(),
+            expected.as_bytes()
+        );
+        view.incoming = true;
+        let mut blocked: serde_json::Value = serde_json::from_str(&expected)?;
+        blocked["delegation"]["can_redelegate"]["amount"] = serde_json::json!("0");
+        let actual: serde_json::Value = serde_json::from_slice(&delegation_query(&view, &query)?)?;
+        assert_eq!(actual, blocked);
+    }
+    Ok(())
+}

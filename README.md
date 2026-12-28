@@ -615,9 +615,12 @@ and live contract code ID. The next hop uses the actual output credit.
 On a single route the final hop takes the caller’s minimum. Split routes
 check the sum after the last path settles. A pool mint checks the
 token factory admin, bank metadata, absence of a transfer hook and the
-factory module’s mint permission. A pool may also burn its own tokens
-as the denom admin using the factory’s burn permission. Ordinary transfers
-require a base account.
+factory module’s mint permission. A registered pool or a Wasm contract
+with a base account can burn its own tokens as the denom admin. Replay
+checks the contract record, the factory's burn permission and the sender's
+balance. At 79,258,587 a vault burns 2,787,161 arbOSMO shares after
+querying delegations. The resulting supply is 4,101,045,365 units.
+Ordinary transfers require a base account.
 An isolated two-hop test checks the adapter’s
 Balancer trade through pools 1339 and 2477 at height 79,255,111.
 
@@ -816,6 +819,16 @@ and converts shares using each validator's exchange rate. An incomplete
 range or missing validator stops replay. The fixture at 79,258,586 checks
 six positions against the response bytes from wasmd v0.54.12.
 
+A single delegation query reads the incoming redelegation index and
+calculates unclaimed rewards in a temporary state branch. The proof
+fixture at 79,258,586 includes a missing delegation, two unbonded
+validators and a bonded validator with 4,348 whole uosmo in rewards.
+The Wasm response truncates each reward independently. The fixture
+verifies the primary staking and distribution reads. ICS-23 rejects
+the empty neighboring index values, so the test checks that proof-only
+replay stops and models both incoming index outcomes. Database replay
+reads the actual index from the restored tree.
+
 Nested Wasm reply event collection, per-message gas limits, new contracts and
 account creation outside the intermediary path are unsupported. A transaction can
 make up to 64 VM calls. EndBlock queries share a separate 32-call limit.
@@ -918,6 +931,7 @@ python3 scripts/record_position.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_position_exit.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_delegate.py https://rpc.osmosis.zone
 python3 scripts/record_delegations.py https://rpc.osmosis.zone
+python3 scripts/record_delegation_rewards.py https://rpc.osmosis.zone
 python3 scripts/record_multisend.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_twap.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_auction.py https://osmosis-rpc.polkachu.com
