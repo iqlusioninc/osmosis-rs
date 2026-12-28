@@ -729,7 +729,14 @@ survive Go's JSON number conversion. The test at
 successful ICS-20 sends, exact-input swaps and Wasm self-calls. SDK
 replies include both the original protobuf data and its typed response. A self-call reply
 can carry up to 1,024 events, 8,192 attributes and 1 MiB of event text.
-Nested Wasm replies, per-message gas limits, new contracts and
+Follow-up messages from a reply run before the next sibling. The last
+reply with data replaces the earlier result. A dispatch can schedule up
+to 64 messages in total and nest contract calls eight levels deep.
+The three swaps and Axelar transfer at 79,257,821 use successive
+self-calls and replies. Replay executed the stored contract and matched
+the receipt and all 70 writes against the next signed header.
+
+Nested Wasm reply event collection, per-message gas limits, new contracts and
 account creation outside the intermediary path are unsupported. A transaction can
 make up to 64 VM calls. EndBlock queries share a separate 32-call limit.
 Smart queries can nest four levels below a root call. Each query
