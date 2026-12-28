@@ -73,6 +73,28 @@ fn check(fixture: &str, height: i64, hash: &str, code: u32, used: i64) -> Result
 }
 
 #[test]
+fn delegation_gas_with_a_nonempty_memo() -> Result<()> {
+    check(
+        include_str!("../../../osmosis-verify/tests/fixtures/delegate-gas-79260111.json"),
+        79_260_111,
+        "D220F54EE43AE4AFA8F81056B44EFA896635990E35A4B99A8AE83E6126554738",
+        0,
+        330_944,
+    )
+}
+
+#[test]
+fn delegation_gas_with_direct_signing() -> Result<()> {
+    check(
+        include_str!("../../../osmosis-verify/tests/fixtures/delegate-gas-79261348.json"),
+        79_261_348,
+        "3D0EF38DB0E0CD52D167A3272792D368F496D9C38B7886ADAFB58BDBA0F6F4D8",
+        0,
+        332_674,
+    )
+}
+
+#[test]
 fn delegation_gas_with_a_reward_transfer() -> Result<()> {
     check(
         include_str!("../../../osmosis-verify/tests/fixtures/delegate-gas-79262160.json"),

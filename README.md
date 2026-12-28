@@ -382,13 +382,17 @@ Validator membership changes remain unsupported. To refresh the extra
 parent proofs, run `python3 scripts/record_validators.py HTTPS_RPC_URL`
 with an archive that serves the recorded heights.
 
-For a single legacy Amino delegation with an existing key, empty memo
+For a single direct or legacy Amino delegation with an existing key
 and native fee, replay also checks gas used. The shared SDK meter charges
 for intermediate reward periods, repeated account reads and the two bank
 transfers before staking writes the new shares. It charges the final
 smart-account parameter read as part of the post-handler. A failed store
 read or incomplete proof stops replay. A message that exhausts gas keeps
 only the ante writes.
+
+The direct delegation at 79,261,349 uses 332,674 gas.
+The 17-byte memo at 79,260,112 triggers another parameter read, bringing
+the total to 330,944 gas.
 
 The signed cases at 79,262,161 and 79,262,320 cover a paid reward
 (386,413 gas) and a failed delegation (300,272 gas on a 300,000 limit).

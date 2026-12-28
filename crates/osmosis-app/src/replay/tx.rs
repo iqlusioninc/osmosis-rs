@@ -388,9 +388,11 @@ fn admit(
         fee,
     } = envelope(bytes, header.height)?;
     let rules = Rules::for_sdk(crate::SDK_VERSION);
+    let mut memo_params = None;
     if let Some(err) = rules.memo_excess(body.memo().len(), || -> Result<_> {
         let raw = read(store, "acc", auth::PARAMS)?;
         let params: celestia_proto::cosmos::auth::v1beta1::Params = decode(&raw)?;
+        memo_params = Some(raw);
         Ok(params.max_memo_characters)
     })? {
         return Err(err.into());
@@ -511,13 +513,13 @@ fn admit(
         .checked_add(1)
         .context("sequence overflow")?;
     write_account(store, changes, &address, &account, Some(account.number))?;
-    // The metered path covers one classic native delegation with an
-    // existing key. Smart accounts authenticate only in direct mode.
+    // Both classic modes use the same size and signature decorators.
+    // An authenticator handles its own gas and post-handler charges.
     let meter = had_key
-        && mode.as_slice() == LEGACY_AMINO_JSON
-        && body.memo().is_empty()
         && matches!(fee.amount.as_slice(), [c] if c.denom == "uosmo")
         && matches!(body.messages.as_slice(), [m] if m.type_url == super::staking::delegate::DELEGATE);
+    #[cfg(feature = "wasm")]
+    let meter = meter && hooks.is_none();
     let tx = Authenticated {
         sender: account.address,
         address,
@@ -525,7 +527,16 @@ fn admit(
         gas_wanted: i64::try_from(fee.gas_limit)?,
     };
     let gas = meter
-        .then(|| super::meter::Meter::ante(store, changes, &tx, account.number, bytes.len()))
+        .then(|| {
+            super::meter::Meter::ante(
+                store,
+                changes,
+                &tx,
+                account.number,
+                bytes.len(),
+                memo_params,
+            )
+        })
         .transpose()?;
     Ok(Admission {
         tx,

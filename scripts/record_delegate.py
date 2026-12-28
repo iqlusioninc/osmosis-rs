@@ -17,6 +17,10 @@ def main():
     record.HEIGHT, record.HASH = HEIGHT, HASH
     record.record_chain(count=3)
     record.memo_params()
+    record.query("params", b"smartaccount/IsSmartAccountActive")
+    record.query("txfees", b"base_denom")
+    record.query("tokenfactory", b"denoms|uosmo|beforesendhook")
+    record.query("wasm", b"\x08")
     operator = b"\x14" + OPERATOR
     delegator = b"\x14" + DELEGATOR
     record.query("distribution", b"\x03" + delegator)
@@ -24,6 +28,8 @@ def main():
     modules = [hashlib.sha256(name).digest()[:20] for name in (
         b"distribution", b"bonded_tokens_pool",
     )]
+    for address in [hashlib.sha256(b"fee_collector").digest()[:20], *modules]:
+        record.query("acc", b"\x01" + address)
     record.query("acc", b"\x01" + DELEGATOR)
     record.query("bank", b"\x02\x14" + hashlib.sha256(b"fee_collector").digest()[:20] + b"uosmo")
     ranks = [b"\x23" + power.to_bytes(8, "big") + b"\x14"
