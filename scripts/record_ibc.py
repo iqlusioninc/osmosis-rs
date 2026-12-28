@@ -38,6 +38,7 @@ def capture(parent, anchor, client, trusted, new, oldest, signer_hex, number):
     record.HEIGHT, record.HASH = parent, anchor
     record.RESULTS.clear()
     record.record_chain()
+    record.memo_params()
     height = parent + 1
     vals = record.validators_at(parent)
 

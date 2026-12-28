@@ -12,6 +12,7 @@ def main():
     record.HEIGHT = 79_257_798
     record.HASH = "4FFB307426BDE2B70D6A52ED63BB434F945FA4C46869A6DAB5E6C6AE3E4826B1"
     record.record_chain(count=2)
+    record.memo_params()
     bidder = bytes.fromhex("10c756acf61e26d9843b272ee04afaabd4df1d2c")
     record.query("auction", b"\x01")
     record.query("tokenfactory", b"denoms|" + DENOM + b"|beforesendhook")

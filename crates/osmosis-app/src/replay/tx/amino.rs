@@ -264,6 +264,10 @@ mod tests {
     impl Store for Before {
         fn get(&self, name: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
             let address = balances::address(self.sender)?;
+            if name == "acc" && key == [0] {
+                // The v33 x/auth parameters at 79,255,001.
+                return Ok(Some(hex::decode("0880021007181e20ce0428e807")?));
+            }
             if name == "acc" && key == [&[1][..], &address].concat() {
                 let account = Account {
                     address: self.sender.into(),
@@ -419,6 +423,52 @@ mod tests {
         let rejected = authenticate(&before, &header, &raw.encode_to_vec(), 1, &mut changes);
         assert!(rejected.is_err_and(|e| e.to_string().contains("invalid legacy Amino signature")));
         assert_eq!(changes.iter().count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn memo_limit_counts_wire_bytes_before_signature_verification() -> Result<()> {
+        let before = Before {
+            sender: "osmo1cwuuh4e2p29j5300xlmnrt755hm07k5puw7x09",
+            number: 4_715_963,
+            sequence: 500,
+        };
+        let bytes =
+            hex::decode(include_str!("../../../tests/fixtures/legacy-79255089.hex").trim())?;
+        let mut raw: Raw = decode(&bytes)?;
+        let mut body: Body = decode(&raw.body)?;
+        let mut header = Header {
+            height: 79_255_089,
+            ..Header::default()
+        };
+        body.timeout = header.height.try_into()?;
+        for (count, expected) in [
+            (128, "invalid legacy Amino signature"),
+            (
+                129,
+                "maximum number of characters is 256 but received 258 characters",
+            ),
+        ] {
+            body.memo = "é".repeat(count);
+            raw.body = body.encode_to_vec();
+            let mut writes = Changes::default();
+            let err = authenticate(&before, &header, &raw.encode_to_vec(), 1, &mut writes)
+                .err()
+                .context("expected modified transaction to be rejected")?;
+            assert!(err.to_string().contains(expected), "{err:#}");
+            assert_eq!(writes.iter().count(), 0);
+        }
+        header.height += 1;
+        let err = authenticate(
+            &before,
+            &header,
+            &raw.encode_to_vec(),
+            1,
+            &mut Changes::default(),
+        )
+        .err()
+        .context("accepted expired transaction")?;
+        assert!(err.to_string().contains("transaction expired"), "{err:#}");
         Ok(())
     }
 

@@ -384,6 +384,13 @@ uosmo or a single registered fee token. Replay verifies the registration
 before paying the non-native fee collector in the original denomination.
 Epoch conversion is outside this path.
 
+The shared SDK checks delivery against the transaction's timeout height.
+A transaction is still valid at that height. For nonempty transaction
+memos the v33 adapter reads the current x/auth parameters and checks
+the UTF-8 byte length. This limit is independent of the packet memo in
+an ICS-20 message. The signed replay fixtures include proofs of the
+parameter reads.
+
 From height 75,640,600 replay checks both direct signers and the owners
 of delegated actions against the two Osmosis v33 release lists.
 The recovery lock expires at Unix second 1,806,451,200. The separate

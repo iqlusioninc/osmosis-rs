@@ -42,6 +42,7 @@ def keys():
 def main():
     record.HEIGHT, record.HASH = HEIGHT, HASH
     record.record_chain()
+    record.memo_params()
     # Absence proofs also give the immediate neighbors of the index
     # prefixes and the key just beyond the first incentive record.
     for probe in [

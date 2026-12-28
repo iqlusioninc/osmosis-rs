@@ -11,6 +11,7 @@ def main():
     record.HEIGHT = 79_256_431
     record.HASH = "55DCD12083A31A84DDCD0C792331DA47F9040FD61DAB83BA51A7C8110E53C3F1"
     record.record_chain(count=2)
+    record.memo_params()
     address = bytes.fromhex("fc9ba69c1c12675165852f26698a8639523cb22c")
     owner = b"osmo1ljd6d8quzfn4zev99unxnz5x89frev3vh0qecm"
     record.query("params", b"smartaccount/IsSmartAccountActive")

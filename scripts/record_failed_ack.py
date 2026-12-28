@@ -50,6 +50,7 @@ def capture():
         ("bank", b"\x02\x14" + module(b"transfer") + denom),
     ]
     inputs = [
+        ("acc", b"\x00"),
         ("transfer", b"\x01"), ("transfer", b"\x02" + trace),
         ("acc", b"\x01" + OWNER), ("wasm", b"\x02" + OWNER),
         ("ibc", b"channelEnds/ports/transfer/channels/channel-208"),

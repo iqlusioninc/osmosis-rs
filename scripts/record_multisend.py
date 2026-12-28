@@ -23,6 +23,7 @@ ACCOUNTS = (
 def main():
     record.HEIGHT, record.HASH = HEIGHT, HASH
     record.record_chain(count=2)
+    record.memo_params()
     fee_account = hashlib.sha256(b"fee_collector").digest()[:20]
     record.query("bank", b"\x02\x14" + fee_account + b"uosmo")
     record.query("bank", b"\x05")
