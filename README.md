@@ -391,9 +391,9 @@ freeze continues after that time. Recovery transactions requiring
 a designated fee payer remain outside the self-paid subset.
 
 Replay supports direct signatures and legacy Amino signatures for
-native bank sends, withdrawals, single-route exact-input swaps and
-ICS-20 transfers. A signed transfer of 50,000 uosmo at 79,255,633 checks
-the legacy bank field names, recipient and amount.
+native bank sends, withdrawals, exact-input and exact-output swaps
+(including split routes) and ICS-20 transfers. A signed transfer of
+50,000 uosmo at 79,255,633 checks the legacy bank field names, recipient and amount.
 Single and multi-send replay check the default bank policy, the uosmo
 override and the absence of a before-send hook. Each uses the shared
 Osmosis keeper order and publishes writes only after all checks pass.
@@ -445,6 +445,18 @@ The shared `cosmos-sdk-signing` crate writes the outer sign document.
 Osmosis supplies its registered message names and canonical JSON values. The signed
 two-hop swap from block 79,255,089 checks the Amino name, memo and
 timeout height. Its fee balance is modeled in the test.
+The second transaction in 79,257,963 binds the minimum output of a
+split route. Replay matched both receipts and 124 writes for that block.
+The v33 Go codec supplies six fixtures covering GAMM and poolmanager
+swaps in both directions and both poolmanager split routes. To compare
+them, put an Osmosis v33.0.0 checkout in `../osmosis` and run
+
+```sh
+root=$PWD
+(cd ../osmosis && GOWORK=off GOEXPERIMENT=nojsonv2 go run -mod=readonly "$root/scripts/legacy_swaps.go") |
+  cmp - crates/osmosis-app/tests/fixtures/legacy-swaps.tsv
+```
+
 Supported messages include native uosmo sends between existing base accounts
 and exact-input and exact-output swaps. Replay accepts up to eight paths, eight
 hops per path and sixteen hops total. Each visit counts. Exact-input
@@ -660,12 +672,12 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,257,001. The 467 transactions and block handlers produced
-25,919 writes across 2,000 consecutive blocks. Each commit matched the
+reached 79,258,001. The 801 transactions and block handlers produced
+39,655 writes across 3,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
-fixture in `osmosis-verify`. At 79,257,001 all 39 reopened store roots
-matched proofs from a second archive. The final app hash was
-`2DD1571842A2658C9D904CB59B948F1670C344ACCC23BDA9397D746B0FDE63A0`.
+fixture in `osmosis-verify`. At 79,257,001 and 79,258,001 all 39 reopened
+store roots matched proofs from a second archive. The final app hash was
+`A7B8417A7C03FCDFB65834DA704574592ABF5429DD5F2CBDBFEA9DFC2B943C35`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
