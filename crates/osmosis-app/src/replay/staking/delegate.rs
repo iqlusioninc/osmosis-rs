@@ -5,7 +5,7 @@ use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::staking::v1beta1::{
     BondStatus, Delegation, MsgDelegate, Params, Validator,
 };
-use cosmos_sdk_coins::staking::ExchangeRate;
+use cosmos_sdk_coins::{distribution::Trigger, staking::ExchangeRate};
 use cosmos_sdk_math::LegacyDec;
 use cosmos_sdk_store::{address_key, length_prefixed, staking as keys};
 use osmosis_state::{Changes, OrderedStore};
@@ -79,7 +79,13 @@ pub(in crate::replay) fn apply(
         operator: &op,
         height: u64::try_from(height)?,
     };
-    let (period, _) = delegator.settle(store, changes, rate, old_shares.as_ref())?;
+    let (period, _) = delegator.settle(
+        store,
+        changes,
+        rate,
+        old_shares.as_ref(),
+        Trigger::BeforeSharesChange,
+    )?;
     balances::transfer(
         store,
         changes,

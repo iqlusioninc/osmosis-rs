@@ -10,7 +10,10 @@ use celestia_proto::cosmos::distribution::v1beta1::{
     ValidatorOutstandingRewards,
 };
 use celestia_proto::cosmos::staking::v1beta1::Validator;
-use cosmos_sdk_coins::{self as coins, DecCoin, distribution::Allocation};
+use cosmos_sdk_coins::{
+    self as coins, DecCoin,
+    distribution::{self, Allocation},
+};
 use cosmos_sdk_math::LegacyDec;
 use cosmos_sdk_store::{address_key, distribution as keys, length_prefixed, staking};
 use ctypes::ValidatorSet;
@@ -119,8 +122,8 @@ fn credit(
     reward: &[DecCoin],
 ) -> Result<()> {
     // Commission uses SDK rounding, unlike the truncated power share.
-    let commission = coins::mul(reward, rate)?;
-    let shared = subtract(reward, &commission)?;
+    let distribution::Split { commission, shared } =
+        distribution::split_commission(reward, rate)?.context("negative coin amount")?;
     let field = length_prefixed(operator)?;
     let key = |prefix| address_key(prefix, &field);
     let prior =
