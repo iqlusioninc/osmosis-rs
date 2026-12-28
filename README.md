@@ -772,6 +772,13 @@ price errors can terminate a direct contract call or an authorized
 execution, including after successful messages in the same transaction. If the parent requested an error callback,
 replay stops. VM errors also stop replay.
 
+For direct and authorized contract calls, a nonempty execution or reply
+error returned by the contract becomes the shared wasmd execution error.
+Replay discards the message writes, keeps ante changes and leaves gas
+usage unspecified. An empty response or a local execution error stops
+replay. A failed smart-account transaction still requires a supported
+confirmation path.
+
 At 79,257,040, replay checked 12 receipts and 307 staged writes
 against the signed header at 79,257,041. A late swap failure discarded
 earlier messages in the batch. This block used 129 VM calls, including

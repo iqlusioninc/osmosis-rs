@@ -295,7 +295,7 @@ impl MinimumOutput {
             Self::Gamm => Some(7),
             Self::Concentrated | Self::Split => Some(1),
             #[cfg(feature = "wasm")]
-            Self::Contract => Some(5),
+            Self::Contract => Some(cosmos_sdk_wasmd::errors::EXECUTE_FAILED),
             #[cfg(feature = "wasm")]
             Self::UncheckedReturn => None,
         }
