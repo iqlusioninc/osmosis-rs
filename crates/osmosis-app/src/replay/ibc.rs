@@ -289,10 +289,21 @@ pub(super) fn apply(
         ensure!(existing == state, "conflicting IBC consensus state");
     } else {
         ensure!(height::gt(&height, &client.latest), "older IBC update");
-        ensure!(
-            packet.trusted_height == client.latest,
-            "advancing from an older height unsupported"
-        );
+        // For an advance, the immediate predecessor in ibc-go's
+        // CheckForMisbehaviour is the client tip. Light verification
+        // checks time against the chosen trusted height, which can be
+        // earlier. In that case authenticate the tip separately.
+        if packet.trusted_height != client.latest {
+            let latest = Consensus::load(
+                store,
+                &host::full_consensus_state_key(&update.id, &client.latest),
+            )?;
+            let time = latest.block_time()?.unix_nanos();
+            ensure!(
+                prior.block_time()?.unix_nanos() < time && time < header.time.unix_nanos(),
+                "non-monotonic IBC consensus time"
+            );
+        }
         ensure!(
             store.get(STORE, &keys.state)?.is_none(),
             "consensus state already present"
@@ -328,6 +339,9 @@ pub(super) fn apply(
     changes.set(STORE, keys.index, tm_store::consensus_state_key(&height));
     Ok(Vec::new())
 }
+
+#[cfg(test)]
+mod advance;
 
 #[cfg(test)]
 mod repeated;

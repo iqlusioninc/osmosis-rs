@@ -335,9 +335,13 @@ change to the community pool and updates period references. The two
 withdrawals at 79,271,442 compare response order and writes with the
 signed results and proven post-state.
 
-For IBC, replay supports Tendermint client updates from the latest stored
-consensus height to a higher one and identical updates of the latest
-height. At 79,256,286 two relayers present the same counterparty header
+For IBC, replay verifies Tendermint headers against the selected trusted
+height and accepts advances beyond the client tip or identical updates of
+the latest height. When the trusted height is earlier, replay also checks
+the timestamp at the tip. At 79,256,564 the Columbus client advances from
+5-31904924 to 5-31904925 using validators from 5-31904920.
+
+At 79,256,286 two relayers present the same counterparty header
 and packet. Each verified update prunes a separate expired record. The
 second packet still requires a valid proof and returns a no-op receipt
 without minting or calling the receiver twice. It verifies the remote signed header and
