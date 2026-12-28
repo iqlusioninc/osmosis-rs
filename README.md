@@ -352,10 +352,15 @@ withdrawals at 79,271,442 compare response order and writes with the
 signed results and proven post-state.
 
 For IBC, replay verifies Tendermint headers against the selected trusted
-height and accepts advances beyond the client tip or identical updates of
-the latest height. When the trusted height is earlier, replay also checks
-the timestamp at the tip. At 79,256,564 the Columbus client advances from
-5-31904924 to 5-31904925 using validators from 5-31904920.
+height. At 79,256,564 the Columbus client advances from 5-31904924 to
+5-31904925 using validators from 5-31904920. Replay checks the timestamp
+at the tip as well as the trusted header in that case.
+
+A verified update can also fill a gap below the latest height. Replay
+checks both adjacent consensus states in the iteration index, including
+earlier updates in the same block. The new timestamp must fall strictly
+between them. The client keeps its latest height. A duplicate at any
+stored height must match the complete consensus state.
 
 At 79,256,286 two relayers present the same counterparty header
 and packet. Each verified update prunes a separate expired record. The

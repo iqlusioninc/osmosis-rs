@@ -1,6 +1,6 @@
 //! Tendermint client updates (ibc-go v8). Verify against a stored trusted
-//! height, then either advance the client or confirm an identical update
-//! at its latest height. Misbehaviour handling is outside this subset.
+//! height, then advance the client, fill a gap in its history or confirm an
+//! identical update. Misbehaviour handling is outside this subset.
 
 #[cfg(feature = "wasm")]
 pub(super) mod relay;
@@ -131,7 +131,11 @@ impl Consensus {
     }
 
     fn load(store: &impl Store, key: &[u8]) -> Result<Self> {
-        let value: Any = decode(&read(store, STORE, key)?)?;
+        Self::from_bytes(&read(store, STORE, key)?)
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let value: Any = decode(bytes)?;
         ensure!(value.type_url == CONSENSUS, "wrong consensus state type");
         decode(&value.value)
     }
@@ -202,8 +206,7 @@ struct Keys {
     index: Vec<u8>,
 }
 
-fn keys(client_id: &str, height: &Height) -> Keys {
-    let height = wire_height(height);
+fn keys(client_id: &str, height: WireHeight) -> Keys {
     let key = |suffix: Vec<u8>| tm_store::client_key(client_id, &suffix);
     Keys {
         state: host::full_consensus_state_key(client_id, height),
@@ -213,47 +216,88 @@ fn keys(client_id: &str, height: &Height) -> Keys {
     }
 }
 
+fn iteration_range(client_id: &str) -> Result<(Vec<u8>, Vec<u8>)> {
+    let start = tm_store::client_key(
+        client_id,
+        tm_store::KEY_ITERATE_CONSENSUS_STATE_PREFIX.as_bytes(),
+    );
+    let end = cosmos_sdk_store::prefix_end(&start).context("unbounded consensus prefix")?;
+    Ok((start, end))
+}
+
+fn indexed_state(
+    store: &impl OrderedStore,
+    client_id: &str,
+    start: &[u8],
+    end: &[u8],
+    reverse: bool,
+) -> Result<(WireHeight, Time)> {
+    let row = store
+        .first_in_range(STORE, start, end, reverse)?
+        .context("missing consensus index entry")?;
+    let prefix = host::client_store_prefix(client_id);
+    let height = row
+        .key
+        .strip_prefix(prefix.as_bytes())
+        .and_then(tm_store::height_from_iteration_key)
+        .context("invalid consensus index key")?;
+    ensure!(
+        row.value == tm_store::consensus_state_key(height),
+        "consensus index value mismatch"
+    );
+    let state = Consensus::load(store, &tm_store::client_key(client_id, &row.value))?;
+    Ok((height, state.block_time()?))
+}
+
+// A verified header between the trusted height and the tip must have two
+// immediate neighbors. Resolve them against the current transaction view,
+// including earlier inserts and deletions in this block.
+fn check_gap(
+    store: &impl OrderedStore,
+    client_id: &str,
+    trusted: WireHeight,
+    latest: WireHeight,
+    candidate: WireHeight,
+    time: Time,
+) -> Result<()> {
+    let (start, end) = iteration_range(client_id)?;
+    let index = tm_store::client_key(client_id, &tm_store::iteration_key(candidate));
+    let (prev, before) = indexed_state(store, client_id, &start, &index, true)?;
+    let (next, after) = indexed_state(store, client_id, &index, &end, false)?;
+    ensure!(
+        trusted <= prev && prev < candidate && candidate < next && next <= latest,
+        "inconsistent consensus index bounds"
+    );
+    ensure!(
+        tm_store::header_time_in_order(
+            Some(before.unix_nanos()),
+            time.unix_nanos(),
+            Some(after.unix_nanos()),
+        ),
+        "non-monotonic IBC consensus time"
+    );
+    Ok(())
+}
+
 fn prune(
     store: &impl OrderedStore,
     changes: &mut Changes,
     client_id: &str,
     now: Time,
     period: i64,
-) -> Result<()> {
+) -> Result<Option<WireHeight>> {
     // ibc-go prunes at most the oldest entry on a successful update.
-    // The bare prefix is not a stored key. Its immediate right neighbor
-    // proves which entry is first, including when reading over RPC.
-    let start = tm_store::client_key(
-        client_id,
-        tm_store::KEY_ITERATE_CONSENSUS_STATE_PREFIX.as_bytes(),
-    );
-    // The first transaction may already have deleted the right
-    // neighbor. Use the overlay to advance past all pruned entries.
-    let end = cosmos_sdk_store::prefix_end(&start).context("unbounded consensus prefix")?;
-    let first = store
-        .first_in_range(STORE, &start, &end, false)?
-        .context("missing consensus state index")?;
-    let raw = first
-        .key
-        .strip_prefix(start.as_slice())
-        .context("empty consensus state index")?;
-    ensure!(raw.len() == 16, "invalid consensus state index");
-    let oldest = Height {
-        revision_number: u64::from_be_bytes(raw[..8].try_into()?),
-        revision_height: u64::from_be_bytes(raw[8..].try_into()?),
-    };
-    ensure!(
-        first.value == tm_store::consensus_state_key(wire_height(&oldest)),
-        "consensus index value mismatch"
-    );
-    let keys = keys(client_id, &oldest);
-    let prior = Consensus::load(store, &keys.state)?;
-    if prior.block_time()?.unix_nanos() + i128::from(period) <= now.unix_nanos() {
-        for key in [keys.state, keys.time, keys.height, keys.index] {
-            changes.remove(STORE, key);
-        }
+    // Earlier transactions in the block may already have deleted entries.
+    let (start, end) = iteration_range(client_id)?;
+    let (oldest, time) = indexed_state(store, client_id, &start, &end, false)?;
+    if time.unix_nanos() + i128::from(period) > now.unix_nanos() {
+        return Ok(None);
     }
-    Ok(())
+    let keys = keys(client_id, oldest);
+    for key in [keys.state, keys.time, keys.height, keys.index] {
+        changes.remove(STORE, key);
+    }
+    Ok(Some(oldest))
 }
 
 pub(super) fn apply(
@@ -299,73 +343,72 @@ pub(super) fn apply(
         root: header.app_hash,
         next_validators_hash: header.next_validators_hash,
     };
-    let keys = keys(&update.id, &height);
-    let duplicate = height == client.latest;
-    if duplicate {
-        let existing = Consensus::load(store, &keys.state)?;
-        ensure!(existing == state, "conflicting IBC consensus state");
-    } else {
+    let candidate = wire_height(&height);
+    let latest = wire_height(&client.latest);
+    let trusted = wire_height(&packet.trusted_height);
+    let state_key = host::full_consensus_state_key(&update.id, candidate);
+    let existing = store.get(STORE, &state_key)?;
+    if let Some(bytes) = &existing {
+        ensure!(candidate <= latest, "consensus state beyond tip");
         ensure!(
-            wire_height(&height) > wire_height(&client.latest),
-            "older IBC update"
+            Consensus::from_bytes(bytes)? == state,
+            "conflicting IBC consensus state"
         );
-        // For an advance, the immediate predecessor in ibc-go's
-        // CheckForMisbehaviour is the client tip. Light verification
-        // checks time against the chosen trusted height, which can be
-        // earlier. In that case authenticate the tip separately.
-        if packet.trusted_height != client.latest {
-            let latest = Consensus::load(
-                store,
-                &host::full_consensus_state_key(&update.id, wire_height(&client.latest)),
-            )?;
-            let time = latest.block_time()?.unix_nanos();
+    } else if candidate < latest {
+        check_gap(store, &update.id, trusted, latest, candidate, header.time)?;
+    } else {
+        ensure!(candidate > latest, "missing consensus state at tip");
+        // For an advance, the immediate predecessor is the tip. Light
+        // verification checks time against the chosen trusted height, which
+        // may be earlier. Authenticate the tip separately in that case.
+        if trusted != latest {
+            let tip = Consensus::load(store, &host::full_consensus_state_key(&update.id, latest))?;
             ensure!(
-                prior.block_time()?.unix_nanos() < time && time < header.time.unix_nanos(),
+                tm_store::header_time_in_order(
+                    Some(prior.block_time()?.unix_nanos()),
+                    tip.block_time()?.unix_nanos(),
+                    Some(header.time.unix_nanos()),
+                ),
                 "non-monotonic IBC consensus time"
             );
         }
-        ensure!(
-            store.get(STORE, &keys.state)?.is_none(),
-            "consensus state already present"
-        );
     }
-    // ibc-go v8 UpdateState prunes before returning for a duplicate.
-    prune(
+    let pruned = prune(
         store,
         changes,
         &update.id,
         host.time,
         nanos(&client.trusting_period)?,
     )?;
-
-    if duplicate {
-        return Ok(Vec::new());
+    match tm_store::ConsensusUpdate::after_prune(
+        latest,
+        candidate,
+        existing.is_some() && pruned != Some(candidate),
+    ) {
+        tm_store::ConsensusUpdate::Duplicate => return Ok(Vec::new()),
+        tm_store::ConsensusUpdate::Advance => client.latest = height,
+        tm_store::ConsensusUpdate::Insert => {}
     }
-    client.latest = height;
     wrapper.value = client.encode_to_vec();
     changes.set(STORE, client_key, wrapper.encode_to_vec());
     let wrapped = Any {
         type_url: CONSENSUS.to_owned(),
         value: state.encode_to_vec(),
     };
-    changes.set(STORE, keys.state, wrapped.encode_to_vec());
+    changes.set(STORE, state_key, wrapped.encode_to_vec());
     let processed = u64::try_from(host.time.unix_nanos())?;
-    changes.set(STORE, keys.time, processed.to_be_bytes().to_vec());
-    changes.set(
-        STORE,
-        keys.height,
-        format!("1-{}", host.height).into_bytes(),
-    );
-    changes.set(
-        STORE,
-        keys.index,
-        tm_store::consensus_state_key(wire_height(&height)),
-    );
+    let local_height = WireHeight::new(1, u64::try_from(host.height)?);
+    for (relative, value) in tm_store::consensus_metadata(candidate, local_height, processed) {
+        changes.set(STORE, tm_store::client_key(&update.id, &relative), value);
+    }
     Ok(Vec::new())
 }
 
 #[cfg(test)]
 mod advance;
+
+#[cfg(test)]
+mod history;
 
 #[cfg(test)]
 mod repeated;
@@ -399,8 +442,11 @@ mod tests {
             revision_number: 1,
             revision_height: 1,
         };
-        assert!(keys("test", &a).index < keys("test", &b).index);
-        assert_eq!(keys("test", &b).state, b"clients/test/consensusStates/1-1");
+        assert!(keys("test", wire_height(&a)).index < keys("test", wire_height(&b)).index);
+        assert_eq!(
+            keys("test", wire_height(&b)).state,
+            b"clients/test/consensusStates/1-1"
+        );
         Ok(())
     }
 }
