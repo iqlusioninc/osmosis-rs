@@ -12,12 +12,7 @@ pub(super) fn timestamp(time: Time) -> Result<String> {
         (0..1_000_000_000).contains(&time.nanos),
         "invalid block nanoseconds"
     );
-    let whole = Time::from_unix(time.seconds, 0).canonical_string();
-    Ok(format!(
-        "{}.{:09}",
-        whole.strip_suffix('Z').context("invalid block time")?,
-        time.nanos
-    ))
+    Ok(cosmos_sdk_types::time::sortable(time.seconds, time.nanos))
 }
 
 pub(super) fn apply(store: &impl Store, block: &Block, changes: &mut Changes) -> Result<()> {

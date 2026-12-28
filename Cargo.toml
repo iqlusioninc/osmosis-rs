@@ -21,32 +21,33 @@ unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 
+# Update Cosmos SDK dependencies and the Celestia adapter together.
+# Cargo treats SDK types from distinct git revisions as different types.
 [workspace.dependencies]
-cosmos-sdk-capability = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "7adb8678838a7fd8f5471a65d1fe4a5a594f88c2" }
-cosmos-sdk-comet = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "7adb8678838a7fd8f5471a65d1fe4a5a594f88c2" }
-cosmos-sdk-math = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "7adb8678838a7fd8f5471a65d1fe4a5a594f88c2" }
-cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "7adb8678838a7fd8f5471a65d1fe4a5a594f88c2" }
-cosmos-sdk-query = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "7adb8678838a7fd8f5471a65d1fe4a5a594f88c2" }
-cosmos-sdk-restore = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "7adb8678838a7fd8f5471a65d1fe4a5a594f88c2" }
-cosmos-sdk-signing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "7adb8678838a7fd8f5471a65d1fe4a5a594f88c2" }
-cosmos-sdk-slashing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "7adb8678838a7fd8f5471a65d1fe4a5a594f88c2" }
-cosmos-sdk-snapshots = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "7adb8678838a7fd8f5471a65d1fe4a5a594f88c2" }
-cosmos-sdk-store = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "7adb8678838a7fd8f5471a65d1fe4a5a594f88c2" }
-cosmos-sdk-types = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "7adb8678838a7fd8f5471a65d1fe4a5a594f88c2" }
-cosmos-sdk-version = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "7adb8678838a7fd8f5471a65d1fe4a5a594f88c2" }
+cosmos-sdk-capability = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "eaf4bea250c2bfd99c27ed29533fce8a87265e41" }
+cosmos-sdk-coins = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "eaf4bea250c2bfd99c27ed29533fce8a87265e41" }
+cosmos-sdk-comet = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "eaf4bea250c2bfd99c27ed29533fce8a87265e41" }
+cosmos-sdk-math = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "eaf4bea250c2bfd99c27ed29533fce8a87265e41" }
+cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "eaf4bea250c2bfd99c27ed29533fce8a87265e41" }
+cosmos-sdk-query = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "eaf4bea250c2bfd99c27ed29533fce8a87265e41" }
+cosmos-sdk-restore = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "eaf4bea250c2bfd99c27ed29533fce8a87265e41" }
+cosmos-sdk-signing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "eaf4bea250c2bfd99c27ed29533fce8a87265e41" }
+cosmos-sdk-slashing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "eaf4bea250c2bfd99c27ed29533fce8a87265e41" }
+cosmos-sdk-snapshots = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "eaf4bea250c2bfd99c27ed29533fce8a87265e41" }
+cosmos-sdk-store = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "eaf4bea250c2bfd99c27ed29533fce8a87265e41" }
+cosmos-sdk-types = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "eaf4bea250c2bfd99c27ed29533fce8a87265e41" }
+cosmos-sdk-version = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "eaf4bea250c2bfd99c27ed29533fce8a87265e41" }
 # One revision supplies the RPC, proof and persistent store types.
 ctypes = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 light = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 kvdb = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 multistore = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
-math = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 celestia-proto = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
-sdk = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 # Same IBC store and packet helpers as the Gaia keeper. Use the standalone
 # crate from celestiaorg/celestia-rs#1183 until it is available on main.
 # This fork also links the bounded file reader from cosmos-sdk-snapshots.
-ibc-types = { git = "https://github.com/zmanian/celestia-rs", rev = "1e2b1df8c1b20c0d12a5953e38bf941fa03fdc37" }
-snapshots = { git = "https://github.com/zmanian/celestia-rs", rev = "1e2b1df8c1b20c0d12a5953e38bf941fa03fdc37" }
+ibc-types = { git = "https://github.com/zmanian/celestia-rs", rev = "a00a9522f1da5213a0c0ac58b13d4588d0865d7e" }
+snapshots = { git = "https://github.com/zmanian/celestia-rs", rev = "a00a9522f1da5213a0c0ac58b13d4588d0865d7e" }
 osmosis-state = { path = "crates/osmosis-state" }
 osmosis-app = { path = "crates/osmosis-app" }
 osmosis-verify = { path = "crates/osmosis-verify" }
@@ -84,8 +85,6 @@ iavl = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466e
 kvdb = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 prost-gostr = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 
-# Use Celestia's numeric adapter from PR 1185 for every crate, including
-# its SDK and transaction types, until the adapter reaches the storage pin.
+# Use the same bounded snapshot implementation as the restore adapter.
 [patch."https://github.com/celestiaorg/celestia-rs"]
-math = { git = "https://github.com/zmanian/celestia-rs", rev = "1e2b1df8c1b20c0d12a5953e38bf941fa03fdc37" }
-snapshots = { git = "https://github.com/zmanian/celestia-rs", rev = "1e2b1df8c1b20c0d12a5953e38bf941fa03fdc37" }
+snapshots = { git = "https://github.com/zmanian/celestia-rs", rev = "a00a9522f1da5213a0c0ac58b13d4588d0865d7e" }

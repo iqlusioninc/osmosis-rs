@@ -4,8 +4,8 @@
 //! amounts use the input token's smallest unit. No balances are changed.
 
 use anyhow::{Context as _, Result, ensure};
+pub use cosmos_sdk_math::{Int, LegacyDec};
 use cosmos_sdk_types::{DenomError, DenomRules};
-pub use math::{Int, LegacyDec};
 use prost::Message as _;
 
 use crate::Store;

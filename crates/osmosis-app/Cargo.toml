@@ -18,6 +18,7 @@ wasm = ["dep:cosmos-sdk-capability", "dep:cosmos-sdk-proofs", "dep:cosmwasm-std"
 cosmos-sdk-capability = { workspace = true, optional = true }
 cosmos-sdk-proofs = { workspace = true, optional = true }
 cosmos-sdk-types.workspace = true
+cosmos-sdk-coins.workspace = true
 cosmos-sdk-math.workspace = true
 cosmos-sdk-signing.workspace = true
 cosmos-sdk-slashing.workspace = true
@@ -32,7 +33,6 @@ ctypes.workspace = true
 hex.workspace = true
 ibc-types.workspace = true
 light.workspace = true
-math.workspace = true
 num-bigint.workspace = true
 num-integer.workspace = true
 num-traits.workspace = true
@@ -40,7 +40,6 @@ osmosis-state.workspace = true
 prost.workspace = true
 prost-types.workspace = true
 ripemd.workspace = true
-sdk.workspace = true
 secp256k1.workspace = true
 serde.workspace = true
 serde_json.workspace = true

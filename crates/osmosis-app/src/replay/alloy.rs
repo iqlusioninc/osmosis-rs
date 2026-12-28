@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, ensure};
-use math::LegacyDec;
+use cosmos_sdk_math::LegacyDec;
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 use serde::Deserialize;

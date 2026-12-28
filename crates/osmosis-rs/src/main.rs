@@ -46,9 +46,9 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Import an unpacked SDK snapshot at trust-height into a new database.
+    /// Import an SDK snapshot at trust-height into a new database.
     Restore {
-        /// Directory containing _snapshot and the numbered chunk files.
+        /// An osmosisd snapshots dump .tar.gz file or its unpacked directory.
         #[arg(long)]
         snapshot: PathBuf,
         /// New directory for the verified IAVL database and Wasm binaries.

@@ -29,7 +29,7 @@ struct Amount<T> {
     amount: T,
 }
 
-fn single_coin(denom: String, amount: &math::Int) -> Result<Vec<u8>> {
+fn single_coin(denom: String, amount: &cosmos_sdk_math::Int) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&Amount {
         amount: Coin {
             denom,

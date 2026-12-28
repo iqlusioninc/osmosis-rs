@@ -19,7 +19,7 @@ pub struct Restored {
     pub codes: BTreeMap<String, usize>,
 }
 
-/// Restore an unpacked SDK format-3 snapshot. Supply the app hash from a
+/// Restore an SDK format-3 archive or directory. Supply the app hash from a
 /// verified height + 1 header. Only publish the database after checking
 /// the entire snapshot, the app hash and the associated code files.
 pub fn restore(snapshot: &Path, height: i64, app_hash: &[u8], state: &Path) -> Result<Restored> {
