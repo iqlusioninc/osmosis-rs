@@ -109,9 +109,10 @@ impl Data<'_> {
 }
 
 fn returning_denom(store: &impl Store, channel: &str, denom: &str) -> Result<String> {
-    let hash = denom.strip_prefix("ibc/").context("escrow unsupported")?;
-    ensure!(hash.len() == 64, "wrong transfer hash length");
-    let key = [transfer::DENOM_TRACE_KEY, &hex::decode(hash)?].concat();
+    let hash = transfer::voucher_hash(denom)
+        .map_err(|err| anyhow::Error::msg(err.to_string()))?
+        .context("escrow unsupported")?;
+    let key = IbcGo::V8.denom_key(&hash);
     let trace: DenomTrace = decode(&read(store, PORT, &key)?)?;
     ensure!(
         transfer::ibc_denom(&trace.path, &trace.base_denom) == denom,
@@ -414,6 +415,47 @@ mod tests {
             serde_json::from_str::<Callback>(r#"{"ibc_callback":"owner","forward":null}"#).is_err()
         );
         assert!(serde_json::from_str::<Callback>(r#"{"ibc_callback":"owner","other":1}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn returning_voucher_requires_a_v8_key_and_matching_proven_trace() -> Result<()> {
+        use prost::Message as _;
+
+        struct Record {
+            key: Vec<u8>,
+            trace: DenomTrace,
+        }
+
+        impl Store for Record {
+            fn get(&self, name: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+                assert_eq!(name, "transfer");
+                assert_eq!(key, self.key);
+                Ok(Some(self.trace.encode_to_vec()))
+            }
+        }
+
+        let denom = transfer::ibc_denom("transfer/channel-208", "uusdc");
+        let mut store = Record {
+            key: [vec![2], hex::decode(&denom[4..])?].concat(),
+            trace: DenomTrace {
+                path: "transfer/channel-208".into(),
+                base_denom: "uusdc".into(),
+            },
+        };
+        assert_eq!(
+            returning_denom(&store, "channel-208", &denom)?,
+            "transfer/channel-208/uusdc"
+        );
+        assert!(returning_denom(&store, "channel-3", &denom).is_err());
+        assert!(
+            returning_denom(&store, "channel-208", "ibc/AAz")
+                .is_err_and(|e| e.to_string().contains("invalid byte: U+007A"))
+        );
+        assert!(returning_denom(&store, "channel-208", "ibc/").is_err());
+        assert!(returning_denom(&store, "channel-208", "uosmo").is_err());
+        store.trace.base_denom = "uatom".into();
+        assert!(returning_denom(&store, "channel-208", &denom).is_err());
         Ok(())
     }
 
