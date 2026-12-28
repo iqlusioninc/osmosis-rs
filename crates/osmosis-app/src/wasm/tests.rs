@@ -355,6 +355,63 @@ fn contract_pool_responses_for_both_gamm_models_match_go() -> Result<()> {
     Ok(())
 }
 
+// Native estimates and authenticated state are recorded at the same
+// height. The v33 Go encoder supplies the protobuf requests and JSON.
+#[test]
+fn stargate_quote_wire_matches_go_in_both_directions() -> Result<()> {
+    use crate::replay::recorded::Recording;
+    use osmosis_verify::chain::{Config, Follower};
+
+    let mut rpc = Recording(serde_json::from_str(include_str!(
+        "../../../osmosis-verify/tests/fixtures/osmosis-79256000.json"
+    ))?);
+    for extra in [
+        include_str!("../../../osmosis-verify/tests/fixtures/gamm-79256000.json"),
+        include_str!("../../../osmosis-verify/tests/fixtures/routes-79256000.json"),
+    ] {
+        rpc.0.extend(serde_json::from_str::<
+            serde_json::Map<String, serde_json::Value>,
+        >(extra)?);
+    }
+    let hash = hex::decode("D49153E2734C40806855958E4AD94D1D2E9863355794B268CBF12BF42BA3E8EA")?;
+    let mut follower = Follower::new(&rpc, 79_256_000, &hash, Config::default())?;
+    let verified = follower.advance(&rpc, ctypes::Time::from_unix(1_798_380_900, 0))?;
+    let state = osmosis_verify::state::State::new(&rpc, &verified);
+    let mut host = Host::new(&state, &[1; 32], false);
+    #[derive(serde::Deserialize)]
+    struct Case {
+        method: String,
+        request: String,
+        response: String,
+    }
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("../../tests/fixtures/quote-queries.json"))?;
+    assert_eq!(cases.len(), 12);
+    assert_eq!(
+        cases.iter().filter(|c| c.method.ends_with("Out")).count(),
+        6
+    );
+    for case in cases {
+        let path = format!("/osmosis.poolmanager.v1beta1.Query/{}", case.method);
+        let query =
+            serde_json::to_vec(&serde_json::json!({"stargate":{"path":path,"data":case.request}}))?;
+        let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(result)) =
+            host.query(&query)?
+        else {
+            bail!("quote failed for {path}")
+        };
+        assert_eq!(result.as_slice(), case.response.as_bytes());
+    }
+    for bytes in [Vec::new(), vec![0u8; 2049]] {
+        let query = serde_json::to_vec(&serde_json::json!({"stargate":{
+            "path":"/osmosis.poolmanager.v1beta1.Query/EstimateSwapExactAmountOut",
+            "data":cosmwasm_std::Binary::from(bytes),
+        }}))?;
+        assert!(host.query(&query).is_err());
+    }
+    Ok(())
+}
+
 #[test]
 fn recorded_two_hop_stargate_quote_matches_go() -> Result<()> {
     use crate::replay::recorded::Recording;

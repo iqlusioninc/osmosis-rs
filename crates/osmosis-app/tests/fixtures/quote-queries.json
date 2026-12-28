@@ -1,0 +1,62 @@
+[
+  {
+    "method": "EstimateSwapExactAmountIn",
+    "request": "EAIaCzEwMDAwMDB1aW9uIgkIAhIFdW9zbW8iSAgBEkRpYmMvMjczOTRGQjA5MkQyRUNDRDU2MTIzQzc0RjM2RTRDMUY5MjYwMDFDRUFEQTlDQTk3RUE2MjJCMjVGNDFFNUVCMg==",
+    "response": "{\"token_out_amount\":\"5039703\"}"
+  },
+  {
+    "method": "EstimateSwapExactAmountOut",
+    "request": "EAIaCAgCEgR1aW9uGgkIARIFdW9zbW8iSzEwMDAwMDBpYmMvMjczOTRGQjA5MkQyRUNDRDU2MTIzQzc0RjM2RTRDMUY5MjYwMDFDRUFEQTlDQTk3RUE2MjJCMjVGNDFFNUVCMg==",
+    "response": "{\"token_in_amount\":\"197407\"}"
+  },
+  {
+    "method": "EstimateSwapExactAmountIn",
+    "request": "EAEaSzEwMDAwMDBpYmMvMjczOTRGQjA5MkQyRUNDRDU2MTIzQzc0RjM2RTRDMUY5MjYwMDFDRUFEQTlDQTk3RUE2MjJCMjVGNDFFNUVCMiIJCAESBXVvc21vIggIAhIEdWlvbg==",
+    "response": "{\"token_out_amount\":\"190313\"}"
+  },
+  {
+    "method": "EstimateSwapExactAmountOut",
+    "request": "EAEaSAgBEkRpYmMvMjczOTRGQjA5MkQyRUNDRDU2MTIzQzc0RjM2RTRDMUY5MjYwMDFDRUFEQTlDQTk3RUE2MjJCMjVGNDFFNUVCMhoJCAISBXVvc21vIgsxMDAwMDAwdWlvbg==",
+    "response": "{\"token_in_amount\":\"5282151\"}"
+  },
+  {
+    "method": "EstimateSwapExactAmountIn",
+    "request": "EMEGGk01MDAwMDAwMDBpYmMvRDE3NjE1NEIwQzYzRDFGOUM2RENGQjRGNzAzNDlFQkYyRTJCNUE4N0EwNTkwMkY1N0E2QUU5MkI4NjNFOUFFQyIKCMEGEgV1b3NtbyIICAISBHVpb24=",
+    "response": "{\"token_out_amount\":\"3390943\"}"
+  },
+  {
+    "method": "EstimateSwapExactAmountOut",
+    "request": "EMEGGkkIwQYSRGliYy9EMTc2MTU0QjBDNjNEMUY5QzZEQ0ZCNEY3MDM0OUVCRjJFMkI1QTg3QTA1OTAyRjU3QTZBRTkyQjg2M0U5QUVDGgkIAhIFdW9zbW8iCzkwMDAwMDB1aW9u",
+    "response": "{\"token_in_amount\":\"1377564041\"}"
+  },
+  {
+    "method": "EstimateSwapExactAmountIn",
+    "request": "EAIaCzkwMDAwMDB1aW9uIgkIAhIFdW9zbW8iSQjBBhJEaWJjL0QxNzYxNTRCMEM2M0QxRjlDNkRDRkI0RjcwMzQ5RUJGMkUyQjVBODdBMDU5MDJGNTdBNkFFOTJCODYzRTlBRUM=",
+    "response": "{\"token_out_amount\":\"1194029575\"}"
+  },
+  {
+    "method": "EstimateSwapExactAmountOut",
+    "request": "EAIaCAgCEgR1aW9uGgoIwQYSBXVvc21vIk01MDAwMDAwMDBpYmMvRDE3NjE1NEIwQzYzRDFGOUM2RENGQjRGNzAzNDlFQkYyRTJCNUE4N0EwNTkwMkY1N0E2QUU5MkI4NjNFOUFFQw==",
+    "response": "{\"token_in_amount\":\"3643943\"}"
+  },
+  {
+    "method": "EstimateSwapExactAmountIn",
+    "request": "EPAIGkkyMDAwMGliYy9DMTQwQUZENTQyQUU3N0JEN0RDQzgzRjEzRkREOEM1RTVCQjhDNDkyOTc4NUU2RUMyRjRDNjM2Rjk4RjE3OTAxIkkI8AgSRGliYy8yNzM5NEZCMDkyRDJFQ0NENTYxMjNDNzRGMzZFNEMxRjkyNjAwMUNFQURBOUNBOTdFQTYyMkIyNUY0MUU1RUIyIgkIARIFdW9zbW8iSQjBBhJEaWJjL0QxNzYxNTRCMEM2M0QxRjlDNkRDRkI0RjcwMzQ5RUJGMkUyQjVBODdBMDU5MDJGNTdBNkFFOTJCODYzRTlBRUM=",
+    "response": "{\"token_out_amount\":\"1093784\"}"
+  },
+  {
+    "method": "EstimateSwapExactAmountOut",
+    "request": "EPAIGkkI8AgSRGliYy9DMTQwQUZENTQyQUU3N0JEN0RDQzgzRjEzRkREOEM1RTVCQjhDNDkyOTc4NUU2RUMyRjRDNjM2Rjk4RjE3OTAxGkgIARJEaWJjLzI3Mzk0RkIwOTJEMkVDQ0Q1NjEyM0M3NEYzNkU0QzFGOTI2MDAxQ0VBREE5Q0E5N0VBNjIyQjI1RjQxRTVFQjIaCgjBBhIFdW9zbW8iSzEwMDAwMDBpYmMvRDE3NjE1NEIwQzYzRDFGOUM2RENGQjRGNzAzNDlFQkYyRTJCNUE4N0EwNTkwMkY1N0E2QUU5MkI4NjNFOUFFQw==",
+    "response": "{\"token_in_amount\":\"18286\"}"
+  },
+  {
+    "method": "EstimateSwapExactAmountIn",
+    "request": "EMEGGksxMDAwMDAwaWJjL0QxNzYxNTRCMEM2M0QxRjlDNkRDRkI0RjcwMzQ5RUJGMkUyQjVBODdBMDU5MDJGNTdBNkFFOTJCODYzRTlBRUMiCgjBBhIFdW9zbW8iSAgBEkRpYmMvMjczOTRGQjA5MkQyRUNDRDU2MTIzQzc0RjM2RTRDMUY5MjYwMDFDRUFEQTlDQTk3RUE2MjJCMjVGNDFFNUVCMiJJCPAIEkRpYmMvQzE0MEFGRDU0MkFFNzdCRDdEQ0M4M0YxM0ZERDhDNUU1QkI4QzQ5Mjk3ODVFNkVDMkY0QzYzNkY5OEYxNzkwMQ==",
+    "response": "{\"token_out_amount\":\"17799\"}"
+  },
+  {
+    "method": "EstimateSwapExactAmountOut",
+    "request": "EMEGGkkIwQYSRGliYy9EMTc2MTU0QjBDNjNEMUY5QzZEQ0ZCNEY3MDM0OUVCRjJFMkI1QTg3QTA1OTAyRjU3QTZBRTkyQjg2M0U5QUVDGgkIARIFdW9zbW8aSQjwCBJEaWJjLzI3Mzk0RkIwOTJEMkVDQ0Q1NjEyM0M3NEYzNkU0QzFGOTI2MDAxQ0VBREE5Q0E5N0VBNjIyQjI1RjQxRTVFQjIiSTIwMDAwaWJjL0MxNDBBRkQ1NDJBRTc3QkQ3RENDODNGMTNGREQ4QzVFNUJCOEM0OTI5Nzg1RTZFQzJGNEM2MzZGOThGMTc5MDE=",
+    "response": "{\"token_in_amount\":\"1123654\"}"
+  }
+]

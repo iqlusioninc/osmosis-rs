@@ -27,6 +27,46 @@ pub struct Hop {
     pub token_out: String,
 }
 
+// SwapAmountInRoute and SwapAmountOutRoute have the same field numbers.
+// Field 2 is the output denom for exact input, the input for exact output.
+#[derive(Clone, prost::Message)]
+pub(crate) struct Route {
+    #[prost(uint64, tag = "1")]
+    pub pool_id: u64,
+    #[prost(string, tag = "2")]
+    pub denom: String,
+}
+
+/// Convert the wire denominations to a common forward route for
+/// transaction execution and contract queries. Exact output requests
+/// specify the input of each hop and the final output separately.
+pub(crate) fn trading_order<'a>(
+    routes: &'a [Route],
+    denom: &'a str,
+    kind: Kind,
+) -> Result<(&'a str, Vec<Hop>)> {
+    ensure!(routes.len() <= MAX_HOPS, "swap path exceeds hop limit");
+    let first = routes.first().context("empty swap path")?;
+    let input = match kind {
+        Kind::ExactIn => denom,
+        Kind::ExactOut => &first.denom,
+    };
+    let mut hops = Vec::with_capacity(routes.len());
+    for (index, route) in routes.iter().enumerate() {
+        let output = match kind {
+            Kind::ExactIn => route.denom.as_str(),
+            Kind::ExactOut => routes
+                .get(index + 1)
+                .map_or(denom, |next| next.denom.as_str()),
+        };
+        hops.push(Hop {
+            pool_id: route.pool_id,
+            token_out: output.to_owned(),
+        });
+    }
+    Ok((input, hops))
+}
+
 /// Estimate a sequence of trades in distinct pools. The specified amount
 /// is either the first gross input or the final output. No state changes
 /// occur. Reusing a pool would require carrying its updated reserves.

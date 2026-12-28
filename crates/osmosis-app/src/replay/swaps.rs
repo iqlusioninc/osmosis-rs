@@ -27,15 +27,7 @@ pub(super) const GAMM_EXACT_OUT: &str = "/osmosis.gamm.v1beta1.MsgSwapExactAmoun
 pub(super) const EXACT_OUT: &str = "/osmosis.poolmanager.v1beta1.MsgSwapExactAmountOut";
 pub(super) const SPLIT_OUT: &str = "/osmosis.poolmanager.v1beta1.MsgSplitRouteSwapExactAmountOut";
 
-// SwapAmountInRoute and SwapAmountOutRoute have the same field numbers.
-// Field 2 is the output denom for exact input, the input for exact output.
-#[derive(Clone, Message)]
-pub(super) struct Route {
-    #[prost(uint64, tag = "1")]
-    pub pool_id: u64,
-    #[prost(string, tag = "2")]
-    pub denom: String,
-}
+pub(super) use crate::pools::Route;
 
 #[derive(Clone, Message)]
 pub(super) struct ExactIn {
@@ -139,26 +131,7 @@ impl Path {
     }
 
     fn trading_order<'a>(&'a self, denom: &'a str, kind: Kind) -> Result<(&'a str, Vec<Hop>)> {
-        let first = self.pools.first().context("empty swap path")?;
-        let input = match kind {
-            Kind::ExactIn => denom,
-            Kind::ExactOut => &first.denom,
-        };
-        let mut hops = Vec::with_capacity(self.pools.len());
-        for (index, route) in self.pools.iter().enumerate() {
-            let output = match kind {
-                Kind::ExactIn => route.denom.as_str(),
-                Kind::ExactOut => self
-                    .pools
-                    .get(index + 1)
-                    .map_or(denom, |next| next.denom.as_str()),
-            };
-            hops.push(Hop {
-                pool_id: route.pool_id,
-                token_out: output.to_owned(),
-            });
-        }
-        Ok((input, hops))
+        pools::trading_order(&self.pools, denom, kind)
     }
 }
 

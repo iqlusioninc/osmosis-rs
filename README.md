@@ -285,9 +285,12 @@ compiling it. The host supports contract storage, Osmosis addresses and
 bounded bank balance and supply queries. The v33 Stargate bank
 SupplyOf route is available to the IBC rate limiter. Contracts can also
 read Balancer, Stableswap, concentrated and CosmWasm pool records, compute an
-arithmetic TWAP to the current block time and estimate an exact input
-route in base units. The quote uses at most eight distinct pools. Each
-hop includes the directional taker fee. Unsupported host queries stop
+arithmetic TWAP to the current block time and estimate exact input or
+exact output routes in base units. The quote uses at most eight distinct
+native pools. Each hop includes the directional taker fee. Exact output
+quotes work backwards from the requested coin and return the gross
+input. The Go encoder in `scripts/quote_queries.go` supplies twelve
+request and response pairs from the 79,256,000 recording. Unsupported host queries stop
 execution.
 
 The offline tests use the signed state at 79,256,258 for the TWAP and
