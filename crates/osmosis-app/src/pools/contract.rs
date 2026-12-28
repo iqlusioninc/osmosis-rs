@@ -1,7 +1,7 @@
 //! The v33 Stargate pool response uses the Go JSON encoding of Any.
 //! Contract queries need all CL fields in their original order.
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use osmosis_state::{OrderedStore, Store};
 use prost::Message;
 use serde::Serialize;
@@ -18,6 +18,45 @@ struct PoolRequest {
 #[derive(Serialize)]
 struct Response<T> {
     pool: T,
+}
+
+#[derive(Clone, Message)]
+pub(crate) struct CosmWasmPool {
+    #[prost(string, tag = "1")]
+    pub(crate) address: String,
+    #[prost(uint64, tag = "2")]
+    pub(crate) pool_id: u64,
+    #[prost(uint64, tag = "3")]
+    pub(crate) code_id: u64,
+    #[prost(bytes, tag = "4")]
+    pub(crate) instantiate_msg: Vec<u8>,
+}
+
+impl CosmWasmPool {
+    pub(crate) fn load(store: &impl Store, id: u64) -> Result<Self> {
+        let key = [&[1][..], &id.to_be_bytes()].concat();
+        let raw = store
+            .get("cosmwasmpool", &key)?
+            .context("missing CosmWasm pool")?;
+        let pool: Self = decode(&raw)?;
+        ensure!(
+            pool.pool_id == id && pool.code_id > 0,
+            "inconsistent CosmWasm pool"
+        );
+        Ok(pool)
+    }
+}
+
+// ProtoCodec inserts the Any URL first, writes uint64 fields as strings
+// and renders the original initialization bytes as padded base64.
+#[derive(Serialize)]
+struct Contract {
+    #[serde(rename = "@type")]
+    kind: &'static str,
+    contract_address: String,
+    pool_id: String,
+    code_id: String,
+    instantiate_msg: cosmwasm_std::Binary,
 }
 
 #[derive(Serialize)]
@@ -127,7 +166,17 @@ pub(crate) fn stargate_pool(store: &impl Store, data: &[u8]) -> Result<Vec<u8>> 
             return Ok(serde_json::to_vec(&Response { pool })?);
         }
         Fields::Concentrated(p) => p,
-        Fields::Cosmwasm {} => bail!("unsupported contract pool query"),
+        Fields::Cosmwasm {} => {
+            let p = CosmWasmPool::load(store, id)?;
+            let pool = Contract {
+                kind: "/osmosis.cosmwasmpool.v1beta1.CosmWasmPool",
+                contract_address: p.address,
+                pool_id: p.pool_id.to_string(),
+                code_id: p.code_id.to_string(),
+                instantiate_msg: p.instantiate_msg.into(),
+            };
+            return Ok(serde_json::to_vec(&Response { pool })?);
+        }
     };
     let pool = Pool {
         kind: "/osmosis.concentratedliquidity.v1beta1.Pool",

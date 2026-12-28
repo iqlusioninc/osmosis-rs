@@ -267,12 +267,19 @@ target/release/osmosis-rs --state osmosis-state smart \
   --msg '{"get_total_pool_liquidity":{}}'
 ```
 
+The Stargate pool query reads the CosmWasm pool record using the
+poolmanager route and the big-endian pool ID. Pool 3497 is checked
+against the signed state at 79,257,862 and the exact JSON produced by
+the Osmosis v33 Go codec. This returns the original initialization
+bytes and does not query the contract. Replay of the trigger at
+79,257,863 matched all three receipts and 69 writes for the block.
+
 The VM uses the local staking history for the block height and time. It
 checks the Wasm file against the checksum in the code record before
 compiling it. The host supports contract storage, Osmosis addresses and
 bounded bank balance and supply queries. The v33 Stargate bank
 SupplyOf route is available to the IBC rate limiter. Contracts can also
-read Balancer, Stableswap and concentrated pool records, compute an
+read Balancer, Stableswap, concentrated and CosmWasm pool records, compute an
 arithmetic TWAP to the current block time and estimate an exact input
 route in base units. The quote uses at most eight distinct pools. Each
 hop includes the directional taker fee. Unsupported host queries stop
@@ -811,6 +818,7 @@ python3 scripts/record_routes.py https://rpc.osmosis.zone
 python3 scripts/record_bank.py https://rpc.osmosis.zone
 python3 scripts/record_balancer.py https://rpc.osmosis.zone
 python3 scripts/record_stableswap.py https://rpc.osmosis.zone
+python3 scripts/record_contract_pool.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_contract_route.py https://rpc.osmosis.zone
 python3 scripts/record_return.py https://rpc.osmosis.zone
 python3 scripts/record_limits.py https://rpc.osmosis.zone

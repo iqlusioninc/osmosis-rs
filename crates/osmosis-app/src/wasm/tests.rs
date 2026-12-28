@@ -476,3 +476,44 @@ fn wasmd_module_reloads_consume_the_block_compilation_budget() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn cosmwasm_pool_query_matches_signed_state_and_v33_json() -> Result<()> {
+    use crate::replay::recorded::Recording;
+    use osmosis_verify::chain::{Config, Follower};
+
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../osmosis-verify/tests/fixtures/cosmwasmpool-79257862.json"
+    ))?);
+    let hash = hex::decode("69EB813184683C07314443DD534A42C60B97FEC4685AA0AA1DBA0229FACACE30")?;
+    let mut follower = Follower::new(&rpc, 79_257_862, &hash, Config::default())?;
+    let verified = follower.advance(&rpc, ctypes::Time::from_unix(1_798_388_000, 0))?;
+    let state = osmosis_verify::state::State::new(&rpc, &verified);
+    let mut host = Host::new(&state, &[1; 32], false);
+    // PoolRequest(3497), as requested by the trigger execution contract.
+    let query = br#"{"stargate":{"path":"/osmosis.poolmanager.v1beta1.Query/Pool","data":"CKkb"}}"#;
+    let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(value)) =
+        host.query(query)?
+    else {
+        bail!("missing contract pool response")
+    };
+    // ProtoCodec.MarshalJSON(PoolResponse) with x/cosmwasmpool registered.
+    let expected = include_str!("../../tests/fixtures/pool-3497.json");
+    assert_eq!(value.as_slice(), expected.trim().as_bytes());
+
+    // The route alone is insufficient. Read the current pool record,
+    // reject an ID mismatch and respect a deletion in the overlay.
+    let key = [&[1][..], &3497_u64.to_be_bytes()].concat();
+    let record = state.get("cosmwasmpool", &key)?.context("missing pool")?;
+    let other_key = [&[1][..], &3498_u64.to_be_bytes()].concat();
+    host.changes.set("cosmwasmpool", other_key, record);
+    host.changes
+        .set("poolmanager", b"\x023498".to_vec(), vec![8, 3]);
+    host.changes
+        .remove("gamm", [&[2][..], &3498_u64.to_be_bytes()].concat());
+    let other = br#"{"stargate":{"path":"/osmosis.poolmanager.v1beta1.Query/Pool","data":"CKob"}}"#;
+    assert!(host.query(other).is_err());
+    host.changes.remove("cosmwasmpool", key);
+    assert!(host.query(query).is_err());
+    Ok(())
+}
