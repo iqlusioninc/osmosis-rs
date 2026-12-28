@@ -1,4 +1,7 @@
 use super::*;
+use crate::replay::fee_shares::RouteFees;
+use celestia_proto::cosmos::base::v1beta1::IntProto;
+use cosmos_sdk_math::Int;
 use osmosis_state::{Leaf, Neighbors};
 
 #[derive(Default)]
@@ -113,4 +116,77 @@ fn incomplete_factors_and_oversized_responses_stop_replay() {
         )
         .is_err()
     );
+}
+
+fn share(denom: &str, percent: u64) -> Agreement {
+    Agreement {
+        denom: denom.to_owned(),
+        skim: (percent * 10_000_000_000_000_000).to_string().into_bytes(),
+        address: "recipient".into(),
+    }
+}
+
+fn register(state: &mut Pools, id: u64, shares: Vec<Agreement>) -> String {
+    let contract = format!("contract{id}");
+    let denom = format!("factory/{contract}/alloyed/token");
+    let record = Registered {
+        contract,
+        agreements: shares,
+    };
+    state.0.insert(
+        format!("\x0c|{id}|{denom}").into_bytes(),
+        record.encode_to_vec(),
+    );
+    denom
+}
+
+#[test]
+fn direct_route_agreements_take_priority_and_group_fees_before_rounding() -> Result<()> {
+    let mut state = Pools::default();
+    let token = register(&mut state, 3, vec![share("uother", 80)]);
+    state
+        .0
+        .insert(b"\x0b|uout".to_vec(), share("uout", 50).encode_to_vec());
+    let mut route = RouteFees::default();
+    route.charge(&token, &Int::from_u64(1))?;
+    route.charge("umid", &Int::from_u64(1))?;
+    route.charge(&token, &Int::from_u64(3))?;
+    let mut changes = Changes::default();
+    let first = format!("\x0a|uout|{token}").into_bytes();
+    let accrual = |n: u64| IntProto { int: n.to_string() }.encode_to_vec();
+    changes.set(STORE, first.clone(), accrual(7));
+    route.accrue(&state, &mut changes, "uout")?;
+    assert_eq!(changes.iter().count(), 2);
+    assert_eq!(changes.get(&state, STORE, &first)?, Some(accrual(9)));
+    assert_eq!(
+        changes.get(&state, STORE, b"\x0a|uout|umid")?,
+        Some(accrual(0))
+    );
+    Ok(())
+}
+
+#[test]
+fn repeated_base_assets_round_separately_and_excess_shares_do_not_write() -> Result<()> {
+    let mut state = Pools::default();
+    let left = register(&mut state, 2, vec![share("ubase", 25)]);
+    let right = register(&mut state, 3, vec![share("ubase", 25)]);
+    let mut changes = Changes::default();
+    let accrue = |state: &Pools, writes: &mut Changes| -> Result<()> {
+        let mut route = RouteFees::default();
+        route.charge("uin", &Int::from_u64(7))?;
+        route.charge(&left, &Int::zero())?;
+        route.accrue(state, writes, &right)
+    };
+    accrue(&state, &mut changes)?;
+    assert_eq!(changes.iter().count(), 1);
+    let key = b"\x0a|ubase|uin";
+    let expected = IntProto { int: "2".into() }.encode_to_vec();
+    assert_eq!(changes.get(&state, STORE, key)?, Some(expected.clone()));
+    register(&mut state, 3, vec![share("ubase", 76)]);
+    let err = accrue(&state, &mut changes)
+        .err()
+        .context("accepted excess fee shares")?;
+    assert!(err.to_string().contains("exceed 100 percent"));
+    assert_eq!(changes.get(&state, STORE, key)?, Some(expected));
+    Ok(())
 }

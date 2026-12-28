@@ -8,6 +8,7 @@ mod alloy;
 mod begin;
 #[cfg(feature = "wasm")]
 mod contracts;
+mod fee_shares;
 mod gamm;
 mod ibc;
 mod liquidity;

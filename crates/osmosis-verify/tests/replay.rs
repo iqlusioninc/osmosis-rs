@@ -19,6 +19,7 @@ struct Recording(Value);
 impl Recording {
     fn with_queues(base: Value) -> Result<Self> {
         Self(base)
+            .proofs(include_str!("fixtures/fee-share-inputs.json"))?
             .proofs(include_str!("fixtures/staking-queues.json"))?
             .validator_proofs()
     }

@@ -239,7 +239,7 @@ fn delegated_split_keeps_both_contract_visits_and_combines_the_output() -> Resul
         (2928, 42_965_404, 0, 5_084_489),
     ]
     .into_iter();
-    let combined = paths.settle(|_, leg, input, limit| {
+    let combined = paths.settle(|_, leg, input, limit, _| {
         let (id, amount, bound, out) = legs.next().context("unexpected hop")?;
         assert_eq!(leg.hop.pool_id, id);
         assert_eq!(leg.contract, id == 3497);

@@ -115,6 +115,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         let gross = first.payment.gross.clone();
         let account = balances::address(sender)?;
         let mut input = path.input;
+        let mut route = crate::replay::fee_shares::RouteFees::default();
         for (i, (hop, step)) in path.hops.iter().zip(&steps).enumerate() {
             match step {
                 Step::Native(quote) => {
@@ -133,6 +134,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                     )?;
                     self.touched.record(input, hop, prices);
                     self.changes.extend(writes);
+                    route.charge(input, &quote.input().fee)?;
                 }
                 Step::Contract(step) => {
                     let max = if i == 0 {
@@ -143,11 +145,13 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                     if !self.swap_output(sender, input, hop, step, max)? {
                         return Ok(SwapResult::Rejected);
                     }
+                    route.charge(input, &step.payment.fee)?;
                 }
             }
             input = &hop.token_out;
         }
         ensure!(gross <= path.maximum, "maximum input exceeded after fees");
+        route.accrue(self.store, self.changes, input)?;
         Ok(SwapResult::Data(gross.marshal().encode_to_vec()))
     }
 
