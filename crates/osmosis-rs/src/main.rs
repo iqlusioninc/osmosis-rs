@@ -245,7 +245,11 @@ fn run(cli: Cli) -> Result<()> {
     hex::decode_to_slice(cli.trust_hash.context("missing trusted hash")?, &mut hash)
         .context("expected a 32-byte hex header hash")?;
     let rpc = Rpc::new(endpoint, Duration::from_secs(20));
-    let mut follower = Follower::new(&rpc, height, &hash, Config::default())?;
+    let mut follower = if matches!(&cli.command, Command::Replay { .. }) {
+        Follower::for_replay(&rpc, height, &hash, Config::default())?
+    } else {
+        Follower::new(&rpc, height, &hash, Config::default())?
+    };
     let block = follower.advance(&rpc, now())?;
     let state = State::new(&rpc, &block);
     let mut result = summary(&block);

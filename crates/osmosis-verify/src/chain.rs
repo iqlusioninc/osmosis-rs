@@ -33,6 +33,15 @@ impl Default for Config {
     }
 }
 
+impl From<Config> for chain::Config {
+    fn from(config: Config) -> Self {
+        Self {
+            trusting_period_ns: config.trusting_period_ns,
+            max_clock_drift_ns: config.max_clock_drift_ns,
+        }
+    }
+}
+
 /// A block checked against an Osmosis checkpoint. The state root and
 /// validator set remain read-only, including for callers of the library.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,7 +64,8 @@ impl Verified {
         self.checked.previous_results()
     }
 
-    /// Previous validators in last-commit order.
+    /// Previous validators in last-commit order. Replay leaves
+    /// uncommitted proposer priorities at zero.
     pub fn previous_validators(&self) -> &ValidatorSet {
         &self.checked.last_validators
     }
@@ -83,11 +93,18 @@ impl Follower {
         trusted_hash: &[u8],
         config: Config,
     ) -> Result<Self> {
-        let settings = chain::Config {
-            trusting_period_ns: config.trusting_period_ns,
-            max_clock_drift_ns: config.max_clock_drift_ns,
-        };
-        chain::Follower::for_network(OSMOSIS, source, height, trusted_hash, settings).map(Self)
+        chain::Follower::for_network(OSMOSIS, source, height, trusted_hash, config.into()).map(Self)
+    }
+
+    /// Check the same signed transitions without fetching diagnostic events
+    /// or refreshing proposer priorities that replay never uses.
+    pub fn for_replay(
+        source: &dyn Source,
+        height: i64,
+        trusted_hash: &[u8],
+        config: Config,
+    ) -> Result<Self> {
+        chain::Follower::for_replay(OSMOSIS, source, height, trusted_hash, config.into()).map(Self)
     }
 
     /// The last verified header.

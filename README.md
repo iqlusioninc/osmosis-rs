@@ -100,6 +100,13 @@ block part sets, transaction and evidence roots, previous results and consensus
 parameters. It emits one line per verified block. State commands read at H
 using the app hash in header H + 1. Invalid proofs stop the read.
 
+Replay always reads a fresh commit and block. It reuses the validator keys
+and voting powers when the previous signed header commits to the same set
+for the next height. If the authenticated results root is empty, replay can
+also skip that results request. It ignores event logs and proposer priorities.
+The recorded run from height 79,256,000 needs eight RPC requests for two
+steps including the checkpoint, down from eleven.
+
 - `stores` verifies each store root and recomputes the multistore commitment.
   The store list is specific to [v33](https://github.com/osmosis-labs/osmosis/blob/v33.0.0/app/keepers/keepers.go).
 - `supply` reads the total bank supply of one denomination.
