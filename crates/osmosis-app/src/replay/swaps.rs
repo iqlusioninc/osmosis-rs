@@ -538,7 +538,7 @@ impl Trade {
         time: ctypes::Time,
         touched: &mut Activity,
     ) -> Result<Vec<u8>> {
-        self.settle_observed(store, changes, time, touched, |_, _, _, _| Ok(()))
+        self.settle_observed(store, changes, time, touched, |_, _, _, _, _| Ok(()))
     }
 
     // Contract replies need bank and swap events in the order the router
@@ -549,7 +549,7 @@ impl Trade {
         changes: &mut Changes,
         time: ctypes::Time,
         touched: &mut Activity,
-        mut observe: impl FnMut(&str, &Hop, &Estimate, &Prices) -> Result<()>,
+        mut observe: impl FnMut(&str, &Hop, &Estimate, &Prices, &Changes) -> Result<()>,
     ) -> Result<Vec<u8>> {
         let trade = &self.trade;
         let kind = self.kind;
@@ -612,7 +612,7 @@ impl Trade {
                     kind,
                 )
                 .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
-                observe(input, hop, &quote, &prices)?;
+                observe(input, hop, &quote, &prices, &step)?;
                 activity.record(input, hop, prices);
                 changes.extend(step);
                 input = &hop.token_out;

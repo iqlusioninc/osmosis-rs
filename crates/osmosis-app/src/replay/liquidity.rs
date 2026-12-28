@@ -182,6 +182,41 @@ fn cross(
     Ok(())
 }
 
+// crossTick emits the updated tick before the pool transfers. The keeper
+// formats spread growth as sdk.DecCoins and uptime growth as gogo text.
+#[cfg(feature = "wasm")]
+pub(super) fn crossing_event(
+    store: &impl Store,
+    pool: u64,
+    index: i64,
+) -> Result<(String, String)> {
+    use std::fmt::Write as _;
+
+    let tick: Tick = decode(&read(store, STORE, &tick_key(pool, index))?)?;
+    ensure!(tick.uptimes.values.len() == UPTIMES, "wrong uptime count");
+    let spread = parse(&tick.spread)?
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut uptime = String::new();
+    for tracker in &tick.uptimes.values {
+        uptime.push_str("list:<");
+        for coin in parse(&tracker.value)? {
+            // SDK denominations are validated ASCII without quotes or
+            // backslashes. LegacyDec marshals to a scaled integer here.
+            write!(
+                uptime,
+                "uptime_growth_outside:<denom:\"{}\" amount:\"{}\" > ",
+                coin.denom,
+                coin.amount.as_scaled()
+            )?;
+        }
+        uptime.push_str("> ");
+    }
+    Ok((spread, uptime))
+}
+
 fn spread_per_share(amount: &LegacyDec, active: &LegacyDec, scale: &Int) -> Result<LegacyDec> {
     if active.is_zero() {
         return Ok(LegacyDec::zero());

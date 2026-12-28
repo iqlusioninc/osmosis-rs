@@ -439,9 +439,9 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 &mut delta,
                 self.header.time,
                 self.touched,
-                |input, hop, quote, prices| {
+                |input, hop, quote, prices, step| {
                     self.events
-                        .native(&state, sender, input, hop, quote, prices)
+                        .native(&step.overlay(&state), sender, input, hop, quote, prices)
                 },
             )?
         };
@@ -509,7 +509,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                     swaps::MinimumOutput::native(&quote)
                 );
                 self.events
-                    .native(&state, sender, input, hop, &quote, &prices)?;
+                    .native(&delta.overlay(&state), sender, input, hop, &quote, &prices)?;
                 (prices, quote.output().clone())
             };
             self.touched.record(input, hop, prices);

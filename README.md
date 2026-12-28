@@ -587,8 +587,9 @@ altogether.
   the six uptime accumulators on the first crossing at a new block time.
   At 79,255,665 the split route crossed tick −41,320,000 in pool 1090.
   The test checks the pool, tick and all seven global accumulators against
-  signed state. Replay stops beyond 256 steps or 64 incentive records per
-  pool, and when a contract reply would need crossing events.
+  signed state. Wasm replies include each `cross_tick` event in swap order,
+  with the updated spread and uptime growth before the pool transfers.
+  Replay stops beyond 256 steps or 64 incentive records per pool.
 - Split paths must have the same input and output denominations. A pool can
   appear once per path. Identical paths are rejected, even if their amounts
   differ. Price protection applies to the total output or total input,
