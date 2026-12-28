@@ -2,6 +2,8 @@
 //! Historical periods are little-endian. The slash index sorts by big-endian
 //! height and period. Read it from the same parent as the delegation.
 
+use std::rc::Rc;
+
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::base::v1beta1::Coin;
 use celestia_proto::cosmos::{
@@ -121,10 +123,6 @@ fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) ->
     })
 }
 
-fn between(start: &[DecCoin], end: &[DecCoin], stake: &LegacyDec) -> Result<Vec<DecCoin>> {
-    distribution::between(start, end, stake)?.context("negative reward or stake")
-}
-
 // Keep proof validation and the event bound identical for reward
 // calculation and gas accounting. The gas iterator charges the encoded
 // key and value even when the period is too old to affect stake.
@@ -182,10 +180,11 @@ fn earned(
     if start.height == height {
         return Ok(Vec::<DecCoin>::new());
     }
-    let mut stake = LegacyDec::unmarshal(start.stake.as_bytes())?;
-    let mut period = start.previous_period;
-    let mut prior = ratio(store, val, period)?;
-    let mut total = Vec::<DecCoin>::new();
+    let stake = LegacyDec::unmarshal(start.stake.as_bytes())?;
+    let mut accrued = distribution::DelegationRewards::new(start.previous_period, stake);
+    // The next interval starts at the last proven boundary. Retain that
+    // ratio across callbacks. The gas meter accounts for both SDK reads.
+    let mut prior: Rc<[DecCoin]> = ratio(store, val, start.previous_period)?.into();
     visit_slashes(
         store,
         &length_prefixed(val)?,
@@ -193,19 +192,28 @@ fn earned(
         height,
         end.number,
         |event, _| {
-            if event.validator_period > period {
-                period = event.validator_period;
-                let next = ratio(store, val, period)?;
-                total = coins::add(&total, &between(&prior, &next, &stake)?)?;
-                stake = distribution::after_slash(&stake, &fraction(&event.fraction)?)?;
-                prior = next;
-            }
+            accrued.slash(
+                event.validator_period,
+                || fraction(&event.fraction),
+                |period| {
+                    if period == event.validator_period {
+                        prior = ratio(store, val, period)?.into();
+                    }
+                    Ok(Rc::clone(&prior))
+                },
+            )?;
             Ok(())
         },
     )?;
-    let stake = distribution::reconcile_stake(stake, current_stake)?
-        .context("delegation stake mismatch")?;
-    Ok(coins::add(&total, &between(&prior, &end.ratio, &stake)?)?)
+    Ok(
+        accrued.finish(end.number, current_stake, |period| -> Result<&[DecCoin]> {
+            Ok(if period == end.number {
+                &end.ratio
+            } else {
+                &prior
+            })
+        })?,
+    )
 }
 
 fn transfer_rewards(
