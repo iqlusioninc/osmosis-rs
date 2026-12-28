@@ -2,6 +2,7 @@
 
 pub(super) mod delegate;
 pub(super) mod power;
+mod validators;
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::staking::v1beta1::{
@@ -33,7 +34,7 @@ fn visit(
     store: &impl OrderedStore,
     end: &[u8],
     changes: &mut Changes,
-    mut complete: impl FnMut(&[u8], &mut Changes) -> Result<()>,
+    mut complete: impl FnMut(Vec<u8>, &[u8], &mut Changes) -> Result<()>,
 ) -> Result<()> {
     let mut seek = vec![end[0]];
     for count in 0..=MAX_TIMES {
@@ -54,14 +55,19 @@ fn visit(
         );
         seek = leaf.key.clone();
         seek.push(0);
-        changes.remove(STORE, leaf.key);
-        complete(&leaf.value, changes)?;
+        complete(leaf.key, &leaf.value, changes)?;
     }
     Ok(())
 }
 
-pub(super) fn complete(store: &impl OrderedStore, time: Time, changes: &mut Changes) -> Result<()> {
+pub(super) fn complete(
+    store: &impl OrderedStore,
+    time: Time,
+    height: i64,
+    changes: &mut Changes,
+) -> Result<()> {
     let formatted = begin::timestamp(time)?;
+    validators::complete(store, formatted.as_bytes(), height, changes)?;
     let now = unix_nanos(time.seconds, time.nanos);
     let mut remaining = MAX_RECORDS;
     // New entries complete strictly after this header. Scan only the
@@ -70,7 +76,8 @@ pub(super) fn complete(store: &impl OrderedStore, time: Time, changes: &mut Chan
         store,
         &keys::unbonding_queue(formatted.as_bytes()),
         changes,
-        |raw, changes| {
+        |key, raw, changes| {
+            changes.remove(STORE, key);
             let batch: DvPairs = decode(raw)?;
             ensure!(
                 batch.pairs.len() <= remaining,
@@ -87,7 +94,8 @@ pub(super) fn complete(store: &impl OrderedStore, time: Time, changes: &mut Chan
         store,
         &keys::redelegation_queue(formatted.as_bytes()),
         changes,
-        |raw, changes| {
+        |key, raw, changes| {
+            changes.remove(STORE, key);
             let batch: DvvTriplets = decode(raw)?;
             ensure!(
                 batch.triplets.len() <= remaining,

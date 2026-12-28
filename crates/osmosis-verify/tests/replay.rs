@@ -28,7 +28,8 @@ impl Recording {
     }
 
     fn validator_proofs(self) -> Result<Self> {
-        self.proofs(include_str!("fixtures/authz-queues.json"))?
+        self.proofs(include_str!("fixtures/validator-queues.json"))?
+            .proofs(include_str!("fixtures/authz-queues.json"))?
             .proofs(include_str!("fixtures/validators-replay.json"))
     }
 
