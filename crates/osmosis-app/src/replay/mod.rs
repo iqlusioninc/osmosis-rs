@@ -307,6 +307,9 @@ fn run_messages(
                     &message.value,
                     &mut writes,
                 )?,
+                rewards::withdraw::COMMISSION => {
+                    rewards::withdraw::commission(&parent, tx, &message.value, &mut writes)?
+                }
                 rewards::withdraw::WITHDRAW => rewards::withdraw::apply(
                     &parent,
                     header.height,
