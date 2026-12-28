@@ -57,6 +57,11 @@ impl ContractRejection {
     ) -> Result<Response> {
         match result {
             ContractResult::Ok(response) => Ok(response),
+            // wasmd treats an empty error with no success payload as
+            // an invalid VM response. It cannot prove a contract failure.
+            ContractResult::Err(reason) if reason.is_empty() => {
+                bail!("missing contract {entry} response")
+            }
             ContractResult::Err(reason) => Err(Self { entry, reason }.into()),
         }
     }

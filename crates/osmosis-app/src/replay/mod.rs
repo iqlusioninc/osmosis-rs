@@ -254,6 +254,16 @@ impl Delivery {
         Self::failed_swap(tx, error)
     }
 
+    #[cfg(feature = "wasm")]
+    fn failed_execution(tx: &tx::Authenticated, error: anyhow::Error) -> Result<Self> {
+        // An explicit contract error unwinds the entire message cache.
+        // Reply handlers that might recover it stop dispatch earlier.
+        if error.is::<crate::wasm::ContractRejection>() {
+            return Ok(Self::failed(tx, cosmos_sdk_wasmd::errors::EXECUTE_FAILED));
+        }
+        Self::failed_swap(tx, error)
+    }
+
     fn failed_swap(tx: &tx::Authenticated, error: anyhow::Error) -> Result<Self> {
         if tx.messages.len() == 1 && error.is::<swaps::ExhaustedTicks>() {
             return Ok(Self::failed(tx, 1));
@@ -427,7 +437,7 @@ fn run_messages(
                                 contracts::EXEC | tx::amino::EXECUTE
                             ) =>
                         {
-                            return Delivery::failed_swap(tx, error);
+                            return Delivery::failed_execution(tx, error);
                         }
                         Err(error) => return Err(error),
                     }
@@ -771,6 +781,42 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn rejected_execution_is_distinct_from_a_local_wasm_failure() -> Result<()> {
+        use crate::wasm::ContractRejection;
+        use cosmwasm_std::ContractResult;
+
+        let tx = tx::Authenticated {
+            sender: String::new(),
+            address: Vec::new(),
+            messages: vec![Any {
+                type_url: contracts::EXEC.to_owned(),
+                value: Vec::new(),
+            }],
+            gas_wanted: 500_000,
+        };
+        for entry in ["execution", "reply"] {
+            let error = ContractRejection::response(entry, ContractResult::Err("rejected".into()))
+                .err()
+                .context("missing rejection")?;
+            let reverted = Delivery::failed_execution(&tx, error.context("authorized message"))?;
+            assert_eq!(reverted.receipt.code, 5);
+            assert_eq!(reverted.receipt.gas_wanted, tx.gas_wanted);
+            assert!(reverted.receipt.gas_used.is_none());
+            assert!(reverted.receipt.data.is_empty());
+            assert!(reverted.changes.iter().next().is_none());
+            assert!(reverted.confirm(|_| Ok(Changes::default())).is_err());
+        }
+        let empty = ContractRejection::response("execution", ContractResult::Err(String::new()))
+            .err()
+            .context("empty response")?;
+        assert!(Delivery::failed_execution(&tx, empty).is_err());
+        let other = anyhow::anyhow!("contract execution failed: rejected");
+        assert!(Delivery::failed_execution(&tx, other).is_err());
         Ok(())
     }
 
