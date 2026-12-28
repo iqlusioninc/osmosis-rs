@@ -121,28 +121,21 @@ fn verify(
 }
 
 /// Stage only a fresh packet with a verified counterparty commitment.
-/// The caller also has to execute the application and write its response.
+/// Verify the packet even for a duplicate. Only a fresh receipt lets the
+/// caller execute the application and write its response.
 pub(in crate::replay) fn receive(
     store: &impl Store,
     header: &Header,
     sender: &str,
     msg: MsgRecvPacket,
     changes: &mut Changes,
-) -> Result<Packet> {
+) -> Result<Option<Packet>> {
     ensure!(msg.signer == sender, "packet signer mismatch");
     let packet = msg.packet.context("missing received packet")?;
     let height = msg.proof_height.context("missing receipt proof height")?;
     let channel = &packet.destination_channel;
     let receipt = host::packet_receipt_key(PORT, channel, packet.sequence);
     let ack = host::packet_acknowledgement_key(PORT, channel, packet.sequence);
-    ensure!(
-        store.get(STORE, &receipt)?.is_none(),
-        "packet already received"
-    );
-    ensure!(
-        store.get(STORE, &ack)?.is_none(),
-        "packet already acknowledged"
-    );
     verify(
         store,
         header,
@@ -150,8 +143,18 @@ pub(in crate::replay) fn receive(
         &height,
         Evidence::Packet(&msg.proof_commitment),
     )?;
+    // v8 verifies the commitment before checking the receipt. A second
+    // relayer gets NOOP and cannot trigger transfer or hooks again.
+    if let Some(value) = store.get(STORE, &receipt)? {
+        ensure!(value == [1], "invalid packet receipt");
+        return Ok(None);
+    }
+    ensure!(
+        store.get(STORE, &ack)?.is_none(),
+        "packet already acknowledged"
+    );
     changes.set(STORE, receipt, vec![1]);
-    Ok(packet)
+    Ok(Some(packet))
 }
 
 pub(in crate::replay) fn write_ack(changes: &mut Changes, packet: &Packet, data: &[u8]) {

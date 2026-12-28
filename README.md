@@ -336,7 +336,11 @@ withdrawals at 79,271,442 compare response order and writes with the
 signed results and proven post-state.
 
 For IBC, replay supports Tendermint client updates from the latest stored
-consensus height to a higher one. It verifies the remote signed header and
+consensus height to a higher one and identical updates of the latest
+height. At 79,256,286 two relayers present the same counterparty header
+and packet. Each verified update prunes a separate expired record. The
+second packet still requires a valid proof and returns a no-op receipt
+without minting or calling the receiver twice. It verifies the remote signed header and
 validator sets, records the new consensus state and host metadata, and
 prunes at most one expired consensus state. Offline examples cover clients
 for Gitopia, Lumera and XRPL EVM. The Wasm feature adds the packet paths

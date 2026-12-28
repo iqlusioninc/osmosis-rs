@@ -262,7 +262,14 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
     }
 
     fn receive(&mut self, signer: &str, msg: &[u8]) -> Result<Vec<u8>> {
-        let packet = relay::receive(self.store, self.header, signer, decode(msg)?, self.changes)?;
+        let Some(packet) =
+            relay::receive(self.store, self.header, signer, decode(msg)?, self.changes)?
+        else {
+            return Ok(MsgRecvPacketResponse {
+                result: ResponseResultType::Noop as i32,
+            }
+            .encode_to_vec());
+        };
         let params: Params = decode(&read(self.store, transfer::PORT_ID, transfer::PARAMS_KEY)?)?;
         ensure!(params.receive_enabled, "IBC receives disabled");
         let mut data: Transfer = serde_json::from_slice(&packet.data)?;
