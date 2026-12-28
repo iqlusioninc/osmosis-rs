@@ -1,6 +1,8 @@
 //! Per-height writes for ordinary v33 blocks with the same bonded operators.
 
-use anyhow::{Context as _, Result, ensure};
+mod downtime;
+
+use anyhow::{Result, ensure};
 use ctypes::{Block, Header, Time};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
@@ -24,23 +26,8 @@ pub(super) fn apply(store: &impl OrderedStore, block: &Block, changes: &mut Chan
         vec![1],
         header.proposer_address.encode_to_vec(),
     );
-    let key = b"last_block_timestamp";
-    let last = read(store, "downtimedetector", key)?;
-    let current = timestamp(header.time)?;
-    let cutoff = timestamp(Time::from_unix(
-        header
-            .time
-            .seconds
-            .checked_sub(30)
-            .context("invalid block time")?,
-        header.time.nanos,
-    ))?;
-    ensure!(
-        last.as_slice() > cutoff.as_bytes() && last.as_slice() < current.as_bytes(),
-        "downtime update or nonincreasing block time"
-    );
+    let current = downtime::record(store, header.time, changes)?;
     super::authz::prune(store, current.as_bytes(), changes)?;
-    changes.set("downtimedetector", key.to_vec(), current.into_bytes());
 
     history(store, header, changes)
 }

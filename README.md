@@ -604,7 +604,12 @@ Osmosis pays validator rewards every 50 blocks. The shared
 `cosmos-sdk-coins` crate handles power shares, commissions and changes
 in delegation stake after slashing. The staking queues and downtime
 detector use the shared UTC key encoding with nine fractional digits.
-These paths no longer depend on Celestia's full SDK crate.
+At BeginBlock, the v33 downtime detector records the new block time
+for every elapsed threshold from 30 seconds through 48 hours. An
+interval equal to the threshold counts. Replay stops on a missing or
+invalid previous time or a nonincreasing timestamp. The [Go keeper
+comparison](scripts/record_downtime.go) checks the records immediately
+before and at each of the 25 thresholds.
 
 The shared `cosmos-sdk-signing` crate writes the outer sign document.
 Osmosis supplies its registered message names and canonical JSON values. The signed
@@ -957,14 +962,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,261,001. The 1,362 transactions and block handlers produced
-77,708 writes across 6,000 consecutive blocks. Each commit matched the
+reached 79,265,001. The 2,111 transactions and block handlers produced
+127,921 writes across 10,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,261,001 all 39 reopened store roots matched proofs from a
-second archive. The last check used `--rpc-interval-ms 2200` with
+through 79,265,001 all 39 reopened store roots matched proofs from a
+second archive. The last check used `--rpc-interval-ms 3300` with
 `https://rpc.lavenderfive.com/osmosis`. The final app hash was
-`4F532AB48082D8040E51910FD7A4830CE97B65FC73D89908F12B40524D6AB072`.
+`462A5172E8F2970A455E0F8AA291E1CF7550FCFED4DFBA633C622447497C5C0F`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
