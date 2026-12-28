@@ -480,16 +480,17 @@ account sequences and signatures, charges the transaction and taker fees,
 updates balances, pool state, spread rewards, tracked volume and TWAP, and
 applies a subset of the begin-block writes.
 
-For a single exact-input message, replay distinguishes a missed minimum
+For an exact-input message, replay distinguishes a missed minimum
 in the final concentrated pool (code 1) from the GAMM limit error in a
 Balancer or Stableswap pool (code 7). A split route checks the aggregate
 minimum in poolmanager (code 1). Both swap message names use these rules.
-An exact-input swap that exhausts the proven tick range also returns
+A single exact-input swap that exhausts the proven tick range also returns
 code 1. Quote requests and protocol arbitrage retain their own handling
 of that condition. A missing tick proof still stops replay.
 A supported generic grant can also dispatch a swap for another account.
 The fee and sequence update survive a failed delivery. Replay discards all
-message writes and checks the code, gas wanted and empty response against
+message writes, including earlier swaps and their hook records. It checks
+the code, gas wanted and empty response against
 the signed results. Unknown failures still stop replay.
 
 With the `wasm` feature, replay also recognizes the failed voucher
@@ -510,9 +511,15 @@ by the contract together establish Wasm code 5. For exact input, replay queries
 the pool on its pre-swap state after an explicit contract rejection. It
 requires the quoted output denomination to match and the quoted amount
 to fall below the signed minimum before accepting code 5. The same typed
-price errors can terminate a single direct contract call
-or an authorized execution. If the parent requested an error callback,
+price errors can terminate a direct contract call or an authorized
+execution, including after successful messages in the same transaction. If the parent requested an error callback,
 replay stops. VM errors also stop replay.
+
+At 79,257,040, replay checked 12 receipts and 307 staged writes
+against the signed header at 79,257,041. A late swap failure discarded
+earlier messages in the batch. This block used 129 VM calls, including
+48 in the first transaction, and 10 compilations. The calls consumed
+59,461,513,055 VM gas in the local replay meter.
 
 At 79,255,264 a swap through pools 3497, 3502 and 1868 exceeds its signed
 maximum. Replay discards those message writes and keeps the ante charges.
@@ -685,7 +692,7 @@ loads the target's checksum-verified code into a separate read-only VM.
 It sees the caller's pending writes and shares the transaction and block
 limits. The local query command uses the same runtime. Unsupported
 queries and child errors stop execution.
-A block can make up to 128 calls. The runtime keeps eight compiled
+A block can make up to 256 calls. The runtime keeps eight compiled
 modules resident and evicts an idle module before loading a new one.
 Each block can compile up to 32 modules and 64 MiB of source bytecode,
 including reloads after eviction. A single binary is limited to 8 MiB.

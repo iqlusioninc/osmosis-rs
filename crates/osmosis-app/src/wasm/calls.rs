@@ -26,7 +26,7 @@ const MAX_QUERY_DEPTH: usize = 4;
 const MAX_RESIDENT_CODES: usize = 8;
 const MAX_COMPILATIONS: usize = 32;
 const MAX_COMPILE_BYTES: usize = 64 << 20;
-const MAX_BLOCK_CALLS: usize = 128;
+const MAX_BLOCK_CALLS: usize = 256;
 const MAX_TX_CALLS: usize = 64;
 const MAX_END_BLOCK_CALLS: usize = 32;
 // Preserve the previous worst case of 32 full VM executions per block.
@@ -312,28 +312,28 @@ mod tests {
     #[test]
     fn cheap_calls_share_block_gas_but_have_separate_transaction_limits() -> Result<()> {
         let mut budget = CallBudget::new();
-        for index in [Some(0), Some(1), Some(2), None] {
+        for index in (0..7).map(Some).chain([None]) {
             for _ in 0..32 {
                 let limit = budget.reserve(index)?;
                 assert_eq!(limit, VM_GAS);
                 budget.refund(limit, limit - 1)?;
             }
         }
-        assert_eq!(budget.gas, BLOCK_GAS - 128);
-        assert!(budget.reserve(Some(3)).is_err());
-        assert_eq!(budget.by_tx.len(), 4);
+        assert_eq!(budget.gas, BLOCK_GAS - 256);
+        assert!(budget.reserve(Some(7)).is_err());
+        assert_eq!(budget.by_tx.len(), 8);
         Ok(())
     }
 
     #[test]
-    fn one_transaction_can_use_half_the_block_call_budget() -> Result<()> {
+    fn one_transaction_is_limited_to_64_calls() -> Result<()> {
         let mut budget = CallBudget::new();
         for _ in 0..64 {
             let limit = budget.reserve(Some(0))?;
             budget.refund(limit, limit - 1)?;
         }
         assert!(budget.reserve(Some(0)).is_err());
-        assert_eq!(budget.remaining, 64);
+        assert_eq!(budget.remaining, MAX_BLOCK_CALLS - 64);
         assert_eq!(budget.gas, BLOCK_GAS - 64);
         Ok(())
     }
