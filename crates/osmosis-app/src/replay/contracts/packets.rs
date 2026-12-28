@@ -120,7 +120,12 @@ impl Transfer {
                 let escrow =
                     transfer::escrow_address(&packet.destination_port, &packet.destination_channel);
                 bank::transfer(store, &mut changes, &escrow, &owner, &denom, &value)?;
-                subtract_escrow(store, &mut changes, &denom, &value)?;
+                crate::replay::ibc::transfer::adjust_escrow(
+                    store,
+                    &mut changes,
+                    &denom,
+                    &value.neg(),
+                )?;
             }
         }
         Ok((denom, changes))
@@ -137,31 +142,6 @@ fn intermediary(channel: &str, sender: &str) -> Result<String> {
         address.to_base32(),
         Variant::Bech32,
     )?)
-}
-
-fn subtract_escrow(
-    store: &impl Store,
-    changes: &mut Changes,
-    denom: &str,
-    value: &cosmos_sdk_math::Int,
-) -> Result<()> {
-    use celestia_proto::cosmos::base::v1beta1::IntProto;
-
-    // The module total includes every channel. The channel balance is
-    // only one part of it. An exhausted total has no leaf in IBC-Go.
-    let key = transfer::total_escrow_for_denom_key(denom);
-    let total: IntProto = decode(&read(store, transfer::PORT_ID, &key)?)?;
-    let left = amount(total.int.as_bytes())?.checked_sub(value)?;
-    ensure!(!left.is_negative(), "insufficient total escrow");
-    if left.is_zero() {
-        changes.remove(transfer::PORT_ID, key);
-    } else {
-        let record = IntProto {
-            int: left.to_string(),
-        };
-        changes.set(transfer::PORT_ID, key, record.encode_to_vec());
-    }
-    Ok(())
 }
 
 fn local_token(

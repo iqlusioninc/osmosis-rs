@@ -1,7 +1,9 @@
-//! Return a traced ICS-20 voucher from an account or contract. Osmosis calls
-//! its rate limiter with the original packet after the burn, then strips
-//! the local hook before IBC commits the packet. No VM code is trusted to
-//! choose the debit account or the rate limiter's contract address.
+//! Outgoing ICS-20 transfers from accounts and contracts. The rate limiter
+//! sees the original packet after escrow or burn, before the local hook
+//! rewrites the memo. Keep the sender and limiter tied to verified state.
+
+#[cfg(test)]
+mod escrow_tests;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::{
@@ -15,7 +17,9 @@ use celestia_proto::{
     },
 };
 use cosmos_sdk_capability as capability;
+use cosmos_sdk_ibc::transfer::SendAction;
 use cosmos_sdk_ibc::{IbcGo, host, packet, transfer};
+use cosmos_sdk_math::Int;
 use cosmos_sdk_store::wasmd;
 use ctypes::Time;
 use osmosis_state::{Changes, Store};
@@ -108,22 +112,114 @@ impl Data<'_> {
     }
 }
 
-fn returning_denom(store: &impl Store, channel: &str, denom: &str) -> Result<String> {
-    let hash = transfer::voucher_hash(denom)
-        .map_err(|err| anyhow::Error::msg(err.to_string()))?
-        .context("escrow unsupported")?;
+fn full_denom(store: &impl Store, denom: &str) -> Result<String> {
+    let Some(hash) =
+        transfer::voucher_hash(denom).map_err(|err| anyhow::Error::msg(err.to_string()))?
+    else {
+        validate_denom(denom)?;
+        return Ok(denom.to_owned());
+    };
     let key = IbcGo::V8.denom_key(&hash);
     let trace: DenomTrace = decode(&read(store, PORT, &key)?)?;
     ensure!(
         transfer::ibc_denom(&trace.path, &trace.base_denom) == denom,
         "denom trace mismatch"
     );
-    ensure!(
-        trace.path == format!("{PORT}/{channel}"),
-        "only single-hop returning vouchers supported"
-    );
     validate_denom(&trace.base_denom)?;
-    Ok(transfer::full_denom_path(&trace.path, &trace.base_denom))
+    let full = transfer::full_denom_path(&trace.path, &trace.base_denom);
+    let parsed = IbcGo::V8.parse_denom(&full);
+    ensure!(
+        !parsed.path.is_empty() && parsed.path == trace.path && parsed.base == trace.base_denom,
+        "unsupported denomination trace"
+    );
+    Ok(full)
+}
+
+/// Resolve the packet path once. Bank writes and contract reply events must
+/// use the same action, even for a voucher leaving via a different channel.
+pub(in crate::replay) struct Outgoing<'a> {
+    msg: &'a MsgTransfer,
+    path: String,
+    pub(in crate::replay) action: SendAction,
+    pub(in crate::replay) value: Int,
+}
+
+impl<'a> Outgoing<'a> {
+    pub(in crate::replay) fn resolve(store: &impl Store, msg: &'a MsgTransfer) -> Result<Self> {
+        let coin = msg.token.as_ref().context("missing transfer token")?;
+        let mut value = amount(coin.amount.as_bytes())?;
+        // ibc-go v8 accepts an unbounded spend limit for the entire balance.
+        if coin.amount
+            == "115792089237316195423570985008687907853269984665640564039457584007913129639935"
+        {
+            value = bank::balance(store, &msg.sender, &coin.denom)?;
+        }
+        ensure!(value.is_positive(), "empty transfer");
+        let path = full_denom(store, &coin.denom)?;
+        let action = SendAction::from_v8_path(PORT, &msg.source_channel, &path);
+        Ok(Self {
+            msg,
+            path,
+            action,
+            value,
+        })
+    }
+}
+
+/// The transfer keeper tracks the sum across all channels by local bank
+/// denomination. An exhausted total has no leaf in ibc-go.
+pub(in crate::replay) fn adjust_escrow(
+    store: &impl Store,
+    changes: &mut Changes,
+    denom: &str,
+    delta: &Int,
+) -> Result<()> {
+    use celestia_proto::cosmos::base::v1beta1::IntProto;
+    use prost::Message as _;
+
+    let key = transfer::total_escrow_for_denom_key(denom);
+    let total = match changes.get(store, PORT, &key)? {
+        Some(raw) if !raw.is_empty() => {
+            let record: IntProto = decode(&raw)?;
+            amount(record.int.as_bytes())?
+        }
+        _ => Int::zero(),
+    };
+    let next = total.checked_add(delta)?;
+    ensure!(!next.is_negative(), "insufficient total escrow");
+    if next.is_zero() {
+        changes.remove(PORT, key);
+    } else {
+        let record = IntProto {
+            int: next.to_string(),
+        };
+        changes.set(PORT, key, record.encode_to_vec());
+    }
+    Ok(())
+}
+
+fn debit(
+    store: &impl Store,
+    owner: &[u8],
+    denom: &str,
+    value: &Int,
+    action: SendAction,
+) -> Result<Changes> {
+    crate::replay::send::check_contract_denoms(store, std::iter::once(denom))?;
+    let mut delta = Changes::default();
+    match action {
+        SendAction::Burn => {
+            let module = bank::module(PORT);
+            bank::transfer(store, &mut delta, owner, &module, denom, value)?;
+            bank::burn(store, &mut delta, &module, denom, value)?;
+        }
+        SendAction::Escrow(address) => {
+            bank::transfer(store, &mut delta, owner, &address, denom, value)?;
+            crate::replay::tx::ensure_recipient(store, &mut delta, &address)?;
+            adjust_escrow(store, &mut delta, denom, value)?;
+        }
+    }
+    Ok(delta)
 }
 
 fn u64_at(store: &impl Store, name: &str, key: &[u8]) -> Result<u64> {
@@ -326,23 +422,28 @@ fn limiter_packet(msg: &MsgTransfer, data: &Data<'_>) -> Result<Vec<u8>> {
 }
 
 /// No writes escape until the configured rate limiter has accepted this
-/// exact transfer. It can query the supply as it stands after the burn.
+/// exact transfer. It sees the updated balances and supply.
 pub(in crate::replay) fn send(
     store: &impl Store,
     now: Time,
     signer: &str,
-    msg: &MsgTransfer,
+    outgoing: Outgoing<'_>,
     authorize: impl FnOnce(&Changes, &str, &[u8]) -> Result<Changes>,
 ) -> Result<(Changes, Packet, String)> {
+    let Outgoing {
+        msg,
+        path,
+        action,
+        value,
+    } = outgoing;
     let (owner, forwarded) = sender_and_memo(msg, signer, store)?;
     let (cp, connection) = counterparty(store, now, msg)?;
     let channel = &msg.source_channel;
     let coin = msg.token.as_ref().context("missing transfer token")?;
-    let value = amount(coin.amount.as_bytes())?;
-    ensure!(value.is_positive(), "empty transfer");
+    let quantity = value.to_string();
     let data = Data {
-        denom: returning_denom(store, channel, &coin.denom)?,
-        amount: &coin.amount,
+        denom: path,
+        amount: &quantity,
         sender: signer,
         receiver: &msg.receiver,
         memo: &msg.memo,
@@ -359,10 +460,7 @@ pub(in crate::replay) fn send(
         ensure!(store.get(HOOKS, &hook)?.is_none(), "existing callback");
     }
 
-    let mut delta = Changes::default();
-    let module = bank::module(PORT);
-    bank::transfer(store, &mut delta, &owner, &module, &coin.denom, &value)?;
-    bank::burn(store, &mut delta, &module, &coin.denom, &value)?;
+    let mut delta = debit(store, &owner, &coin.denom, &value, action)?;
 
     let limiter: String =
         serde_json::from_slice(&read(store, "params", b"rate-limited-ibc/contract")?)?;
@@ -419,7 +517,7 @@ mod tests {
     }
 
     #[test]
-    fn returning_voucher_requires_a_v8_key_and_matching_proven_trace() -> Result<()> {
+    fn outgoing_packets_preserve_native_denoms_and_verified_voucher_paths() -> Result<()> {
         use prost::Message as _;
 
         struct Record {
@@ -443,19 +541,31 @@ mod tests {
                 base_denom: "uusdc".into(),
             },
         };
+        assert_eq!(full_denom(&store, &denom)?, "transfer/channel-208/uusdc");
+        let mut msg = MsgTransfer {
+            source_channel: "channel-3".into(),
+            token: Some(celestia_proto::cosmos::base::v1beta1::Coin {
+                denom: denom.clone(),
+                amount: "7".into(),
+            }),
+            ..Default::default()
+        };
         assert_eq!(
-            returning_denom(&store, "channel-208", &denom)?,
-            "transfer/channel-208/uusdc"
+            Outgoing::resolve(&store, &msg)?.action,
+            SendAction::Escrow(transfer::escrow_address(PORT, "channel-3"))
         );
-        assert!(returning_denom(&store, "channel-3", &denom).is_err());
+        msg.source_channel = "channel-208".into();
+        assert_eq!(Outgoing::resolve(&store, &msg)?.action, SendAction::Burn);
         assert!(
-            returning_denom(&store, "channel-208", "ibc/AAz")
+            full_denom(&store, "ibc/AAz")
                 .is_err_and(|e| e.to_string().contains("invalid byte: U+007A"))
         );
-        assert!(returning_denom(&store, "channel-208", "ibc/").is_err());
-        assert!(returning_denom(&store, "channel-208", "uosmo").is_err());
+        assert!(full_denom(&store, "ibc/").is_err());
+        for native in ["uosmo", "factory/issuer/umilkTIA"] {
+            assert_eq!(full_denom(&store, native)?, native);
+        }
         store.trace.base_denom = "uatom".into();
-        assert!(returning_denom(&store, "channel-208", &denom).is_err());
+        assert!(full_denom(&store, &denom).is_err());
         Ok(())
     }
 

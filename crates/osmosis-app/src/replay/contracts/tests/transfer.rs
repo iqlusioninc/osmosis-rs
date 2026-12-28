@@ -15,7 +15,11 @@ use sha2::{Digest as _, Sha256};
 
 use super::super::{Dispatch, ibc};
 use super::{OUTPUT, Parent};
-use crate::{bank, replay::ibc::transfer::send, wasm::Runtime};
+use crate::{
+    bank,
+    replay::ibc::transfer::{Outgoing, send},
+    wasm::Runtime,
+};
 
 const SENDER: &str = "osmo1m8wg4vxkefhs374qxmmqpyusgz289wmulex5qdwpfx7jnrxzer5s9cv83q";
 const RECEIVER: &str = "cosmos1m50uqddrhnkjv2gna5h6yxwhns8churry0udkf";
@@ -30,9 +34,18 @@ struct Recorded {
 }
 
 fn load() -> Result<(Recorded, Changes)> {
-    let recorded = serde_json::from_str(include_str!(
+    let mut recorded: Recorded = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/return-79255111.json"
     ))?;
+    // Model the absent override separately. Its left neighbor is an empty
+    // balance index that ICS-23 cannot authenticate. The default policy
+    // and absence of a factory hook are in the verified parent fixture.
+    let key =
+        cosmos_sdk_store::bank::denom_key(cosmos_sdk_store::bank::SEND_ENABLED, OUTPUT.as_bytes());
+    recorded
+        .parent
+        .0
+        .push(("bank".into(), hex::encode(key), None));
     let mut pending = Changes::default();
     // The immediately preceding transfer funds this contract.
     let mut key = bank::prefix(&bank::address(SENDER)?)?;
@@ -76,7 +89,7 @@ fn rate_limiter_sees_the_burn_and_can_refuse_before_publication() -> Result<()> 
         &state,
         header().time,
         SENDER,
-        &request()?,
+        Outgoing::resolve(&state, &request()?)?,
         |delta, addr, msg| {
             assert_eq!(addr, LIMITER);
             assert_eq!(
@@ -120,10 +133,16 @@ fn height_only_transfer_commits_sorted_data_and_no_callback() -> Result<()> {
             revision_height: height,
         });
         let mut invoked = false;
-        let result = send(&state, header().time, SENDER, &msg, |_, _, _| {
-            invoked = true;
-            Ok(Changes::default())
-        });
+        let result = send(
+            &state,
+            header().time,
+            SENDER,
+            Outgoing::resolve(&state, &msg)?,
+            |_, _, _| {
+                invoked = true;
+                Ok(Changes::default())
+            },
+        );
         assert!(result.is_err_and(|e| e.to_string().contains("timeout")));
         assert!(!invoked);
     }
@@ -132,19 +151,25 @@ fn height_only_transfer_commits_sorted_data_and_no_callback() -> Result<()> {
         revision_height: 34_526_409,
     });
     let mut invoked = false;
-    let (writes, packet, _) = send(&state, header().time, SENDER, &msg, |_, addr, body| {
-        invoked = true;
-        assert_eq!(addr, LIMITER);
-        let value: Value = serde_json::from_slice(body)?;
-        let packet = &value["send_packet"]["packet"];
-        assert_eq!(
-            packet["timeout_height"],
-            json!({"revision_number":4,"revision_height":34526409})
-        );
-        assert!(packet.get("timeout_timestamp").is_none());
-        assert!(packet["data"].get("memo").is_none());
-        Ok(Changes::default())
-    })?;
+    let (writes, packet, _) = send(
+        &state,
+        header().time,
+        SENDER,
+        Outgoing::resolve(&state, &msg)?,
+        |_, addr, body| {
+            invoked = true;
+            assert_eq!(addr, LIMITER);
+            let value: Value = serde_json::from_slice(body)?;
+            let packet = &value["send_packet"]["packet"];
+            assert_eq!(
+                packet["timeout_height"],
+                json!({"revision_number":4,"revision_height":34526409})
+            );
+            assert!(packet.get("timeout_timestamp").is_none());
+            assert!(packet["data"].get("memo").is_none());
+            Ok(Changes::default())
+        },
+    )?;
     assert!(invoked);
     assert_eq!(packet.timeout_height, msg.timeout_height);
     assert_eq!(packet.timeout_timestamp, 0);
@@ -166,7 +191,7 @@ fn bad_transfers_fail_before_the_limiter() -> Result<()> {
             &pending.overlay(&recorded.parent),
             header().time,
             SENDER,
-            &msg,
+            Outgoing::resolve(&pending.overlay(&recorded.parent), &msg)?,
             |_, _, _| {
                 invoked = true;
                 Ok(Changes::default())
@@ -281,6 +306,91 @@ fn successful_contract_send_matches_all_eight_archived_records_and_replies() -> 
         updated
             .get("wasm", &contract_key(LIMITER, b"k")?)?
             .is_some()
+    );
+    Ok(())
+}
+
+// Keep the archived channel, capability and limiter. Substitute a funded
+// native account and an unused escrow recipient to cover a refused send.
+#[test]
+fn refused_native_transfer_stages_escrow_and_emits_a_bank_send() -> Result<()> {
+    use bech32::{ToBase32 as _, Variant};
+    use celestia_proto::cosmos::base::v1beta1::IntProto;
+    use cosmos_sdk_ibc::transfer::{escrow_address, total_escrow_for_denom_key};
+    use cosmos_sdk_store::{auth, bank as layout, tokenfactory};
+
+    let (recorded, mut pending) = load()?;
+    let mut msg = request()?;
+    let token = msg.token.as_mut().context("missing transfer token")?;
+    token.denom = "uosmo".into();
+    let escrow = escrow_address("transfer", &msg.source_channel);
+    let dest = bech32::encode("osmo", escrow.to_base32(), Variant::Bech32)?;
+    let balance = |owner: &[u8]| -> Result<Vec<u8>> {
+        let mut key = bank::prefix(owner)?;
+        key.extend_from_slice(b"uosmo");
+        Ok(key)
+    };
+    pending.set(
+        "bank",
+        balance(&bank::address(SENDER)?)?,
+        b"4299408".to_vec(),
+    );
+    pending.remove("bank", balance(&escrow)?);
+    pending.remove("bank", layout::denom_key(layout::SEND_ENABLED, b"uosmo"));
+    pending.remove(
+        tokenfactory::STORE,
+        tokenfactory::before_send_hook_key("uosmo"),
+    );
+    pending.remove("acc", auth::account_key(&escrow));
+    pending.remove("acc", auth::number_key(123));
+    pending.set(
+        "acc",
+        auth::next_number_key(crate::SDK_VERSION).to_vec(),
+        123u64.to_be_bytes().to_vec(),
+    );
+    let total = total_escrow_for_denom_key("uosmo");
+    pending.remove("transfer", total.clone());
+    let state = pending.overlay(&recorded.parent);
+    let plan = Outgoing::resolve(&state, &msg)?;
+    let mut events = super::super::events::Events::default();
+    events.start()?;
+    events.outbound(&msg, plan.action, &plan.value)?;
+    let items = events.finish();
+    assert_eq!(
+        items.iter().map(|e| e.ty.as_str()).collect::<Vec<_>>(),
+        ["coin_spent", "coin_received", "transfer"]
+    );
+    assert!(
+        items[2]
+            .attributes
+            .iter()
+            .any(|a| a.key == "recipient" && a.value == dest)
+    );
+    let result = send(&state, header().time, SENDER, plan, |delta, addr, body| {
+        assert_eq!(addr, LIMITER);
+        let message: Value = serde_json::from_slice(body)?;
+        assert_eq!(message["send_packet"]["packet"]["data"]["denom"], "uosmo");
+        assert_eq!(
+            bank::balance(&delta.overlay(&state), &dest, "uosmo")?.to_string(),
+            "4299408"
+        );
+        assert_eq!(
+            delta.get(&state, "transfer", &total)?,
+            Some(
+                IntProto {
+                    int: "4299408".into()
+                }
+                .encode_to_vec()
+            )
+        );
+        bail!("rate limited")
+    });
+    let err = result.err().context("expected limiter rejection")?;
+    assert_eq!(err.to_string(), "rate limited");
+    assert!(state.get("transfer", &total)?.is_none());
+    assert_eq!(
+        bank::balance(&state, SENDER, "uosmo")?.to_string(),
+        "4299408"
     );
     Ok(())
 }
