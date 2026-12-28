@@ -15,8 +15,11 @@ struct Fixture {
 }
 
 fn fixture() -> Result<(Fixture, MsgExec)> {
-    let fx: Fixture =
-        serde_json::from_str(include_str!("../../../../tests/fixtures/authz-v33.json"))?;
+    parse(include_str!("../../../../tests/fixtures/authz-v33.json"))
+}
+
+fn parse(raw: &str) -> Result<(Fixture, MsgExec)> {
+    let fx: Fixture = serde_json::from_str(raw)?;
     let tx: TxRaw = decode(&hex::decode(&fx.tx)?)?;
     let body: TxBody = decode(&tx.body_bytes)?;
     let [m] = body.messages.as_slice() else {
@@ -39,7 +42,7 @@ fn recorded_delegated_swap_preserves_sender_and_result() -> Result<()> {
     let (fx, request) = fixture()?;
     let trades = authorize(&fx.before, TIME, DELEGATE, &request.encode_to_vec())?;
     assert_eq!(trades.len(), 1);
-    assert_eq!(trades[0].sender(), OWNER);
+    assert!(matches!(&trades[0], Authorized::Swap(trade) if trade.sender() == OWNER));
     let data = execute(&trades, |_| Ok(b"29825957".to_vec().encode_to_vec()))?;
     let results: Responses = decode(&hex::decode(fx.data)?)?;
     assert_eq!(results.responses.len(), 1);
@@ -61,7 +64,7 @@ fn check_grantee_granter_and_every_message() -> Result<()> {
     // Dispatching one's own messages needs no grant.
     request.grantee = OWNER.into();
     let self_call = authorize(&absent, TIME, OWNER, &request.encode_to_vec())?;
-    assert_eq!(self_call[0].sender(), OWNER);
+    assert!(matches!(&self_call[0], Authorized::Swap(trade) if trade.sender() == OWNER));
     request.grantee = DELEGATE.into();
     let mut second = request.msgs[0].clone();
     let mut swap: swaps::ExactIn = decode(&second.value)?;
@@ -72,7 +75,7 @@ fn check_grantee_granter_and_every_message() -> Result<()> {
     request.msgs[1].type_url = EXEC.into();
     assert!(authorize(before, TIME, DELEGATE, &request.encode_to_vec()).is_err());
 
-    request.msgs = vec![request.msgs[0].clone(); MAX_SWAPS + 1];
+    request.msgs = vec![request.msgs[0].clone(); MAX_ACTIONS + 1];
     assert!(authorize(before, TIME, DELEGATE, &request.encode_to_vec()).is_err());
     request.msgs.clear();
     assert!(authorize(before, TIME, DELEGATE, &request.encode_to_vec()).is_err());
@@ -111,5 +114,40 @@ fn expiration_and_grant_type_are_checked_before_dispatch() -> Result<()> {
     assert!(!allowed(&grant));
     grant.authorization = None;
     assert!(!allowed(&grant));
+    Ok(())
+}
+
+#[test]
+fn contract_call_spends_the_granters_funds_under_a_distinct_grant() -> Result<()> {
+    let (fx, request) = parse(include_str!(
+        "../../../../tests/fixtures/authz-contract-v33.json"
+    ))?;
+    let time = Time::from_unix(1_798_380_648, 879_672_287);
+    let signer = &request.grantee;
+    let bytes = request.encode_to_vec();
+    let actions = authorize(&fx.before, time, signer, &bytes)?;
+    let [Authorized::Contract(exec)] = actions.as_slice() else {
+        anyhow::bail!("expected an authorized contract call")
+    };
+    assert_eq!(exec.sender, "osmo1zzzzzzzzzr6n4jzs7c2gfzwpr8qnms5m4hjgtf");
+    assert_ne!(&exec.sender, signer);
+    assert_eq!(exec.funds.len(), 1);
+    assert_eq!(exec.funds[0].amount, b"1395671");
+    let key = grants::authorization(
+        &length_prefixed(&balances::address(&exec.sender)?)?,
+        &length_prefixed(&balances::address(signer)?)?,
+        amino::EXECUTE.as_bytes(),
+    );
+    let mut changes = Changes::default();
+    changes.remove("authz", key.clone());
+    assert!(authorize(&changes.overlay(&fx.before), time, signer, &bytes).is_err());
+    let mut grant: Grant = decode(&read(&fx.before, "authz", &key)?)?;
+    grant.authorization.as_mut().context("missing grant")?.value = GenericAuthorization {
+        msg: swaps::EXACT_IN.into(),
+    }
+    .encode_to_vec();
+    changes.set("authz", key, grant.encode_to_vec());
+    assert!(authorize(&changes.overlay(&fx.before), time, signer, &bytes).is_err());
+    assert!(authorize(&fx.before, time, &exec.sender, &bytes).is_err());
     Ok(())
 }

@@ -1,5 +1,5 @@
-//! Delegated exact-in swaps under the SDK GenericAuthorization policy.
-//! The signed grantee pays fees. The child message names the account trading.
+//! Delegated swaps and contract calls under the SDK GenericAuthorization policy.
+//! The signed grantee pays fees. The child message names the account acting.
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::authz::v1beta1::{
@@ -10,10 +10,10 @@ use ctypes::Time;
 use osmosis_state::{OrderedStore, Store};
 use prost::{Message, Name as _};
 
-use super::{Dispatch, balances, decode, read, swaps};
+use super::{Dispatch, balances, decode, read, swaps, tx::amino};
 
 pub(in crate::replay) const EXEC: &str = "/cosmos.authz.v1beta1.MsgExec";
-const MAX_SWAPS: usize = 8;
+const MAX_ACTIONS: usize = 8;
 
 fn check_grant(
     store: &impl Store,
@@ -49,54 +49,65 @@ fn check_grant(
     Ok(())
 }
 
-fn authorize(
-    store: &impl Store,
-    now: Time,
-    signer: &str,
-    bytes: &[u8],
-) -> Result<Vec<swaps::Trade>> {
+enum Authorized {
+    Swap(swaps::Trade),
+    Contract(amino::Execute),
+}
+
+fn authorize(store: &impl Store, now: Time, signer: &str, bytes: &[u8]) -> Result<Vec<Authorized>> {
     let request: MsgExec = decode(bytes)?;
     ensure!(request.grantee == signer, "authz grantee mismatch");
     let delegate = balances::address(signer)?;
     ensure!(
-        (1..=MAX_SWAPS).contains(&request.msgs.len()),
-        "invalid delegated swap count"
+        (1..=MAX_ACTIONS).contains(&request.msgs.len()),
+        "invalid delegated message count"
     );
     request
         .msgs
         .into_iter()
         .map(|child| {
             let url = child.type_url.as_str();
-            ensure!(
-                matches!(url, swaps::EXACT_IN | swaps::GAMM_EXACT_IN),
-                "unsupported authz message {url}"
-            );
-            swaps::Trade::authorize(url, &child.value, |_, owner| {
-                check_grant(store, now, owner, &delegate, url)
-            })
+            match url {
+                swaps::EXACT_IN | swaps::GAMM_EXACT_IN => {
+                    swaps::Trade::authorize(url, &child.value, |_, owner| {
+                        check_grant(store, now, owner, &delegate, url)
+                    })
+                    .map(Authorized::Swap)
+                }
+                amino::EXECUTE => {
+                    let exec: amino::Execute = decode(&child.value)?;
+                    let owner = balances::address(&exec.sender)?;
+                    check_grant(store, now, &owner, &delegate, url)?;
+                    Ok(Authorized::Contract(exec))
+                }
+                _ => anyhow::bail!("unsupported authz message {url}"),
+            }
         })
         .collect()
 }
 
 fn execute(
-    trades: &[swaps::Trade],
-    swap: impl FnMut(&swaps::Trade) -> Result<Vec<u8>>,
+    actions: &[Authorized],
+    dispatch: impl FnMut(&Authorized) -> Result<Vec<u8>>,
 ) -> Result<Vec<u8>> {
-    let results = trades.iter().map(swap).collect::<Result<_>>()?;
+    let results = actions.iter().map(dispatch).collect::<Result<_>>()?;
     Ok(MsgExecResponse { results }.encode_to_vec())
 }
 
 impl<S: OrderedStore> Dispatch<'_, '_, S> {
     pub(super) fn exec(&mut self, signer: &str, bytes: &[u8]) -> Result<Vec<u8>> {
-        // Generic grants are read-only. None of the supported swaps can
+        // Generic grants are read-only. None of the supported actions can
         // change them, so check the whole batch before moving any balances.
-        let trades = authorize(
+        let actions = authorize(
             &self.changes.overlay(self.store),
             self.header.time,
             signer,
             bytes,
         )?;
-        execute(&trades, |trade| self.swap(trade, 0))
+        execute(&actions, |action| match action {
+            Authorized::Swap(trade) => self.swap(trade, 0),
+            Authorized::Contract(exec) => self.execute_authorized(exec),
+        })
     }
 }
 

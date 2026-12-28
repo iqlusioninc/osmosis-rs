@@ -1,4 +1,4 @@
-"""Record the signed delegated swap and its authz entry on osmosis-1."""
+"""Record delegated swaps and contract calls with their authz entries on osmosis-1."""
 
 import base64
 import json
@@ -13,22 +13,28 @@ GRANTER = bytes.fromhex("57526f577923e8d0fff6343a0c9ae4cfe505cf8c")
 GRANTEE = bytes.fromhex("10842108425bbc4d1dd1529682507e1c8838e5cc")
 
 
-def entries():
-    block = record.fetch(f"/block?height={HEIGHT}")
-    if block["block_id"]["hash"] != BLOCK:
+EXECUTE = b"/cosmwasm.wasm.v1.MsgExecuteContract"
+CONTRACT_BLOCK = "8272B4106CA8EE06631177BDF3750B0A20D911EEAE80E584398428D0D7E5251F"
+CONTRACT_GRANTER = bytes.fromhex("108421084210f53ac850f6148489c119c13dc29b")
+CONTRACT_GRANTEE = bytes.fromhex("22f3cb19397e723db2eca959c0ca1a0b0c22a798")
+
+
+def entries(height, expected, index, code, granter, grantee, url):
+    block = record.fetch(f"/block?height={height}")
+    if block["block_id"]["hash"] != expected:
         raise ValueError("wrong block")
-    tx, = block["block"]["data"]["txs"]
-    result, = record.fetch(f"/block_results?height={HEIGHT}")["txs_results"]
-    if result["code"] != 0:
-        raise ValueError("expected a successful MsgExec")
-    grant = b"\x01\x14" + GRANTER + b"\x14" + GRANTEE + SWAP
+    tx = block["block"]["data"]["txs"][index]
+    result = record.fetch(f"/block_results?height={height}")["txs_results"][index]
+    if result["code"] != code:
+        raise ValueError("wrong MsgExec result")
+    grant = b"\x01\x14" + granter + b"\x14" + grantee + url
     keys = [("authz", grant)]
-    before = record.state_entries(keys, HEIGHT - 1)
-    if before != record.state_entries(keys, HEIGHT):
-        raise ValueError("generic grant changed")
+    before = record.state_entries(keys, height - 1)
+    if before[0][2] is None or before != record.state_entries(keys, height):
+        raise ValueError("missing or changed generic grant")
     return {
         "tx": base64.b64decode(tx, validate=True).hex(),
-        "data": base64.b64decode(result["data"], validate=True).hex(),
+        "data": base64.b64decode(result["data"] or "", validate=True).hex(),
         "before": before,
     }
 
@@ -36,5 +42,11 @@ def entries():
 if __name__ == "__main__":
     if len(sys.argv) != 2 or not sys.argv[1].startswith("https://"):
         sys.exit("Usage: python3 scripts/record_authz.py HTTPS_RPC_URL")
-    path = record.ROOT / "crates/osmosis-app/tests/fixtures/authz-v33.json"
-    path.write_text(json.dumps(entries(), indent=2) + "\n")
+    fixtures = record.ROOT / "crates/osmosis-app/tests/fixtures"
+    for name, params in [
+        ("authz-v33", (HEIGHT, BLOCK, 0, 0, GRANTER, GRANTEE, SWAP)),
+        ("authz-contract-v33", (
+            79_255_749, CONTRACT_BLOCK, 3, 1, CONTRACT_GRANTER, CONTRACT_GRANTEE, EXECUTE,
+        )),
+    ]:
+        (fixtures / f"{name}.json").write_text(json.dumps(entries(*params), indent=2) + "\n")
