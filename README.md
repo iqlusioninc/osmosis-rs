@@ -330,13 +330,28 @@ the bitmaps and counters for a new absence and an expired miss at
 
 At the end of each block, replay uses ordered reads to drain the staking
 queues up to and including the block time. It retains entries on hold,
-pays unbonded funds to existing base accounts and updates redelegation
-indexes. The limit is 64 timestamps per queue, 256 records across both
+pays unbonded funds to existing base or standard vesting accounts and
+updates redelegation indexes. The limit is 64 timestamps per queue, 256 records across both
 queues and 64 KiB per record or batch. The signed block at 79,255,449
 and its successor check a 70 OSMO unbonding against pre-state and
 post-state proofs. Empty bank and staking index values are checked against
 their primary records. Local replay also reproduced the signed IAVL root
 including both indexes.
+
+A continuous, delayed, periodic or permanently locked account receives
+staking refunds through the shared SDK vesting tracker. The refund reduces
+delegated free coins before delegated vesting coins. Each payout rewrites
+the account and its number index. The limit is 128 KiB per encoded vesting
+account. Clawback accounts and signing as a vesting account remain
+unsupported.
+
+To compare all 20 account encodings with Osmosis v33.0.0, run
+
+```sh
+root=$PWD
+(cd ../osmosis && GOWORK=off GOEXPERIMENT=nojsonv2 go run -mod=readonly "$root/scripts/vesting_refunds.go") |
+  cmp - crates/osmosis-app/tests/fixtures/vesting-refunds.tsv
+```
 
 Replay handles native MsgDelegate transactions to bonded, unjailed
 validators that stay in the active set. It settles rewards

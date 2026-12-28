@@ -2,6 +2,8 @@
 
 pub(super) mod amino;
 mod auction;
+mod vesting;
+pub(super) use vesting::track_undelegation;
 #[cfg(feature = "wasm")]
 pub(super) mod smart;
 #[cfg(all(test, feature = "wasm"))]
@@ -141,7 +143,10 @@ fn base_account(store: &impl Store, address: &[u8]) -> Result<Account> {
 }
 
 fn decode_account(address: &[u8], raw: &[u8]) -> Result<Account> {
-    let wrapper: Any = decode(raw)?;
+    decode_base(address, &decode(raw)?)
+}
+
+fn decode_base(address: &[u8], wrapper: &Any) -> Result<Account> {
     ensure!(wrapper.type_url == BASE_ACCOUNT, "expected base account");
     let account: Account = decode(&wrapper.value)?;
     ensure!(
@@ -166,13 +171,23 @@ fn write_account(
         type_url: BASE_ACCOUNT.to_owned(),
         value: account.encode_to_vec(),
     };
-    // Admission already read the signer and recipient creation established
-    // absence. Reuse that result. Rewriting an unchanged index still changes
-    // its IAVL version, so apply the ordered operations to the overlay.
+    store_account(store, changes, address, account.number, &wrapper, previous)
+}
+
+fn store_account(
+    store: &impl Store,
+    changes: &mut Changes,
+    address: &[u8],
+    number: u64,
+    wrapper: &Any,
+    previous: Option<u64>,
+) -> Result<()> {
+    // The caller has read the previous account or established its absence.
+    // An unchanged index still receives a new IAVL version on every write.
     let writes = auth::account_writes::<anyhow::Error>(
         crate::SDK_VERSION,
         address.to_vec(),
-        account.number,
+        number,
         wrapper.encode_to_vec(),
         |_| Ok(previous),
     )?;
