@@ -309,7 +309,9 @@ uosmo or a single registered fee token. Replay verifies the registration
 before paying the non-native fee collector in the original denomination.
 Epoch conversion is outside this path.
 Replay supports direct signatures and legacy Amino signatures for
-withdrawals, single-route exact-input swaps and ICS-20 transfers.
+native bank sends, withdrawals, single-route exact-input swaps and
+ICS-20 transfers. A signed transfer of 50,000 uosmo at 79,255,633 checks
+the legacy bank field names, recipient and amount.
 The application uses the same `Int` and `LegacyDec` types as the bank
 and reward keepers through `cosmos-sdk-math`. The SDK slashing rules use
 the validator's start height to select a missed-vote bit. Unchanged votes
