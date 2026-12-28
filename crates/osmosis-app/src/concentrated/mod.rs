@@ -8,7 +8,7 @@ mod math;
 mod tick;
 pub(crate) use tick::key as tick_key;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use num_bigint::{BigInt, BigUint};
 use num_integer::Integer as _;
 use num_traits::{One as _, Zero as _};
@@ -111,12 +111,14 @@ fn units(value: &Int) -> Result<BigUint> {
 #[derive(Debug)]
 pub(crate) enum NoQuote {
     NoPosition(u64),
+    NoTicks(u64),
     ZeroOutput,
 }
 impl std::fmt::Display for NoQuote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoPosition(id) => write!(f, "pool {id} has no position"),
+            Self::NoTicks(id) => write!(f, "no further initialized tick in pool {id}"),
             Self::ZeroOutput => f.write_str("swap rounds to zero"),
         }
     }
@@ -202,7 +204,7 @@ impl Swap {
                 return Ok(());
             }
             let next = Tick::next(store, pool_id, self.tick, self.direction)?
-                .with_context(|| format!("no further initialized tick in pool {pool_id}"))?;
+                .ok_or(NoQuote::NoTicks(pool_id))?;
             let (boundary, step) = self.step(next.index, &limit, kind)?;
             let no_progress = match kind {
                 Kind::ExactIn => step.input.is_zero(),

@@ -146,3 +146,63 @@ fn post_swap_profit_points_and_writes_match_signed_state() -> Result<()> {
     assert!(prices.is_empty());
     Ok(())
 }
+
+#[test]
+fn a_proven_end_of_liquidity_skips_the_route_but_a_missing_proof_stops_replay() -> Result<()> {
+    use crate::concentrated::NoQuote;
+    use crate::fees::TakerFee;
+
+    let mut rpc = Recording(serde_json::from_str(include_str!(
+        "../../../../osmosis-verify/tests/fixtures/exhausted-79255679.json"
+    ))?);
+    let anchor = hex::decode("D21DC5096C3118F47B6097C8F1978C7C2509C4910A0DE42C2B94E23F773D22B3")?;
+    let mut follower = Follower::new(&rpc, 79_255_679, &anchor, ChainConfig::default())?;
+    let block = follower.advance(&rpc, Time::from_unix(1_798_380_800, 0))?;
+    let parent = State::new(&rpc, &block);
+    let pool = pools::concentrated(&parent, 1996)?;
+    assert_eq!(pool.current_tick, 68_570_400);
+    // The first leg reaches its lower boundary, removing all active
+    // liquidity. No estimate of the return leg should be needed.
+    let step = Int::from_u64(1_000_000);
+    let hops = [
+        Hop {
+            pool_id: pool.id,
+            token_out: pool.token1,
+        },
+        Hop {
+            pool_id: pool.id,
+            token_out: pool.token0,
+        },
+    ];
+    let estimate = pools::route_with_fee(
+        &parent,
+        OSMO,
+        &hops,
+        &step,
+        Kind::ExactIn,
+        TakerFee::Protocol,
+    );
+    assert!(matches!(
+        estimate
+            .err()
+            .context("expected exhausted direction")?
+            .downcast_ref::<NoQuote>(),
+        Some(NoQuote::NoTicks(1996))
+    ));
+    assert!(matches!(
+        protorev::search(&parent, &hops, &step, 10)?,
+        Search::Unprofitable
+    ));
+
+    let mut probe = crate::concentrated::tick_key(1996, 68_570_399).to_vec();
+    probe.push(0);
+    let missing = format!("data=0x{}&", hex::encode(probe));
+    let before = rpc.0.len();
+    rpc.0.retain(|path, _| !path.contains(&missing));
+    assert_eq!(rpc.0.len(), before - 1);
+    let error = protorev::search(&State::new(&rpc, &block), &hops, &step, 10)
+        .err()
+        .context("missing proof accepted")?;
+    assert!(format!("{error:#}").contains("missing proof"));
+    Ok(())
+}
