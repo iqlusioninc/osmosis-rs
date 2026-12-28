@@ -404,3 +404,61 @@ fn local_scans_merge_overwrites_insertions_and_deletions_in_both_orders() -> Res
     );
     Ok(())
 }
+
+#[test]
+fn capability_index_tracks_its_own_candidate() -> Result<()> {
+    use celestia_proto::capability::v1::{CapabilityOwners, Owner};
+    use cosmos_sdk_capability::{STORE_KEY, owners_key};
+    use osmosis_state::Changes;
+
+    let (stream, commit) = fixture()?;
+    let tmp = tempfile::tempdir()?;
+    let (dir, dest) = (tmp.path().join("dump"), tmp.path().join("state"));
+    dump(&dir, &stream)?;
+    restore(&dir, 2, &commit.hash, &dest)?;
+    let mut db = Local::open(&dest)?;
+    let name = "ports/transfer/channels/channel-6994";
+    let owner_bytes = CapabilityOwners {
+        owners: ["ibc", "transfer"]
+            .map(|module| Owner {
+                module: module.to_owned(),
+                name: name.to_owned(),
+            })
+            .into(),
+    }
+    .encode_to_vec();
+    let mut changes = Changes::default();
+    let key = owners_key(110_000);
+    changes.set(STORE_KEY, key.clone(), owner_bytes.clone());
+    assert_eq!(db.transfer_capability_hint(name)?, None);
+    let candidate = db.prepare(3, &commit.hash, &changes)?;
+    assert_eq!(
+        candidate.view().transfer_capability_hint(name)?,
+        Some(110_000)
+    );
+    let expected = candidate.hash()?;
+    candidate.commit(&expected)?;
+
+    let mut unrelated = Changes::default();
+    unrelated.set("bank", vec![1], vec![2]);
+    assert_eq!(
+        unrelated.overlay(&db).transfer_capability_hint(name)?,
+        Some(110_000)
+    );
+    let mut next = Changes::default();
+    next.remove(STORE_KEY, key);
+    assert_eq!(next.overlay(&db).transfer_capability_hint(name)?, None);
+    let candidate = db.prepare(4, &expected, &next)?;
+    assert_eq!(candidate.view().transfer_capability_hint(name)?, None);
+    drop(candidate);
+    assert_eq!(db.transfer_capability_hint(name)?, Some(110_000));
+
+    let mut ambiguous = Changes::default();
+    ambiguous.set(STORE_KEY, owners_key(110_001), owner_bytes);
+    let candidate = db.prepare(4, &expected, &ambiguous)?;
+    assert!(candidate.view().transfer_capability_hint(name).is_err());
+    assert!(candidate.view().transfer_capability_hint(name).is_err());
+    drop(candidate);
+    assert_eq!(db.transfer_capability_hint(name)?, Some(110_000));
+    Ok(())
+}

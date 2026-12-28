@@ -708,6 +708,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "cosmos-sdk-capability"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=8edebdfac6d1d0611c3bea134ebf515b2c36045f#8edebdfac6d1d0611c3bea134ebf515b2c36045f"
+
+[[package]]
 name = "cosmos-sdk-math"
 version = "0.1.0"
 source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=1b67f060b30f3bc439a04b4f634434940bd32c33#1b67f060b30f3bc439a04b4f634434940bd32c33"
@@ -2479,6 +2484,7 @@ dependencies = [
  "anyhow",
  "bech32 0.9.1",
  "celestia-proto",
+ "cosmos-sdk-capability",
  "cosmos-sdk-math",
  "cosmos-sdk-proofs",
  "cosmos-sdk-signing",
@@ -2528,6 +2534,8 @@ name = "osmosis-state"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "celestia-proto",
+ "cosmos-sdk-capability",
  "cosmos-sdk-snapshots",
  "cosmos-sdk-version",
  "flate2",

@@ -14,6 +14,7 @@ use celestia_proto::{
         },
     },
 };
+use cosmos_sdk_capability as capability;
 use ctypes::Time;
 use ibc_types::{height, host, packet, transfer};
 use osmosis_state::{Changes, Store};
@@ -90,25 +91,43 @@ fn u64_at(store: &impl Store, name: &str, key: &[u8]) -> Result<u64> {
     Ok(u64::from_be_bytes(raw.as_slice().try_into()?))
 }
 
-// The SDK regenerates its in-memory reverse capability index from these
-// persistent owner records. Bound that work for replay and fail closed if
-// ownership cannot be established in the supported range.
+// A hint only selects a point read. Check both owners on that same
+// capability, under the current state root and any pending writes.
+fn channel_owned(store: &impl Store, path: &str, index: u64) -> Result<bool> {
+    let Some(raw) = store.get(capability::STORE_KEY, &capability::owners_key(index))? else {
+        return Ok(false);
+    };
+    ensure!(
+        raw.len() <= osmosis_state::MAX_OWNER_BYTES,
+        "oversized capability record"
+    );
+    let owners: CapabilityOwners = decode(&raw)?;
+    let owns = |module: &str| {
+        owners
+            .owners
+            .iter()
+            .any(|o| o.module == module && o.name == path)
+    };
+    Ok(owns(PORT) && owns(STORE))
+}
+
 fn check_owners(store: &impl Store, channel: &str) -> Result<()> {
     let path = host::channel_capability_path(PORT, channel);
-    let end = u64_at(store, "capability", b"index")?.min(MAX_CAPABILITIES + 1);
-    for index in 1..end {
-        let key = [b"capability_index".as_slice(), &index.to_be_bytes()].concat();
-        let Some(raw) = store.get("capability", &key)? else {
-            continue;
-        };
-        let owners: CapabilityOwners = decode(&raw)?;
-        let owns = |module: &str| {
-            owners
-                .owners
-                .iter()
-                .any(|o| o.module == module && o.name == path)
-        };
-        if owns(PORT) && owns(STORE) {
+    let end = u64_at(store, capability::STORE_KEY, capability::KEY_INDEX)?;
+    if let Some(index) = store.transfer_capability_hint(&path)? {
+        ensure!(
+            index > 0 && index < end,
+            "invalid transfer capability index"
+        );
+        ensure!(
+            channel_owned(store, &path, index)?,
+            "channel ownership mismatch"
+        );
+        return Ok(());
+    }
+    // Point-proof readers cannot iterate the whole tree.
+    for index in 1..end.min(MAX_CAPABILITIES + 1) {
+        if channel_owned(store, &path, index)? {
             return Ok(());
         }
     }
@@ -340,6 +359,57 @@ mod tests {
             serde_json::from_str::<Callback>(r#"{"ibc_callback":"owner","forward":null}"#).is_err()
         );
         assert!(serde_json::from_str::<Callback>(r#"{"ibc_callback":"owner","other":1}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn capability_hint_never_substitutes_for_both_owners() -> Result<()> {
+        use celestia_proto::capability::v1::Owner;
+        use prost::Message as _;
+
+        struct Records {
+            hint: u64,
+            owners: CapabilityOwners,
+        }
+
+        impl Store for Records {
+            fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+                ensure!(store == capability::STORE_KEY, "unexpected store");
+                if key == capability::KEY_INDEX {
+                    return Ok(Some(111_190u64.to_be_bytes().to_vec()));
+                }
+                Ok((key == capability::owners_key(105_000)).then(|| self.owners.encode_to_vec()))
+            }
+
+            fn transfer_capability_hint(&self, _name: &str) -> Result<Option<u64>> {
+                Ok(Some(self.hint))
+            }
+        }
+        let channel = "channel-6994";
+        let path = host::channel_capability_path(PORT, channel);
+        let mut records = Records {
+            hint: 105_000,
+            owners: CapabilityOwners {
+                owners: ["ibc", "transfer"]
+                    .map(|module| Owner {
+                        module: module.to_owned(),
+                        name: path.clone(),
+                    })
+                    .into(),
+            },
+        };
+        check_owners(&records, channel)?;
+        for hint in [0, 104_999, 111_190, u64::MAX] {
+            records.hint = hint;
+            assert!(check_owners(&records, channel).is_err());
+        }
+        records.hint = 105_000;
+        assert!(check_owners(&records, "channel-6995").is_err());
+        records.owners.owners[0].name.push('0');
+        assert!(check_owners(&records, channel).is_err());
+        records.owners.owners[0].name = path;
+        records.owners.owners.pop();
+        assert!(check_owners(&records, channel).is_err());
         Ok(())
     }
 }

@@ -16,6 +16,9 @@ rocksdb = ["kvdb/rocksdb"]
 
 [dependencies]
 anyhow.workspace = true
+celestia-proto.workspace = true
+cosmos-sdk-capability.workspace = true
+prost.workspace = true
 cosmos-sdk-snapshots.workspace = true
 cosmos-sdk-version.workspace = true
 hex.workspace = true
@@ -25,7 +28,6 @@ multistore.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
-prost.workspace = true
 sha2.workspace = true
 snapshots.workspace = true
 tempfile.workspace = true

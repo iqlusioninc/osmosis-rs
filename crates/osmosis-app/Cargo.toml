@@ -12,9 +12,10 @@ publish.workspace = true
 workspace = true
 
 [features]
-wasm = ["dep:cosmos-sdk-proofs", "dep:cosmwasm-std", "dep:cosmwasm-vm", "dep:wasmer"]
+wasm = ["dep:cosmos-sdk-capability", "dep:cosmos-sdk-proofs", "dep:cosmwasm-std", "dep:cosmwasm-vm", "dep:wasmer"]
 
 [dependencies]
+cosmos-sdk-capability = { workspace = true, optional = true }
 cosmos-sdk-proofs = { workspace = true, optional = true }
 cosmos-sdk-types.workspace = true
 cosmos-sdk-math.workspace = true
