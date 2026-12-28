@@ -183,13 +183,13 @@ checksums in the restored state. The output path must be new. Keep enough
 disk space for both the input dump and the resulting database.
 
 The SDK reader in `celestia-rs` handles the format-3 framing and checks
-the compressed stream. The IAVL adapter from Gaia feeds the shared
+the compressed stream. The shared `cosmos-sdk-restore` adapter feeds the
 `cosmos-sdk-snapshots` importer. Osmosis supplies the SDK version from
 the v33 application, its store names, cache settings and trusted root.
 The importer checks both code inventories, the persisted commit and the
 working hash after reopening the staged database.
 
-For remote state, the Gaia follower checks the headers and provides
+For remote state, the shared CometBFT follower checks the headers and provides
 the CometBFT transport. Osmosis supplies its list of 39 stores and the
 app hash from the next verified header to `cosmos-sdk-query`. This
 library checks the ABCI response and uses `cosmos-sdk-proofs` for
@@ -468,17 +468,18 @@ Only use it to reproduce blocks already finalized by the chain.
 | `osmosis-state` | Store names, point and neighboring reads, snapshot import and guarded local commits |
 | `osmosis-app` | Pool math, fee logic and finalized block execution |
 
-The verifier uses [gaia-rs](https://github.com/iqlusioninc/gaia-rs) for RPC
-decoding, adjacent header and block verification, result checks and
-authenticated state reads. Its SDK verifier returns the checked operation
-so an ordered tick query uses neighbors from that same proof. Osmosis supplies its chain ID and trust settings. [celestia-rs](https://github.com/celestiaorg/celestia-rs) supplies
+The verifier uses [cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs)
+for RPC decoding, adjacent header and block verification, result checks and
+authenticated state reads. The query adapter returns the checked operation
+so an ordered tick query uses neighbors from that same proof. Osmosis supplies
+its chain ID and trust settings. [celestia-rs](https://github.com/celestiaorg/celestia-rs) supplies
 CometBFT types, light verification and SDK integer and decimal arithmetic.
 Application state and verification use one upstream Celestia revision.
 An explicit Cargo patch selects the [numeric adapter](https://github.com/celestiaorg/celestia-rs/pull/1185)
 using the same SDK revision as Osmosis. Client and packet keys come from the
 standalone [IBC helpers](https://github.com/celestiaorg/celestia-rs/pull/1183).
-The workspace patch keeps those helpers and both Gaia libraries on the same
-generated types without pulling in the Hub application registry.
+The workspace patches keep the IBC and snapshot helpers on the same
+generated types as the shared verifier and state importer.
 
 The offline checkpoints matched both `rpc.osmosis.zone` and
 `osmosis-rpc.publicnode.com` at capture.

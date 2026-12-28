@@ -1,7 +1,8 @@
 osmosis-rs
 Copyright 2026 iqlusion
 
-Block verification and RPC decoding use gaia-verify from iqlusioninc/gaia-rs
+Block verification and RPC decoding use cosmos-sdk-comet from
+iqlusioninc/cosmos-sdk-rs, originally gaia-verify from iqlusioninc/gaia-rs
 (Copyright 2026 iqlusion, Apache-2.0 OR MIT). Osmosis supplies its chain
 ID and trust policy.
 

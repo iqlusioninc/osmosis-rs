@@ -15,9 +15,9 @@ workspace = true
 ics23.workspace = true
 prost.workspace = true
 anyhow.workspace = true
+cosmos-sdk-comet.workspace = true
 cosmos-sdk-query.workspace = true
 ctypes.workspace = true
-gaia-verify.workspace = true
 osmosis-state.workspace = true
 
 [dev-dependencies]

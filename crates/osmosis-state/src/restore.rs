@@ -23,7 +23,7 @@ pub struct Restored {
 /// verified height + 1 header. Only publish the database after checking
 /// the entire snapshot, the app hash and the associated code files.
 pub fn restore(snapshot: &Path, height: i64, app_hash: &[u8], state: &Path) -> Result<Restored> {
-    let restored = gaia_state::restore_for_sdk(
+    let restored = cosmos_sdk_restore::restore_for_sdk(
         crate::SDK_VERSION,
         snapshot,
         height,

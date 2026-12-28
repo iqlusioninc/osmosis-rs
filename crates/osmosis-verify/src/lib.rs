@@ -1,6 +1,6 @@
 //! Verified Osmosis mainnet blocks and state queries.
 
-pub use gaia_verify::source;
+pub use cosmos_sdk_comet::source;
 pub mod chain;
 pub mod state;
 
