@@ -1,5 +1,8 @@
 //! Compare Rust execution with separate pre- and post-state proofs.
 
+#[path = "support/authz.rs"]
+mod authz;
+
 use anyhow::{Context as _, Result, ensure};
 use osmosis_app::{Store as _, bank, replay};
 use osmosis_verify::chain::{Config, Follower, Time, Verified};
@@ -25,7 +28,8 @@ impl Recording {
     }
 
     fn validator_proofs(self) -> Result<Self> {
-        self.proofs(include_str!("fixtures/validators-replay.json"))
+        self.proofs(include_str!("fixtures/authz-queues.json"))?
+            .proofs(include_str!("fixtures/validators-replay.json"))
     }
 
     fn proofs(mut self, bytes: &str) -> Result<Self> {
@@ -164,6 +168,24 @@ fn matches_transaction_response_and_every_proposed_write() -> Result<()> {
     assert!(transition.check_results(&wrong_limit).is_err());
     let after = State::new(&rpc, &next);
     check_writes(&transition.changes, &after, 31, 7, 10)
+}
+
+#[test]
+fn begin_block_requires_a_proof_of_the_first_authz_expiration() -> Result<()> {
+    let mut rpc = Recording::load()?;
+    let (block, _) = rpc.pair()?;
+    let path =
+        format!("/abci_query?path=%22/store/authz/key%22&data=0x02&height={HEIGHT}&prove=true");
+    rpc.0
+        .as_object_mut()
+        .context("expected recording")?
+        .remove(&path);
+    let parent = State::new(&rpc, &block);
+    let error = replay::execute(&parent, block.block(), block.previous_validators())
+        .err()
+        .context("replay skipped the authz expiration queue")?;
+    assert!(format!("{error:#}").contains("authz"));
+    Ok(())
 }
 
 #[test]
@@ -501,7 +523,11 @@ fn distributes_fees_over_the_previous_validator_set() -> Result<()> {
     let next = follower.advance(&rpc, now)?;
     assert_eq!(block.previous_validators().validators.len(), 30);
     let before = Before(&rpc, height);
-    let state = State::new(&before, &block);
+    let state = authz::NativeQueue::new(
+        &before,
+        &block,
+        include_str!("fixtures/authz-79270449.json"),
+    )?;
     let transition = replay::execute(&state, block.block(), block.previous_validators())?;
     transition.check_results(next.previous_results())?;
     let changes = &transition.changes;
@@ -530,7 +556,11 @@ fn withdraws_from_two_validators_in_message_order() -> Result<()> {
     let block = follower.advance(&rpc, now)?;
     let next = follower.advance(&rpc, now)?;
     let before = Before(&rpc, height);
-    let state = State::new(&before, &block);
+    let state = authz::NativeQueue::new(
+        &before,
+        &block,
+        include_str!("fixtures/authz-79271441.json"),
+    )?;
     let transition = replay::execute(&state, block.block(), block.previous_validators())?;
     // The signed results contain 70,220 and 59,044 uosmo in that order.
     // Prove both the credited bank balance net of fees and the two closed

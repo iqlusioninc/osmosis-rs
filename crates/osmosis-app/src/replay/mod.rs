@@ -5,6 +5,7 @@
 
 #[cfg(feature = "wasm")]
 mod alloy;
+mod authz;
 mod begin;
 #[cfg(feature = "wasm")]
 mod contracts;
