@@ -26,6 +26,9 @@ def collect(fixtures, name, parents, keys, interval):
     for height in parents:
         for key in keys:
             query(key, height)
+        # The historical keeper stops at the first absent record below
+        # the expired tail. Prove the gap in the 10,000-block window.
+        query(b"\x50" + (height - 10_000).to_bytes(8, "big"), height)
         if height == 79_260_989:
             # Execute two small synthetic requests over this parent and
             # check the history and pruning inputs for the next two blocks.

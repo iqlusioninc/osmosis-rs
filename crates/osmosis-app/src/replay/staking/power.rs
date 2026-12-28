@@ -226,10 +226,8 @@ pub(in crate::replay) fn refresh(
     );
     // SDK HistoricalInfo uses the consensus address (not the operator)
     // as the tie breaker for equal voting powers.
-    next.sort_by(|(a, _), (b, _)| {
-        b.voting_power
-            .cmp(&a.voting_power)
-            .then_with(|| a.address.cmp(&b.address))
+    cosmos_sdk_store::staking::sort_historical_validators(&mut next, |(v, _)| {
+        (v.voting_power, &v.address)
     });
     let (set, records) = next.into_iter().unzip::<_, _, Vec<_>, Vec<_>>();
     ensure!(

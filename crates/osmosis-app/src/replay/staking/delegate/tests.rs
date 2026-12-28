@@ -603,3 +603,50 @@ fn cancel_unbonding_rebonds_only_the_remaining_balance() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn history_retention_stops_at_a_gap_and_disabled_history_writes_no_header() -> Result<()> {
+    let Slashed { rpc, block, .. } = slashed_withdrawal()?;
+    let parent = State::new(&rpc, &block);
+    let header = &block.block().header;
+    let history =
+        |age: i64| keys::historical_info(crate::SDK_VERSION.store_layout(), header.height - age);
+    let mut params: Params = decode(&read(&parent, STORE, keys::PARAMS)?)?;
+    let previous = read(&parent, STORE, &history(1))?;
+    let mut overlay = Changes::default();
+    params.historical_entries = 2;
+    overlay.set(STORE, keys::PARAMS.to_vec(), params.encode_to_vec());
+    // A decrease in retention can expire more than one record in one block.
+    for age in [2, 3, 5] {
+        overlay.set(STORE, history(age), previous.clone());
+    }
+    overlay.remove(STORE, history(4));
+    let prior = overlay.overlay(&parent);
+    let mut writes = Changes::default();
+    begin::history(&prior, header, &mut writes)?;
+    assert_eq!(writes.iter().count(), 3);
+    assert!(writes.get(&prior, STORE, &history(0))?.is_some());
+    for age in [2, 3] {
+        assert!(writes.get(&prior, STORE, &history(age))?.is_none());
+    }
+    assert_eq!(
+        writes.get(&prior, STORE, &history(5))?,
+        Some(previous.clone())
+    );
+
+    // A disabled window starts its scan at the current height and never
+    // builds the validator set or creates an entry.
+    params.historical_entries = 0;
+    overlay.set(STORE, keys::PARAMS.to_vec(), params.encode_to_vec());
+    overlay.remove(STORE, history(0));
+    let mut disabled = Changes::default();
+    begin::history(&overlay.overlay(&parent), header, &mut disabled)?;
+    assert_eq!(disabled.iter().count(), 0);
+    // An unsupported later record must not expose partial pruning.
+    params.historical_entries = 2;
+    overlay.set(STORE, keys::PARAMS.to_vec(), params.encode_to_vec());
+    overlay.set(STORE, history(3), vec![255]);
+    assert!(begin::history(&overlay.overlay(&parent), header, &mut disabled).is_err());
+    assert_eq!(disabled.iter().count(), 0);
+    Ok(())
+}

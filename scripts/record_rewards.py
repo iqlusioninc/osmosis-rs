@@ -28,6 +28,7 @@ def main():
     validators = record.validators_at(HEIGHT)
     record_slashing.collect(HEIGHT, 1, lambda k, h: read("slashing", k, h), validators)
     read("staking", b"\x51")
+    read("staking", b"\x50" + (HEIGHT - 10_000).to_bytes(8, "big"))
     read("distribution", b"\x09")
     read("distribution", b"\x01", HEIGHT + 1)
 
