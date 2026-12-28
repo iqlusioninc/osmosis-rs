@@ -756,6 +756,13 @@ parser preserves that part of the name in the stored base denomination.
 The proof test checks all 401,589 units credited, the new supply and the
 acknowledgement.
 
+The local endpoint always belongs to the transfer module. A remote
+channel may bind a contract port. For receipts and acknowledgements the
+channel supplies the exact remote port and channel used in the proof
+key. At 79,260,414 a Juno Wasm contract sent 5,548,998 units of a CW20
+voucher from channel 47 to Osmosis channel 169. The fixture checks the
+receipt, the existing denomination trace and the acknowledgement.
+
 A return removes the source hop and transfers from the destination
 channel's escrow account. The module-wide total decreases without
 changing supply. A remaining voucher trace must already exist. A native

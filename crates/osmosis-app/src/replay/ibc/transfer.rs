@@ -335,10 +335,15 @@ pub(super) fn endpoint(
         "unsupported channel"
     );
     let cp = ch.counterparty.context("missing counterparty")?;
-    ensure!(
-        cp.port_id == PORT && !cp.channel_id.is_empty(),
-        "wrong counterparty"
-    );
+    for (kind, id) in [
+        (host::Identifier::Port, &cp.port_id),
+        (host::Identifier::Channel, &cp.channel_id),
+    ] {
+        ensure!(
+            IbcGo::V8.validate_identifier(kind, id.as_bytes()).is_ok(),
+            "invalid counterparty {kind:?} identifier"
+        );
+    }
     let [hop] = ch.connection_hops.as_slice() else {
         bail!("expected a single connection")
     };
