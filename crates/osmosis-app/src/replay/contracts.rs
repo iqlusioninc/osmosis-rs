@@ -466,10 +466,11 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
     ) -> Result<Vec<u8>> {
         use crate::pools::{self, Kind};
         let account = balances::address(sender)?;
-        path.settle(|input, leg, value, limit| {
+        let mut route = super::fee_shares::RouteFees::default();
+        path.settle(|input, leg, value, limit, last| {
             let hop = &leg.hop;
-            if leg.contract {
-                return self.swap_input(
+            let (output, fee) = if leg.contract {
+                self.swap_input(
                     sender,
                     hop,
                     Coin {
@@ -478,42 +479,54 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                     },
                     limit,
                     depth,
-                );
-            }
-            let mut delta = Changes::default();
-            let (prices, output) = {
-                let state = self.changes.overlay(self.store);
-                let quote = pools::quote(
-                    &state,
-                    hop.pool_id,
-                    input,
-                    &hop.token_out,
-                    value,
-                    Kind::ExactIn,
-                )
-                .map_err(|err| swaps::settlement_error(Kind::ExactIn, err))?;
-                let prices = swaps::apply_hop(
-                    &state,
-                    &mut delta,
-                    swaps::Trader {
-                        account: &account,
-                        time: self.header.time,
-                    },
-                    input,
-                    hop,
-                    &quote,
-                    Kind::ExactIn,
-                )?;
-                ensure!(
-                    quote.output() >= limit,
-                    swaps::MinimumOutput::native(&quote)
-                );
-                self.events
-                    .native(&delta.overlay(&state), sender, input, hop, &quote, &prices)?;
-                (prices, quote.output().clone())
+                )?
+            } else {
+                let mut delta = Changes::default();
+                let (prices, output, fee) = {
+                    let state = self.changes.overlay(self.store);
+                    let quote = pools::quote(
+                        &state,
+                        hop.pool_id,
+                        input,
+                        &hop.token_out,
+                        value,
+                        Kind::ExactIn,
+                    )
+                    .map_err(|err| swaps::settlement_error(Kind::ExactIn, err))?;
+                    let prices = swaps::apply_hop(
+                        &state,
+                        &mut delta,
+                        swaps::Trader {
+                            account: &account,
+                            time: self.header.time,
+                        },
+                        input,
+                        hop,
+                        &quote,
+                        Kind::ExactIn,
+                    )?;
+                    ensure!(
+                        quote.output() >= limit,
+                        swaps::MinimumOutput::native(&quote)
+                    );
+                    self.events.native(
+                        &delta.overlay(&state),
+                        sender,
+                        input,
+                        hop,
+                        &quote,
+                        &prices,
+                    )?;
+                    (prices, quote.output().clone(), quote.input().fee.clone())
+                };
+                self.touched.record(input, hop, prices);
+                self.changes.extend(delta);
+                (output, fee)
             };
-            self.touched.record(input, hop, prices);
-            self.changes.extend(delta);
+            route.charge(input, &fee)?;
+            if last {
+                std::mem::take(&mut route).accrue(self.store, self.changes, &hop.token_out)?;
+            }
             Ok(output)
         })
     }

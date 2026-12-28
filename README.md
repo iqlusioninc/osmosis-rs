@@ -47,6 +47,11 @@ different scaling factors, both trade directions and large reserve changes.
 Twelve multi-hop comparisons use the Go router, including a three-pool
 route that uses every native model.
 
+A signed transition at 79,261,677 covers taker fee sharing. Each swap
+route combines fees by token, applies direct agreements in preference to
+registered alloyed assets and rounds each accrual down separately. The
+test checks all four new records against the following header.
+
 The replay tests use parent state proofs to compute writes for blocks
 79,255,002, 79,255,337, 79,256,001 and 79,256,002. The bank transfer sets
 the sender’s key for the first time and credits a previously empty uosmo

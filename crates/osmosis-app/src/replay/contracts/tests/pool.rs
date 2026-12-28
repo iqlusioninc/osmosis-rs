@@ -320,7 +320,10 @@ fn exact_input_charges_the_fee_before_sudo_and_rolls_back_both_debits() -> Resul
         "{rejected:#}"
     );
     assert_eq!(writes.iter().count(), 0);
-    assert_eq!(run("uosmo", 2, &mut writes)?, Int::from_u64(3));
+    assert_eq!(
+        run("uosmo", 2, &mut writes)?,
+        (Int::from_u64(3), Int::from_u64(1))
+    );
     let after = writes.overlay(&store);
     assert_eq!(
         balances::balance(&after, TRADER, "uosmo")?,

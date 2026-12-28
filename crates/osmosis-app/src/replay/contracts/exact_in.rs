@@ -57,7 +57,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         input: Coin,
         minimum: &fees::Int,
         depth: usize,
-    ) -> Result<fees::Int> {
+    ) -> Result<(fees::Int, fees::Int)> {
         let id = hop.pool_id;
         let output = &hop.token_out;
         fees::validate_denom(output)?;
@@ -173,6 +173,6 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             &token.to_string(),
             &format!("{received}{output}"),
         )?;
-        Ok(received)
+        Ok((received, quote.fee))
     }
 }

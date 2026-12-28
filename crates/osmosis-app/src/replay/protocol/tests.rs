@@ -59,6 +59,10 @@ fn post_swap_profit_points_and_writes_match_signed_state() -> Result<()> {
         .extend(serde_json::from_str::<serde_json::Map<String, Value>>(
             include_str!("../../../../osmosis-verify/tests/fixtures/protocol-79255110.json"),
         )?);
+    rpc.0
+        .extend(serde_json::from_str::<serde_json::Map<String, Value>>(
+            include_str!("../../../../osmosis-verify/tests/fixtures/fee-share-inputs.json"),
+        )?);
     let anchor = hex::decode("95EE6B28C8EE82D05E12DEB5B5709AA43F7ACF140BA0BC8D63FA6FDEAE80CF83")?;
     let mut follower = Follower::new(&rpc, HEIGHT, &anchor, ChainConfig::default())?;
     let now = Time::from_unix(1_798_380_300, 0);

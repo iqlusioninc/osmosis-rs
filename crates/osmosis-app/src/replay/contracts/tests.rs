@@ -346,7 +346,7 @@ fn mixed_route(input: &[u64]) -> Result<swaps::ContractInput> {
 #[test]
 fn a_single_contract_pool_keeps_its_input_and_minimum() -> Result<()> {
     let path = mixed_route(&[3497])?;
-    let output = path.settle(|input, leg, amount, minimum| {
+    let output = path.settle(|input, leg, amount, minimum, _| {
         assert!(leg.contract);
         assert_eq!(leg.hop.pool_id, 3497);
         assert_eq!(input, INPUT);
@@ -364,7 +364,7 @@ fn mixed_routes_forward_the_actual_output_and_apply_the_minimum_last() -> Result
     for ids in [[3497, 3505], [3505, 3497]] {
         let path = mixed_route(&ids)?;
         let mut visited = vec![];
-        let result = path.settle(|input, leg, amount, minimum| {
+        let result = path.settle(|input, leg, amount, minimum, _| {
             assert_eq!(leg.contract, leg.hop.pool_id == 3497);
             visited.push(leg.hop.pool_id);
             if visited.len() == 1 {

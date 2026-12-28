@@ -21,6 +21,7 @@ def keys():
         yield "gamm", b"\x02" + pool.to_bytes(8, "big")
     for denom in (TOKEN, HOP, OUTPUT):
         yield "gamm", b"\x03" + denom.encode()
+        yield "poolmanager", b"\x0b|" + denom.encode()
     for token_in, token_out in ((TOKEN, HOP), (HOP, OUTPUT)):
         yield "poolmanager", f"\x04|{token_in}|{token_out}".encode()
         yield "protorev", b"\x02\x02uosmo|" + token_in.encode()

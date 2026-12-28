@@ -7,6 +7,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
+use super::fee_shares::RouteFees;
 use super::{Any, Coin, amount, balances, decode, protocol::Swap, read, twap::Prices};
 use crate::fees::Int;
 use crate::pools::{self, Estimate, Hop, Kind};
@@ -372,7 +373,7 @@ impl ContractInput {
     /// even if the message carries just one path.
     pub(super) fn settle(
         self,
-        mut execute: impl FnMut(&str, &InputLeg, &Int, &Int) -> Result<Int>,
+        mut execute: impl FnMut(&str, &InputLeg, &Int, &Int, bool) -> Result<Int>,
     ) -> Result<Vec<u8>> {
         let mut total = Int::zero();
         let one = Int::from_u64(1);
@@ -390,7 +391,7 @@ impl ContractInput {
                 } else {
                     &one
                 };
-                value = execute(denom, leg, &value, limit)?;
+                value = execute(denom, leg, &value, limit, i + 1 == path.legs.len())?;
                 ensure!(&value >= limit, MinimumOutput::UncheckedReturn);
                 denom = &leg.hop.token_out;
             }
@@ -532,6 +533,7 @@ impl Trade {
         let mut minimum = MinimumOutput::Split;
         for path in &trade.paths {
             let (mut input, hops) = path.trading_order(&trade.denom, kind)?;
+            let mut fees = RouteFees::default();
             let mut specified = amount(&path.specified)?;
             // RouteExactAmountIn quotes each hop on the state left by
             // its predecessor. Only exact outputs are planned backwards.
@@ -585,11 +587,13 @@ impl Trade {
                     kind,
                 )
                 .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
+                fees.charge(input, &quote.input().fee)?;
                 observe(input, hop, &quote, &prices, &step)?;
                 activity.record(input, hop, prices);
                 changes.extend(step);
                 input = &hop.token_out;
             }
+            fees.accrue(store, changes, input)?;
             total = total.checked_add(&specified)?;
         }
         trade.check_limit(kind, &total, minimum)?;
@@ -878,7 +882,7 @@ mod tests {
             split: true,
         };
         let mut visited = vec![];
-        let data = trade(12).settle(|from, leg, value, limit| {
+        let data = trade(12).settle(|from, leg, value, limit, _| {
             visited.push(leg.hop.pool_id);
             if leg.contract {
                 assert_eq!(from, "uion");
@@ -895,7 +899,7 @@ mod tests {
         })?;
         assert_eq!(visited, [3497, 1319, 3497, 3536]);
         assert_eq!(data, b"12".to_vec().encode_to_vec());
-        let failed = trade(13).settle(|_, _, value, _| Ok(value.clone()));
+        let failed = trade(13).settle(|_, _, value, _, _| Ok(value.clone()));
         assert!(failed.is_err_and(|e| e.downcast_ref() == Some(&MinimumOutput::Split)));
         Ok(())
     }
