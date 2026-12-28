@@ -861,8 +861,13 @@ The contract test models the absent bank send override for ATOM because
 its proof also has an empty neighboring index. Full database replay reads
 the override directly.
 
-On an open, unordered ICS-20 channel with zero connection delay, replay
-can also receive a voucher on an existing denomination trace. It checks
+On an open, unordered ICS-20 channel, replay can receive a voucher on
+an existing denomination trace. Receipts and acknowledgements on delayed
+connections use the local processing time and height for the exact client
+and proof height. Both delays must have elapsed before replay checks the
+proof. The block delay rounds up using the connection parameters.
+
+For an incoming voucher, replay checks
 the packet commitment against the updated Tendermint client root using
 the shared SDK proof verifier. An empty memo or plain Axelar type-2
 metadata delivers the voucher directly to the receiver. At 79,255,722 the

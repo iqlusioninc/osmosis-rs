@@ -1,5 +1,5 @@
 //! Authenticate unordered ICS-20 packets against a local Tendermint
-//! client. Only open channels with zero connection delay are supported.
+//! client. Check the connection delay before verifying the proof.
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::ibc::core::{
@@ -21,6 +21,64 @@ pub(in crate::replay) const SUCCESS: &[u8] = br#"{"result":"AQ=="}"#;
 enum Evidence<'a> {
     Packet(&'a [u8]),
     Acknowledgement { proof: &'a [u8], data: &'a [u8] },
+}
+
+/// Read processing metadata at the same client height as the packet proof.
+/// The local revision comes from osmosis-1, independently of that height.
+fn verify_delay(
+    store: &impl Store,
+    header: &Header,
+    id: &str,
+    proof: &Height,
+    nanos: u64,
+) -> Result<()> {
+    use celestia_proto::ibc::core::connection::v1::Params;
+    use cosmos_sdk_ibc::tendermint::{Delay, DelayError};
+
+    if nanos == 0 {
+        return Ok(());
+    }
+    ensure!(header.chain_id == "osmosis-1", "wrong delay host chain");
+    let params: Params = super::decode(&read(store, STORE, host::CONNECTION_PARAMS_KEY)?)?;
+    let delay = Delay::from_connection(nanos, params.max_expected_time_per_block);
+    let keys = super::keys(id, wire_height(proof));
+    let now = u64::try_from(header.time.unix_nanos())?;
+    delay
+        .verify(
+            &mut (),
+            now,
+            |()| {
+                let Some(raw) = store.get(STORE, &keys.time)? else {
+                    return Ok(None);
+                };
+                let bytes = raw
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("invalid processed time"))?;
+                Ok(Some(u64::from_be_bytes(bytes)))
+            },
+            |()| {
+                let Some(raw) = store.get(STORE, &keys.height)? else {
+                    return Ok(None);
+                };
+                Ok(Some(
+                    std::str::from_utf8(&raw)?
+                        .parse()
+                        .context("invalid processed height")?,
+                ))
+            },
+            |_| Ok(super::WireHeight::new(1, u64::try_from(header.height)?)),
+        )
+        .map_err(|error: DelayError<anyhow::Error>| match error {
+            DelayError::Source(error) => error,
+            DelayError::MissingTime => anyhow::anyhow!("missing processed time"),
+            DelayError::MissingHeight => anyhow::anyhow!("missing processed height"),
+            DelayError::Time { current, required } => {
+                anyhow::anyhow!("IBC time delay requires {required}, current time {current}")
+            }
+            DelayError::Height { current, required } => {
+                anyhow::anyhow!("IBC block delay requires {required}, current height {current}")
+            }
+        })
 }
 
 fn verify(
@@ -86,10 +144,6 @@ fn verify(
             proof,
         ),
     };
-    ensure!(
-        connection.delay_period == 0,
-        "delayed IBC connection unsupported"
-    );
     let prefix = connection
         .counterparty
         .and_then(|cp| cp.prefix)
@@ -106,6 +160,7 @@ fn verify(
             && wire_height(proof_height) <= wire_height(&client.latest),
         "invalid proof height"
     );
+    verify_delay(store, header, id, proof_height, connection.delay_period)?;
     let state = Consensus::load(
         store,
         &host::full_consensus_state_key(id, wire_height(proof_height)),

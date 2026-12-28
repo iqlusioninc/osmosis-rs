@@ -549,3 +549,86 @@ fn a_direct_memo_must_not_hide_a_routing_instruction() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn delayed_receipt_requires_time_height_and_the_original_proof() -> Result<()> {
+    use celestia_proto::ibc::core::connection::v1::{ConnectionEnd, Params as ConnectionParams};
+    use cosmos_sdk_ibc::{Height as ClientHeight, host, tendermint};
+
+    let [state, ..] = cases()?;
+    let header = state.header();
+    let now = u64::try_from(header.time.unix_nanos())?;
+    let here = u64::try_from(header.height)?;
+    let msg: MsgRecvPacket = state.message(relay::RECV)?;
+    let height = msg.proof_height.context("missing proof height")?;
+    let proof = ClientHeight::new(height.revision_number, height.revision_height);
+    let key = host::connection_key("connection-2241");
+    let mut connection: ConnectionEnd = decode(&read(&state, "ibc", &key)?)?;
+    connection.delay_period = 11;
+    let time_key = tendermint::client_key(
+        &connection.client_id,
+        &tendermint::processed_time_key(proof),
+    );
+    let height_key = tendermint::client_key(
+        &connection.client_id,
+        &tendermint::processed_height_key(proof),
+    );
+    let mut metadata = Changes::default();
+    metadata.set("ibc", key, connection.encode_to_vec());
+    let params = |expected| {
+        ConnectionParams {
+            max_expected_time_per_block: expected,
+        }
+        .encode_to_vec()
+    };
+    metadata.set("ibc", host::CONNECTION_PARAMS_KEY.to_vec(), params(5));
+    let receive = |changes: &Changes, input: &MsgRecvPacket| {
+        let mut writes = Changes::default();
+        let result = relay::receive(
+            &changes.overlay(&state),
+            &header,
+            &input.signer,
+            input.clone(),
+            &mut writes,
+        );
+        if result.is_err() {
+            assert_eq!(writes.iter().count(), 0);
+        }
+        result
+    };
+
+    let rejected = |state: &Changes, reason: &str| {
+        assert!(receive(state, &msg).is_err_and(|e| e.to_string().contains(reason)));
+    };
+    metadata.remove("ibc", time_key.clone());
+    metadata.remove("ibc", height_key.clone());
+    rejected(&metadata, "processed time");
+    metadata.set("ibc", time_key.clone(), (now - 10).to_be_bytes().to_vec());
+    rejected(&metadata, "time delay");
+    metadata.set("ibc", time_key.clone(), (now - 11).to_be_bytes().to_vec());
+    rejected(&metadata, "processed height");
+    metadata.set("ibc", height_key.clone(), b"1-+2".to_vec());
+    assert!(receive(&metadata, &msg).is_err());
+    metadata.set(
+        "ibc",
+        height_key.clone(),
+        format!("1-{}", here - 2).into_bytes(),
+    );
+    rejected(&metadata, "block delay");
+    metadata.set(
+        "ibc",
+        height_key.clone(),
+        format!("1-{}", here - 3).into_bytes(),
+    );
+    assert!(receive(&metadata, &msg)?.is_some());
+    let mut bad = msg.clone();
+    bad.proof_commitment.clear();
+    assert!(receive(&metadata, &bad).is_err());
+
+    metadata.set("ibc", host::CONNECTION_PARAMS_KEY.to_vec(), params(0));
+    metadata.remove("ibc", height_key);
+    assert!(receive(&metadata, &msg)?.is_some());
+    metadata.set("ibc", time_key, vec![0]);
+    assert!(receive(&metadata, &msg).is_err());
+    Ok(())
+}
