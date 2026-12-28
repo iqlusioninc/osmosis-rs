@@ -660,3 +660,59 @@ fn bank_replies_report_only_the_dispatched_messages() -> Result<()> {
     assert!(format!("{denied:#}").contains("sends disabled"));
     Ok(())
 }
+
+// Direct MsgExecuteContract calls may attach funds to a pool account.
+// This path must not turn ordinary bank recipients into modules.
+#[test]
+fn direct_funds_reach_only_a_registered_pool_contract() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let fixture = pool(dir.path())?;
+    let parent = fixture.overlay(&Empty);
+    let addr = balances::address(ADAPTER)?;
+    assert!(tx::existing_recipient(&parent, &addr).is_err());
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 79_263_104,
+        time: ctypes::Time::from_unix(1_798_380_000, 0),
+        ..Default::default()
+    };
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let mut run = |model: &Changes, writes: &mut Changes| -> Result<()> {
+        let store = model.overlay(&parent);
+        let mut activity = swaps::Activity::default();
+        let mut dispatch = Dispatch::new(&store, writes, &mut vm, 0, &header, &mut activity);
+        dispatch.attach_funds(TRADER, ADAPTER, &[Funds::new(7u128, "ucash")])
+    };
+    let mut writes = Changes::default();
+    run(&Changes::default(), &mut writes)?;
+    let after = writes.overlay(&parent);
+    assert_eq!(
+        balances::balance(&after, TRADER, "ucash")?,
+        Int::from_u64(13)
+    );
+    assert_eq!(
+        balances::balance(&after, ADAPTER, "ucash")?,
+        Int::from_u64(7)
+    );
+    assert!(writes.iter().all(|(name, _, _)| name == "bank"));
+
+    let mut missing = Changes::default();
+    missing.remove("wasm", cosmos_sdk_store::wasmd::contract_key(&addr));
+    let mut rejected = Changes::default();
+    assert!(run(&missing, &mut rejected).is_err());
+    assert_eq!(rejected.iter().count(), 0);
+
+    let mut privileged = Changes::default();
+    let key = cosmos_sdk_store::auth::account_key(&addr);
+    let wrapper: crate::replay::Any = decode(&read(&parent, "acc", &key)?)?;
+    let mut module: ModuleAccount = decode(&wrapper.value)?;
+    module.permissions.push("minter".into());
+    privileged.set(
+        "acc",
+        key,
+        celestia_proto::Any::pack(&module).encode_to_vec(),
+    );
+    assert!(run(&privileged, &mut rejected).is_err());
+    assert_eq!(rejected.iter().count(), 0);
+    Ok(())
+}

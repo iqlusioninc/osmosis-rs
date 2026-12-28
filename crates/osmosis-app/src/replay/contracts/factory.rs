@@ -3,10 +3,7 @@
 //! creator in the denomination.
 
 use anyhow::{Context as _, Result, ensure};
-use celestia_proto::cosmos::{
-    auth::v1beta1::{BaseAccount, ModuleAccount},
-    bank::v1beta1::Metadata,
-};
+use celestia_proto::cosmos::{auth::v1beta1::ModuleAccount, bank::v1beta1::Metadata};
 use cosmos_sdk_store::{auth, bank, tokenfactory as keys};
 use osmosis_state::{Changes, Store};
 use prost::Message;
@@ -61,17 +58,11 @@ fn module(store: &impl Store, permission: &str) -> Result<[u8; 20]> {
 // A transmuter has a self-named module account. A vault has a BaseAccount.
 fn burner(store: &impl Store, sender: &str, address: &[u8]) -> Result<()> {
     ensure!(address.len() == 32, "expected Wasm contract burner");
-    let wrapper: Any = decode(&read(store, "acc", &auth::account_key(address))?)?;
-    if wrapper.type_url == "/cosmos.auth.v1beta1.BaseAccount" {
-        let base: BaseAccount = decode(&wrapper.value)?;
-        ensure!(
-            base.address == sender && base.pub_key.is_none() && base.sequence == 0,
-            "invalid contract base account"
-        );
-    } else {
-        super::check_pool_account(&wrapper, sender)?;
-    }
-    crate::wasm::contract_code_id(store, address)?;
+    let base = super::contract_account(store, sender, address)?;
+    ensure!(
+        base.pub_key.is_none() && base.sequence == 0,
+        "invalid contract base account"
+    );
     Ok(())
 }
 
