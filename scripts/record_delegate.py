@@ -16,6 +16,7 @@ CONSENSUS = bytes.fromhex("72b1489efb57a680577a838a5baaebe162a7c802")
 def main():
     record.HEIGHT, record.HASH = HEIGHT, HASH
     record.record_chain(count=3)
+    record.memo_params()
     operator = b"\x14" + OPERATOR
     delegator = b"\x14" + DELEGATOR
     record.query("distribution", b"\x03" + delegator)

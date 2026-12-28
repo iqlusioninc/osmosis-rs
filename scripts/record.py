@@ -40,6 +40,11 @@ def query(store, key, height=None):
     return response
 
 
+def memo_params():
+    """The v33 ante handler reads x/auth parameters for a nonempty memo."""
+    query("acc", b"\x00")
+
+
 def account_index(number, height):
     """Record the unique index rewritten by x/auth on every sequence change."""
     query("acc", b"accountNumber" + number.to_bytes(8, "big"), height)
@@ -188,6 +193,7 @@ def record_swaps():
 
 
 def record_replay():
+    memo_params()
     # Additional input and comparison proofs for the swap in 79,255,002.
     # Keep them separate from the smaller single-pool recording.
     token = b"ibc/E6931F78057F7CC5DA0FD6CEF82FF39373A6E0452BF1FD76910B93292CF356C1"

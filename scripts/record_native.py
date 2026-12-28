@@ -33,6 +33,7 @@ def history(height):
 def main():
     record.HEIGHT, record.HASH = HEIGHT, HASH
     record.record_chain(len(BLOCKS) + 1)
+    record.memo_params()
     parent = {
         ("downtimedetector", b"last_block_timestamp"),
         ("staking", history(HEIGHT)),

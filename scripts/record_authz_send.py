@@ -11,6 +11,7 @@ def main():
     record.HEIGHT = 79_257_817
     record.HASH = "48C716BB792E72F57CBB132C4234E0582D820B6610B959FCEE52843A70276953"
     record.record_chain(count=2)
+    record.memo_params()
     owner = bytes.fromhex("262f1b5b74c3a9e752dbfd18c1ec5cce44c20fe1")
     delegate = bytes.fromhex("d110f95ac9d3a9641ad6179f6491a7134853eb27")
     grant = b"\x01\x14" + owner + b"\x14" + delegate + b"/cosmos.bank.v1beta1.MsgSend"

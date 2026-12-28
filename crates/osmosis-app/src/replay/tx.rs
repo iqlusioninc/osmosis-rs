@@ -13,6 +13,7 @@ const MAX_TX_BYTES: usize = 128 * 1024;
 
 use anyhow::{Context as _, Result, ensure};
 use cosmos_sdk_store::{auth, wasmd};
+use cosmos_sdk_types::tx::{Phase, Rules};
 use ctypes::Header;
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
@@ -286,10 +287,9 @@ fn envelope(bytes: &[u8], height: i64) -> Result<Envelope> {
         (1..=8).contains(&body.messages.len()),
         "expected one to eight messages"
     );
-    ensure!(
-        body.timeout == 0 || body.timeout >= u64::try_from(height)?,
-        "transaction expired"
-    );
+    Rules::for_sdk(crate::SDK_VERSION)
+        .check_height(Phase::Deliver, height, body.timeout)
+        .context("transaction expired")?;
     let [signer]: [Signer; 1] = auth
         .signers
         .try_into()
@@ -333,6 +333,14 @@ fn admit(
         mode,
         fee,
     } = envelope(bytes, header.height)?;
+    let rules = Rules::for_sdk(crate::SDK_VERSION);
+    if let Some(err) = rules.memo_excess(body.memo.len(), || -> Result<_> {
+        let raw = read(store, "acc", auth::PARAMS)?;
+        let params: celestia_proto::cosmos::auth::v1beta1::Params = decode(&raw)?;
+        Ok(params.max_memo_characters)
+    })? {
+        return Err(err.into());
+    }
     let mut account = base_account(store, &address)?;
     ensure!(account.sequence == sequence, "account sequence mismatch");
     #[cfg(feature = "wasm")]

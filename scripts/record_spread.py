@@ -13,6 +13,7 @@ def capture(height, root, pool, ids, ticks, owner, rewards, denom):
     record.HEIGHT, record.HASH = height, root
     record.RESULTS.clear()
     record.record_chain(count=2)
+    record.memo_params()
     owner, rewards = bytes.fromhex(owner), bytes.fromhex(rewards)
     record.query("acc", b"\x01" + owner)
     fee_collector = hashlib.sha256(b"fee_collector").digest()[:20]
