@@ -118,8 +118,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         Ok(data.encode_to_vec())
     }
 
-    fn send(&mut self, from: &str, to: &str, funds: &[Funds]) -> Result<()> {
-        ensure!((1..=MAX_FUNDS).contains(&funds.len()), "invalid coin count");
+    fn payment_event(&mut self, from: &str, to: &str, funds: &[Funds]) -> Result<()> {
         self.events.transfer(
             from,
             to,
@@ -128,7 +127,13 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join(","),
-        )?;
+        )
+    }
+
+    // Attached funds target a deployed contract, whose account already exists.
+    fn attach_funds(&mut self, from: &str, to: &str, funds: &[Funds]) -> Result<()> {
+        ensure!((1..=MAX_FUNDS).contains(&funds.len()), "invalid coin count");
+        self.payment_event(from, to, funds)?;
         let from = balances::address(from)?;
         let to = balances::address(to)?;
         tx::existing_recipient(&self.changes.overlay(self.store), &to)?;
@@ -150,11 +155,27 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             return Ok(());
         }
         ensure!(amount.len() <= MAX_FUNDS, "invalid coin count");
-        send::check_contract_denoms(
+        let msg = send::Send {
+            from: sender.to_owned(),
+            to: to.to_owned(),
+            coins: amount
+                .iter()
+                .map(|coin| Coin {
+                    denom: coin.denom.clone(),
+                    amount: coin.amount.to_string().into_bytes(),
+                })
+                .collect(),
+        };
+        let mut writes = Changes::default();
+        send::pay(
             &self.changes.overlay(self.store),
-            amount.iter().map(|coin| coin.denom.as_str()),
+            &balances::address(sender)?,
+            &msg,
+            &mut writes,
         )?;
-        self.send(sender, to, amount)
+        self.payment_event(sender, to, amount)?;
+        self.changes.extend(writes);
+        Ok(())
     }
 
     fn execute(
@@ -167,7 +188,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
     ) -> Result<Vec<u8>> {
         let _: serde_json::Value = serde_json::from_slice(msg).context("invalid contract JSON")?;
         if !funds.is_empty() {
-            self.send(sender, contract, &funds)?;
+            self.attach_funds(sender, contract, &funds)?;
         }
         self.call(
             contract,

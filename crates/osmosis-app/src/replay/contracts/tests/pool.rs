@@ -376,6 +376,84 @@ fn the_v33_pool_model_only_queries_the_spread_factor() -> Result<()> {
     Ok(())
 }
 
+// The Wasm swap payout at 79,259,256 created this account. Model only
+// that leg in two payments to exercise the pending account and index.
+#[test]
+fn contract_payout_allocates_the_new_recipient_once() -> Result<()> {
+    use celestia_proto::cosmos::bank::v1beta1::Params;
+    use cosmos_sdk_store::{auth, bank};
+    const NEXT: u64 = 4_735_540;
+    const FROM: &str = "osmo10a3k4hvk37cc4hnxctw4p95fhscd2z6h2rmx0aukc6rm8u9qqx9smfsh7u";
+    const TO: &str = "osmo1sx3d5efvxsvxmrjw4ajqjnxqrc9rjrq2s85mm4";
+    let number = auth::next_number_key(crate::SDK_VERSION);
+    let mut state = Changes::default();
+    state.set("acc", number.to_vec(), NEXT.to_be_bytes().to_vec());
+    state.set(
+        "bank",
+        bank::PARAMS.to_vec(),
+        Params {
+            default_send_enabled: true,
+            ..Default::default()
+        }
+        .encode_to_vec(),
+    );
+    balances::adjust(
+        &Empty,
+        &mut state,
+        &balances::address(FROM)?,
+        "uosmo",
+        &Int::from_u64(819_195_715),
+    )?;
+    let store = state.overlay(&Empty);
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 79_259_256,
+        time: ctypes::Time::from_unix(1_798_380_000, 0),
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir()?;
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let mut activity = swaps::Activity::default();
+    let payment = |amount: u128| {
+        CosmosMsg::Bank(BankMsg::Send {
+            to_address: TO.into(),
+            amount: vec![Funds::new(amount, "uosmo")],
+        })
+    };
+    let mut collision = Changes::default();
+    collision.set("acc", auth::number_key(NEXT), vec![0; 20]);
+    let mut refused = Dispatch::new(&store, &mut collision, &mut vm, 0, &header, &mut activity);
+    let err = refused
+        .message(FROM, payment(819_195_715), 1)
+        .err()
+        .context("accepted an occupied account number")?;
+    assert!(err.to_string().contains("already allocated"), "{err}");
+    assert_eq!(collision.iter().count(), 1);
+    let mut writes = Changes::default();
+    let mut dispatch = Dispatch::new(&store, &mut writes, &mut vm, 0, &header, &mut activity);
+    dispatch.message(FROM, payment(819_195_714), 1)?;
+    dispatch.message(FROM, payment(1), 1)?;
+    let after = writes.overlay(&store);
+    let address = balances::address(TO)?;
+    let recipient = BaseAccount {
+        address: TO.into(),
+        account_number: NEXT,
+        ..Default::default()
+    };
+    assert_eq!(
+        read(&after, "acc", &auth::account_key(&address))?,
+        celestia_proto::Any::pack(&recipient).encode_to_vec()
+    );
+    assert_eq!(read(&after, "acc", &auth::number_key(NEXT))?, address);
+    assert_eq!(read(&after, "acc", number)?, (NEXT + 1).to_be_bytes());
+    assert_eq!(
+        balances::balance(&after, TO, "uosmo")?,
+        Int::from_u64(819_195_715)
+    );
+    assert_eq!(balances::balance(&after, FROM, "uosmo")?, Int::zero());
+    Ok(())
+}
+
 #[test]
 fn a_contract_send_debits_only_the_contract_and_obeys_bank_policy() -> Result<()> {
     use crate::replay::send::{MSG_SEND, Send};
