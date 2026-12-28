@@ -23,6 +23,7 @@ use crate::wasm::Runtime;
 
 pub(super) use authz::EXEC;
 pub(super) use exact_out::SwapResult;
+pub(super) use ibc::RateLimitExceeded;
 pub(super) use packets::Outcome;
 
 const MAX_DEPTH: usize = 8;
@@ -317,7 +318,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         };
         let reply = if let Some(msg) = ibc::parse(contract, &sub.msg)? {
             ensure!(depth < MAX_DEPTH, "transfer exceeds contract call depth");
-            let sent = self.transfer(contract, &msg)?;
+            let sent = self.transfer(contract, &msg).map_err(child_error)?;
             wants_reply.then(|| ibc::success(sub.id, sub.payload, sent))
         } else if wants_reply {
             ensure!(depth < MAX_DEPTH, "reply exceeds contract call depth");
