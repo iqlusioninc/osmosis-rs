@@ -386,8 +386,15 @@ completion. Validator self-delegation is unsupported. The withdrawal at
 79,260,990 moved 179,796,874 uosmo and reduced the validator's power by
 180. Both the result and the app hash matched the signed successor after
 37 writes. Two withdrawals at the same height and completion time share
-one record entry. Each still
-advances the ID counter and appends a queue pair.
+one record entry. Each still advances the ID counter and appends a
+queue pair.
+
+A cancellation can restore all or part of an unbonding delegation to
+the same active validator. Replay uses the shared SDK to select the
+first entry at the requested height and preserve any slash. It moves
+tokens between the staking pools, settles rewards and leaves the time
+queue and operation IDs intact. A synthetic case over the signed
+79,260,989 parent restores 901 of 1,000 uosmo after a 99 uosmo slash.
 
 Every 50th block distributes accumulated fees using the prior validator
 set, including absent voters. Replay uses the shared SDK decimal coin

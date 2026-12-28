@@ -34,12 +34,7 @@ struct Withdrawal {
 }
 
 impl Withdrawal {
-    fn load(
-        store: &impl Store,
-        sender: &tx::Authenticated,
-        position: &Position,
-        params: &Params,
-    ) -> Result<Self> {
+    fn load(store: &impl Store, sender: &tx::Authenticated, position: &Position) -> Result<Self> {
         let owner = length_prefixed(&sender.address)?;
         let op = length_prefixed(&position.operator)?;
         let primary = keys::unbonding(&owner, &op);
@@ -60,11 +55,6 @@ impl Withdrawal {
                 entries: Vec::new(),
             }
         };
-        // Go checks the entry count even when the new amount could merge.
-        ensure!(
-            record.entries.len() < usize::try_from(params.max_entries)?,
-            "too many unbondings"
-        );
         Ok(Self {
             primary,
             reverse: keys::unbonding_by_validator(&owner, &op),
@@ -190,7 +180,13 @@ pub(in crate::replay) fn undelegate(
     let inactive =
         source.validator.status == BondStatus::Unbonded as i32 && source.validator.jailed;
     ensure!(bonded || inactive, "unsupported unbonding validator status");
-    let withdrawal = Withdrawal::load(store, sender, &source, &params)?;
+    let withdrawal = Withdrawal::load(store, sender, &source)?;
+    // The limit applies even when the new amount could merge. A cancellation
+    // can reduce an existing entry at the limit.
+    ensure!(
+        withdrawal.record.entries.len() < usize::try_from(params.max_entries)?,
+        "too many unbondings"
+    );
     let end = completion(header.time, &params)?;
     let mut staged = Changes::default();
     let payout = source.redeem(store, &mut staged, header.height, sender, &value)?;
@@ -214,4 +210,81 @@ pub(in crate::replay) fn undelegate(
         }),
     }
     .encode_to_vec())
+}
+
+/// Rebond into the same active validator without debiting the account.
+/// The Go keeper leaves the time queue and operation ID indexes in place.
+pub(in crate::replay) fn cancel(
+    store: &impl OrderedStore,
+    header: &Header,
+    sender: &tx::Authenticated,
+    bytes: &[u8],
+    changes: &mut Changes,
+) -> Result<Vec<u8>> {
+    use cosmos_sdk_coins::staking::{Cancellation, UnbondingEntry, cancel_unbonding};
+    let msg: MsgCancelUnbondingDelegation = decode(bytes)?;
+    let (value, _) = request(store, sender, &msg.delegator_address, msg.amount)?;
+    let position = Position::load(store, sender, &msg.validator_address)?;
+    let mut withdrawal = Withdrawal::load(store, sender, &position)?;
+    let entries = &mut withdrawal.record.entries;
+    let amounts = entries
+        .iter()
+        .map(|e| -> Result<_> {
+            let time = e
+                .completion_time
+                .as_ref()
+                .context("missing unbonding completion time")?;
+            Ok((
+                amount(e.initial_balance.as_bytes())?,
+                amount(e.balance.as_bytes())?,
+                unix_nanos(time.seconds, time.nanos),
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let current = entries
+        .iter()
+        .zip(&amounts)
+        .map(|(entry, (initial, balance, end))| UnbondingEntry {
+            creation_height: entry.creation_height,
+            completion_ns: *end,
+            initial_balance: initial,
+            balance,
+        });
+    let change = cancel_unbonding(
+        current,
+        msg.creation_height,
+        &value,
+        unix_nanos(header.time.seconds, header.time.nanos),
+    )?;
+    let mut staged = Changes::default();
+    position.bond(
+        store,
+        &mut staged,
+        header.height,
+        sender,
+        &balances::module("not_bonded_tokens_pool"),
+        &value,
+    )?;
+    match change {
+        Cancellation::Remove { index } => {
+            entries.remove(index);
+        }
+        Cancellation::Reduce {
+            index,
+            initial_balance,
+            balance,
+        } => {
+            entries[index].initial_balance = initial_balance.to_string();
+            entries[index].balance = balance.to_string();
+        }
+    }
+    if entries.is_empty() {
+        staged.remove(STORE, withdrawal.primary);
+        staged.remove(STORE, withdrawal.reverse);
+    } else {
+        staged.set(STORE, withdrawal.primary, withdrawal.record.encode_to_vec());
+        staged.set(STORE, withdrawal.reverse, Vec::new());
+    }
+    changes.extend(staged);
+    Ok(Vec::new())
 }

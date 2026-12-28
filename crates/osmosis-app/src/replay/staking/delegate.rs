@@ -3,7 +3,8 @@
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::staking::v1beta1::{
-    BondStatus, Delegation, MsgBeginRedelegate, MsgDelegate, MsgUndelegate, Params, Validator,
+    BondStatus, Delegation, MsgBeginRedelegate, MsgCancelUnbondingDelegation, MsgDelegate,
+    MsgUndelegate, Params, Validator,
 };
 use cosmos_sdk_coins::{distribution::Trigger, staking::ExchangeRate};
 use cosmos_sdk_math::{Int, LegacyDec};
@@ -19,11 +20,12 @@ use crate::replay::{amount, balances, decode, read, tx};
 mod redeem;
 mod unbond;
 pub(in crate::replay) use redeem::redelegate;
-pub(in crate::replay) use unbond::undelegate;
+pub(in crate::replay) use unbond::{cancel, undelegate};
 
 pub(in crate::replay) const DELEGATE: &str = "/cosmos.staking.v1beta1.MsgDelegate";
 
 pub(in crate::replay) const REDELEGATE: &str = "/cosmos.staking.v1beta1.MsgBeginRedelegate";
+pub(in crate::replay) const CANCEL: &str = "/cosmos.staking.v1beta1.MsgCancelUnbondingDelegation";
 pub(in crate::replay) const UNDELEGATE: &str = "/cosmos.staking.v1beta1.MsgUndelegate";
 
 pub(in crate::replay) fn legacy(entry: &crate::replay::Any) -> Result<Value> {
@@ -46,6 +48,17 @@ pub(in crate::replay) fn legacy(entry: &crate::replay::Any) -> Result<Value> {
                     "delegator_address":m.delegator_address,
                     "validator_src_address":m.validator_src_address,
                     "validator_dst_address":m.validator_dst_address,
+                }),
+                m.amount,
+            )
+        }
+        CANCEL => {
+            let m: MsgCancelUnbondingDelegation = decode(&entry.value)?;
+            (
+                "cosmos-sdk/MsgCancelUnbondingDelegation",
+                json!({
+                    "delegator_address":m.delegator_address,"validator_address":m.validator_address,
+                    "creation_height":m.creation_height.to_string(),
                 }),
                 m.amount,
             )

@@ -348,11 +348,16 @@ fn undelegating_the_last_share_moves_the_payout_into_the_queue() -> Result<()> {
     Ok(())
 }
 
-// Exercise the same signed parent with small synthetic requests. Two
-// withdrawals can share a time slot and leave consensus power unchanged.
-#[test]
-fn undelegations_merge_without_replacing_the_index_or_the_hold() -> Result<()> {
-    use celestia_proto::cosmos::staking::v1beta1::{DvPairs, UnbondingDelegation};
+struct Slashed {
+    rpc: Recording,
+    block: osmosis_verify::chain::Verified,
+    tx: tx::Authenticated,
+    ante: Changes,
+    msg: MsgUndelegate,
+}
+
+fn slashed_withdrawal() -> Result<Slashed> {
+    use celestia_proto::cosmos::staking::v1beta1::UnbondingDelegation;
     let mut rpc = Recording(serde_json::from_str(include_str!(
         "../../../../../osmosis-verify/tests/fixtures/undelegate-79260989.json"
     ))?);
@@ -367,7 +372,6 @@ fn undelegations_merge_without_replacing_the_index_or_the_hold() -> Result<()> {
     let mut msg: MsgUndelegate = decode(&tx.messages[0].value)?;
     let op = length_prefixed(&operator(&msg.validator_address)?)?;
     let key = keys::unbonding(&length_prefixed(&tx.address)?, &op);
-    let queue = keys::unbonding_queue(b"2027-01-10T15:25:48.554729818");
     msg.amount.as_mut().context("amount")?.amount = "1000".into();
     let mut first = Changes::default();
     undelegate(
@@ -384,6 +388,32 @@ fn undelegations_merge_without_replacing_the_index_or_the_hold() -> Result<()> {
     first.set(STORE, key.clone(), ubd.encode_to_vec());
     ante.extend(first);
 
+    Ok(Slashed {
+        rpc,
+        block,
+        tx,
+        ante,
+        msg,
+    })
+}
+
+// Exercise the same signed parent with small synthetic requests. Two
+// withdrawals can share a time slot and leave consensus power unchanged.
+#[test]
+fn undelegations_merge_without_replacing_the_index_or_the_hold() -> Result<()> {
+    use celestia_proto::cosmos::staking::v1beta1::{DvPairs, UnbondingDelegation};
+    let Slashed {
+        rpc,
+        block,
+        tx,
+        mut ante,
+        mut msg,
+    } = slashed_withdrawal()?;
+    let parent = State::new(&rpc, &block);
+    let header = &block.block().header;
+    let op = length_prefixed(&operator(&msg.validator_address)?)?;
+    let key = keys::unbonding(&length_prefixed(&tx.address)?, &op);
+    let queue = keys::unbonding_queue(b"2027-01-10T15:25:48.554729818");
     msg.amount.as_mut().context("amount")?.amount = "2000".into();
     let encoded = msg.encode_to_vec();
     let mut limited = Changes::default();
@@ -460,5 +490,116 @@ fn undelegations_merge_without_replacing_the_index_or_the_hold() -> Result<()> {
         .context("missing validator in history")?;
     assert_eq!(stored.tokens, current.tokens);
     assert_eq!(stored.delegator_shares, current.delegator_shares);
+    Ok(())
+}
+
+// Use the signed parent with a synthetic withdrawal and a partial slash.
+// The queue, ID indexes and hold are unchanged by both cancellations.
+#[test]
+fn cancel_unbonding_rebonds_only_the_remaining_balance() -> Result<()> {
+    use celestia_proto::cosmos::staking::v1beta1::{
+        MsgCancelUnbondingDelegation, UnbondingDelegation,
+    };
+    let Slashed {
+        rpc,
+        block,
+        mut tx,
+        mut ante,
+        msg,
+    } = slashed_withdrawal()?;
+    let parent = State::new(&rpc, &block);
+    let header = &block.block().header;
+    let op = length_prefixed(&operator(&msg.validator_address)?)?;
+    let key = keys::unbonding(&length_prefixed(&tx.address)?, &op);
+    let queue = keys::unbonding_queue(b"2027-01-10T15:25:48.554729818");
+    let mut ubd: UnbondingDelegation = decode(&read(&ante.overlay(&parent), STORE, &key)?)?;
+
+    let mut params: Params = decode(&read(&parent, STORE, keys::PARAMS)?)?;
+    params.max_entries = 1;
+    ante.set(STORE, keys::PARAMS.to_vec(), params.encode_to_vec());
+    let mut cancel = MsgCancelUnbondingDelegation {
+        delegator_address: msg.delegator_address,
+        validator_address: msg.validator_address,
+        amount: msg.amount,
+        creation_height: header.height,
+    };
+    tx.messages[0].type_url = "/cosmos.staking.v1beta1.MsgCancelUnbondingDelegation".to_owned();
+    let execute = |prior: &Changes, tx: &tx::Authenticated| {
+        run_messages(
+            &prior.overlay(&parent),
+            header,
+            tx,
+            #[cfg(feature = "wasm")]
+            None,
+            #[cfg(feature = "wasm")]
+            0,
+        )
+    };
+    cancel.amount.as_mut().context("amount")?.amount = "902".into();
+    tx.messages[0].value = cancel.encode_to_vec();
+    assert!(execute(&ante, &tx).is_err());
+    cancel.amount.as_mut().context("amount")?.amount = "301".into();
+    tx.messages[0].value = cancel.encode_to_vec();
+    let partial = execute(&ante, &tx)?;
+    let legacy = legacy(&tx.messages[0])?;
+    assert_eq!(legacy["type"], "cosmos-sdk/MsgCancelUnbondingDelegation");
+    assert_eq!(
+        legacy["value"]["creation_height"],
+        header.height.to_string()
+    );
+    let check = |delta: &Changes| {
+        assert!(!delta.iter().any(|(name, k, _)| name == STORE
+            && (k == queue
+                || k == keys::UNBONDING_ID
+                || matches!(k[0], keys::UNBONDING_INDEX | keys::UNBONDING_TYPE))));
+    };
+    check(&partial.changes);
+    let pool_balances = |overlay: &Changes| -> Result<(Int, Int)> {
+        let from = |name: &str| -> Result<Int> {
+            let mut key = balances::prefix(&balances::module(name))?;
+            key.extend_from_slice(b"uosmo");
+            balances::stored_amount(&read(&overlay.overlay(&parent), "bank", &key)?)
+        };
+        Ok((from("not_bonded_tokens_pool")?, from("bonded_tokens_pool")?))
+    };
+    let (unbonded, bonded) = pool_balances(&ante)?;
+    let before = Position::load(&ante.overlay(&parent), &tx, &cancel.validator_address)?;
+    ante.extend(partial.changes);
+    let staged = ante.overlay(&parent);
+    let current: UnbondingDelegation = decode(&read(&staged, STORE, &key)?)?;
+    ubd.entries[0].initial_balance = "699".into();
+    ubd.entries[0].balance = "600".into();
+    assert_eq!(current, ubd);
+    let partial = Position::load(&staged, &tx, &cancel.validator_address)?;
+    assert_eq!(
+        partial.tokens,
+        before.tokens.checked_add(&Int::from(301i64))?
+    );
+    cancel.amount.as_mut().context("amount")?.amount = "600".into();
+    tx.messages[0].value = cancel.encode_to_vec();
+    let last = execute(&ante, &tx)?;
+    check(&last.changes);
+    let reverse = keys::unbonding_by_validator(&length_prefixed(&tx.address)?, &op);
+    for index in [&key, &reverse] {
+        assert!(
+            last.changes
+                .iter()
+                .any(|(name, k, v)| name == STORE && k == index && v.is_none())
+        );
+    }
+    ante.extend(last.changes);
+    let complete = Position::load(&ante.overlay(&parent), &tx, &cancel.validator_address)?;
+    assert_eq!(
+        complete.tokens,
+        before.tokens.checked_add(&Int::from(901i64))?
+    );
+    let restored = Int::from_i64(901);
+    assert_eq!(
+        pool_balances(&ante)?,
+        (
+            unbonded.checked_sub(&restored)?,
+            bonded.checked_add(&restored)?
+        )
+    );
     Ok(())
 }
