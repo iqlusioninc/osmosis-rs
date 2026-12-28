@@ -158,6 +158,71 @@ impl Candidate<'_> {
     }
 }
 
+/// A retained parent for a one-block replay. Holding the source borrow
+/// prevents local commits and pruning while the older trees are in use.
+pub struct Retained<'db> {
+    _source: &'db Local,
+    local: Local,
+}
+
+/// An isolated calculation on a retained parent. The only way to commit
+/// writes is to prepare a candidate directly on the latest database.
+pub struct Preview<'a>(Candidate<'a>);
+
+impl Local {
+    /// Select the retained version matching a verified parent root.
+    /// A missing or pruned version is an error.
+    pub fn retained(&self, version: i64, expected: &[u8]) -> Result<Retained<'_>> {
+        ensure!(
+            version > 0 && version <= self.commit_id()?.version,
+            "invalid retained height {version}"
+        );
+        let local = Local {
+            store: self.store.view_at(version)?,
+            // The transfer capability index is specific to the selected root.
+            transfers: Default::default(),
+        };
+        let id = local.commit_id()?;
+        ensure!(
+            id.version == version && id.hash == expected && local.store.working_hash()? == expected,
+            "retained roots differ from verified parent at {version}"
+        );
+        Ok(Retained {
+            _source: self,
+            local,
+        })
+    }
+}
+
+impl Retained<'_> {
+    /// Read the selected parent. The mutable store stays private.
+    pub fn view(&self) -> &Local {
+        &self.local
+    }
+
+    /// Compute the next working roots without exposing a commit operation.
+    pub fn preview(&mut self, changes: &Changes) -> Result<Preview<'_>> {
+        let id = self.local.commit_id()?;
+        let next = id
+            .version
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("height overflow"))?;
+        self.local.prepare(next, &id.hash, changes).map(Preview)
+    }
+}
+
+impl Preview<'_> {
+    /// Recompute the proposed app hash from the working trees.
+    pub fn hash(&self) -> Result<[u8; 32]> {
+        self.0.hash()
+    }
+
+    /// Inspect the proposed state without persisting any writes.
+    pub fn view(&self) -> &impl crate::View {
+        self.0.view()
+    }
+}
+
 /// An overlay always supports point reads. It supports ordered lookups
 /// only when the parent can authenticate the neighboring keys.
 pub struct Overlay<'a, S: ?Sized> {

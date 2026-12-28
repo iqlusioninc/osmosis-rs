@@ -315,7 +315,7 @@ An over-budget query fails as a whole. The tracking contract in block
 
 ## Replay a finalized block
 
-Use a database restored at H, a trusted header at H and an RPC that retains
+Use a database retaining H, a trusted header at H and an RPC that retains
 the blocks through H + 2. The first replayed block is H + 1. The next header
 commits to its results and state. Use the same build of the CLI as for restore.
 
@@ -324,8 +324,13 @@ osmo replay --database osmosis-state
 osmo replay --database osmosis-state --commit
 ```
 
-By default the command drops the candidate writes after verification. With
-`--commit`, it persists each verified block. For multiple consecutive blocks
+By default the command drops the candidate writes after verification.
+To recheck a past block, select its parent with the original trusted
+height and header hash. The command checks the retained IAVL roots at H
+and leaves the latest state untouched. It fails if H is missing or pruned.
+
+With `--commit`, H must be the latest database height. The command
+persists each verified block. For multiple consecutive blocks
 use `--commit --blocks N`. If a later block fails, earlier successful commits
 remain. Use a checkpoint matching the resulting local height when resuming.
 Add `--trace-roots` to print proposed per-store roots to stderr.
