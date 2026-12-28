@@ -65,8 +65,26 @@ fn history_key(height: i64) -> Vec<u8> {
 pub(super) fn history(store: &impl Store, header: &Header, changes: &mut Changes) -> Result<()> {
     let params =
         Params::decode(read(store, "staking", cosmos_sdk_store::staking::PARAMS)?.as_slice())?;
-    ensure!(params.historical_entries > 0, "staking history disabled");
     let height = header.height;
+    let layout = crate::SDK_VERSION.store_layout();
+    let mut staged = Changes::default();
+    let key = cosmos_sdk_store::staking::prune_history(
+        layout,
+        height,
+        params.historical_entries,
+        |_, key| -> Result<bool> {
+            let Some(raw) = store.get("staking", key)? else {
+                return Ok(false);
+            };
+            let _: HistoricalInfo = decode(&raw)?;
+            staged.remove("staking", key.to_vec());
+            Ok(true)
+        },
+    )?;
+    let Some(key) = key else {
+        changes.extend(staged);
+        return Ok(());
+    };
     let prior = read(store, "staking", &history_key(height - 1))?;
     let mut info: HistoricalInfo = decode(&prior)?;
     let previous = ctypes::proto::types::Header::decode(info.header.as_slice())?;
@@ -98,14 +116,8 @@ pub(super) fn history(store: &impl Store, header: &Header, changes: &mut Changes
         ..Header::default()
     };
     info.header = summary.to_proto().encode_to_vec();
-    let prune = height - i64::from(params.historical_entries);
-    if prune >= 0 {
-        let key = history_key(prune);
-        if store.get("staking", &key)?.is_some() {
-            changes.remove("staking", key);
-        }
-    }
-    changes.set("staking", history_key(height), info.encode_to_vec());
+    staged.set("staking", key, info.encode_to_vec());
+    changes.extend(staged);
     Ok(())
 }
 
