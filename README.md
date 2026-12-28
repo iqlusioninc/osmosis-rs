@@ -425,8 +425,10 @@ delegated signature over the original sign bytes and requires an AnyOf
 list of type-only message filters. It discards writes from authentication,
 tracks the fee and confirms execution after protocol arbitrage. The
 supported configuration uses the account's existing key, one native fee
-coin and a CosmWasm authenticator with no submessages. Other compositions
-and failed smart-account transactions stop replay.
+coin and a CosmWasm authenticator with no submessages. A rejected first taker fee
+still runs confirmation against the ante state. Only the tracking and
+ante writes survive. Other failed smart-account transactions and other
+authenticator compositions stop replay.
 
 An owner can also register this AllOf with a direct or legacy Amino
 signature. Replay validates every child, calls the second child's
@@ -538,6 +540,9 @@ minimum in poolmanager (code 1). Both swap message names use these rules.
 A single exact-input swap that exhausts the proven tick range also returns
 code 1. Quote requests and protocol arbitrage retain their own handling
 of that condition. A missing tick proof still stops replay.
+For a single direct exact-input swap, insufficient funds on the first
+taker-fee debit return bank code 5. This requires a known balance and an
+empty message cache. An unproven balance or a later debit stops replay.
 A supported generic grant can also dispatch a swap for another account.
 The fee and sequence update survive a failed delivery. Replay discards all
 message writes, including earlier swaps and their hook records. It checks
