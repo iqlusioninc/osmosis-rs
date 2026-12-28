@@ -34,6 +34,8 @@ struct Callback {
     ibc_callback: String,
     #[serde(default, deserialize_with = "forward_metadata")]
     forward: Option<Value>,
+    #[serde(default, deserialize_with = "forward_metadata")]
+    orbiter: Option<Value>,
 }
 
 // A present forward field must be an object. Treating JSON null as
@@ -50,13 +52,14 @@ fn forward_metadata<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Val
 
 impl Callback {
     fn remote_memo(self) -> Result<String> {
-        match self.forward {
-            None => Ok(String::new()),
-            Some(forward) => {
-                let bytes = crate::replay::tx::amino::hook_message(json!({"forward":forward}))?;
-                Ok(String::from_utf8(bytes)?)
-            }
-        }
+        let remote = match (self.forward, self.orbiter) {
+            (None, None) => return Ok(String::new()),
+            (Some(forward), None) => json!({"forward":forward}),
+            (None, Some(orbiter)) => json!({"orbiter":orbiter}),
+            (Some(_), Some(_)) => bail!("multiple forwarding protocols unsupported"),
+        };
+        let bytes = crate::replay::tx::amino::hook_message(remote)?;
+        Ok(String::from_utf8(bytes)?)
     }
 }
 
@@ -224,7 +227,6 @@ fn local_callback(memo: &str) -> Result<Option<Callback>> {
     if !fields.contains_key("ibc_callback") {
         return Ok(None);
     }
-    ensure!(memo.len() <= 256, "local callback outside replay limit");
     Ok(Some(serde_json::from_str(memo)?))
 }
 
@@ -424,6 +426,19 @@ mod tests {
         records.owners.owners[0].name = path;
         records.owners.owners.pop();
         assert!(check_owners(&records, channel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn callback_leaves_orbiter_instructions_for_the_remote_chain() -> Result<()> {
+        let memo = r#"{"orbiter":{"pre_actions":[],"forwarding":{"attributes":{"destination_domain":3}}},"ibc_callback":"sender"}"#;
+        let callback = local_callback(memo)?.context("missing callback")?;
+        assert_eq!(callback.ibc_callback, "sender");
+        assert_eq!(
+            callback.remote_memo()?,
+            r#"{"orbiter":{"forwarding":{"attributes":{"destination_domain":3}},"pre_actions":[]}}"#
+        );
+        assert!(local_callback(r#"{"ibc_callback":"sender","orbiter":null}"#).is_err());
         Ok(())
     }
 

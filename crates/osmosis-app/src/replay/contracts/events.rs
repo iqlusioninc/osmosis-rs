@@ -140,13 +140,19 @@ impl Events {
     pub(super) fn burn(&mut self, msg: &MsgTransfer) -> Result<()> {
         let token = msg.token.as_ref().context("missing transfer token")?;
         let amount = format!("{}{}", token.amount, token.denom);
-        let burner = module(ibc_types::transfer::PORT_ID)?;
-        self.transfer(&msg.sender, &burner, &amount)?;
-        self.push(
-            "coin_spent",
-            [("amount", amount.as_str()), ("spender", &burner)],
-        )?;
-        self.push("burn", [("amount", amount.as_str()), ("burner", &burner)])
+        self.burn_coins(&msg.sender, ibc_types::transfer::PORT_ID, &amount)
+    }
+
+    pub(super) fn factory_burn(&mut self, from: &str, amount: &str) -> Result<()> {
+        self.burn_coins(from, cosmos_sdk_store::tokenfactory::STORE, amount)?;
+        self.push("tf_burn", [("amount", amount), ("burn_from_address", from)])
+    }
+
+    fn burn_coins(&mut self, from: &str, name: &str, amount: &str) -> Result<()> {
+        let burner = module(name)?;
+        self.transfer(from, &burner, amount)?;
+        self.push("coin_spent", [("amount", amount), ("spender", &burner)])?;
+        self.push("burn", [("amount", amount), ("burner", &burner)])
     }
 
     pub(super) fn packet(

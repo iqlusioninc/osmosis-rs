@@ -294,15 +294,17 @@ Osmosis supplies its registered message names and canonical JSON values. The sig
 two-hop swap from block 79,255,089 checks the Amino name, memo and
 timeout height. Its fee balance is modeled in the test.
 Supported messages include native uosmo sends between existing base accounts
-and exact-input and exact-output swaps. The swap handler accepts up to eight distinct pools
-across all paths, with the following limits.
+and exact-input and exact-output swaps. The swap handler accepts up
+to eight hops across all paths.
 
 - Balancer pools must have fixed weights and two to eight assets. The
   four-asset pool 2477 case at 79,255,111 checks both changed reserves
   and the six updated price pairs, including pairs outside the trade.
 - Concentrated liquidity swaps must stay within the active tick range.
-- Split routes must have the same input and output denominations. Price
-  protection applies to the total output or total input, including fees.
+- Split paths must have the same input and output denominations. A pool can
+  appear once per path. Identical paths are rejected, even if their amounts
+  differ. Price protection applies to the total output or total input,
+  including fees.
 
 Every 700 blocks, local replay queries registered alloy pools for their
 liquidity and normalization factors. It recomputes taker fee shares in
@@ -349,13 +351,16 @@ Other execution failures stop replay.
 
 With the optional `wasm` feature, local replay can execute existing contracts
 and nested bank sends, contract calls and exact-input swaps. Contract
-messages can use the same native routes as signed transactions. A
-zero-fee CosmWasm pool can also precede a native route. Its input goes
+messages and signed transactions can mix native pools with zero-fee
+CosmWasm pools in either order. A contract pool’s input goes
 to the registered module account after matching the module name, address
 and live contract code ID. The next hop uses the actual output credit.
-Only the final hop takes the caller’s minimum. A pool mint checks the
+On a single route the final hop takes the caller’s minimum. Split routes
+check the sum after the last path settles. A pool mint checks the
 token factory admin, bank metadata, absence of a transfer hook and the
-factory module’s mint permission. Ordinary transfers require a base account.
+factory module’s mint permission. A pool may also burn its own tokens
+as the denom admin using the factory’s burn permission. Ordinary transfers
+require a base account.
 An isolated two-hop test checks the adapter’s
 Balancer trade through pools 1339 and 2477 at height 79,255,111.
 
@@ -380,10 +385,11 @@ timestamp timeout and a callback to the sender. Replay checks the channel
 owners on the same capability, debits and burns the voucher,
 calls the configured rate limiter, and strips the local callback before
 computing the packet commitment. A forwarding instruction survives the
-callback removal with its fields in Go JSON order. A test for the ATOM return at 79,255,111
+callback removal with its fields in Go JSON order. A test for the ATOM
+return at 79,255,111
 compares eight stored values or deletions with the archive. It substitutes
 small Wasm exports to check the authorization and reply messages. This
-fixture covers one leg of the transaction. A second test uses the shared
+fixture covers one leg of the transaction. A second test uses the
 shared SDK proof reader to verify 21 inputs and six resulting records against
 the app hashes signed at 79,255,111 and 79,255,112. On each side it checks
 the two absent bank indices against the proven balance deletions or
@@ -399,7 +405,10 @@ successful acknowledgements with or without a local Wasm callback.
 It verifies the remote acknowledgement and local packet commitment
 before deleting the commitment. A registered callback receives the original
 acknowledgement. A remote memo up to 4 KiB without a top-level
-`ibc_callback` keeps its bytes. Local callback metadata is limited to 256 bytes.
+`ibc_callback` keeps its bytes. Transfer memos are limited to
+4 KiB. A local callback may accompany a forwarding instruction or an
+Orbiter instruction. Replay removes the callback and preserves the remote
+instruction in the packet commitment.
 
 The transfer to Injective at 79,255,430 uses 323 units of a registered
 ATOM voucher for fees. Its offline test checks all seven ante writes. At
@@ -434,6 +443,19 @@ The self-call reply includes the child events with stable attribute order.
 A protocol route through pool 2932 has no initial price or tick. The
 v33 search skips this first probe without spending pool points. Missing
 state and unrecognized pricing errors still stop replay.
+
+At 79,255,494 a voucher receive swaps through native pool 3505 and
+contract pool 3497. The latter burns 12,086,966 units of allUSDC. The
+outgoing transfer carries an Orbiter instruction. Protocol pricing through
+pool 2596 stops at its price limit, as in v33. The estimator records the
+input actually consumed. User quotes and settlement require a complete
+fill. Replay matched the receipt and the next signed app hash after 90
+writes.
+
+Block 79,255,545 includes two paths through pool 3497. The first continues
+through pool 1319, the second through pool 3536. Both paths use the same
+updated contract state. The combined response and all 129 writes in the
+block matched the signed commitments.
 
 With `wasm`, a signed `MsgExec` can dispatch up to eight exact-input
 poolmanager or GAMM swaps. Each sender must be the signer or have an
@@ -530,7 +552,7 @@ python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_packets.py https://rpc.osmosis.zone
 python3 scripts/record_failed_ack.py https://osmosis-rpc.polkachu.com
-python3 scripts/record_factory.py https://rpc.osmosis.zone
+python3 scripts/record_factory.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_authz.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_exact_out.py https://rpc.osmosis.zone
 python3 scripts/record_rewards.py https://rpc.osmosis.zone

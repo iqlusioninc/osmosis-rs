@@ -178,19 +178,32 @@ fn contract_swaps_use_the_active_sender_and_only_publish_successful_hops() -> Re
     Ok(())
 }
 
-#[test]
-fn a_single_contract_pool_keeps_its_input_and_minimum() -> Result<()> {
-    let parent = Parent(vec![(
-        "poolmanager".into(),
-        hex::encode(b"\x023497"),
-        Some("0803".into()),
+fn mixed_route(input: &[u64]) -> Result<swaps::ContractInput> {
+    let mut parent = Parent(vec![(
+        "params".into(),
+        hex::encode(b"poolmanager/ReducedTakerFeeByWhitelist"),
+        Some(hex::encode(b"[]")),
     )]);
+    let mut routes = Vec::new();
+    for (i, &id) in input.iter().enumerate() {
+        parent.0.push((
+            "gamm".into(),
+            hex::encode([&[2][..], &id.to_be_bytes()].concat()),
+            None,
+        ));
+        parent.0.push((
+            "poolmanager".into(),
+            hex::encode(format!("\x02{id}")),
+            Some(if id == 3497 { "0803" } else { "0802" }.into()),
+        ));
+        routes.push(swaps::Route {
+            pool_id: id,
+            denom: if i + 1 == input.len() { OUTPUT } else { HOP }.into(),
+        });
+    }
     let swap = swaps::ExactIn {
         sender: ADAPTER.to_owned(),
-        routes: vec![swaps::Route {
-            pool_id: 3497,
-            denom: OUTPUT.into(),
-        }],
+        routes,
         token_in: Coin {
             denom: INPUT.into(),
             amount: b"12".to_vec(),
@@ -198,61 +211,50 @@ fn a_single_contract_pool_keeps_its_input_and_minimum() -> Result<()> {
         minimum_output: b"8".to_vec(),
     };
     let trade = swaps::Trade::decode(ADAPTER, swaps::EXACT_IN, &swap.encode_to_vec())?;
-    let pool = trade.contract_pool(&parent)?.context("expected VM pool")?;
-    assert_eq!(pool.id, 3497);
-    assert_eq!(pool.input.denom, swap.token_in.denom);
-    assert_eq!(pool.input.amount, swap.token_in.amount);
-    assert_eq!(pool.output, OUTPUT);
-    assert_eq!(pool.minimum, Int::from_u64(8));
-    assert!(trade.native_remainder(&Int::from_u64(8)).is_none());
+    trade
+        .contract_input(&parent)?
+        .context("expected VM input route")
+}
+
+#[test]
+fn a_single_contract_pool_keeps_its_input_and_minimum() -> Result<()> {
+    let path = mixed_route(&[3497])?;
+    let output = path.settle(|input, leg, amount, minimum| {
+        assert!(leg.contract);
+        assert_eq!(leg.hop.pool_id, 3497);
+        assert_eq!(input, INPUT);
+        assert_eq!(amount, &Int::from_u64(12));
+        assert_eq!(leg.hop.token_out, OUTPUT);
+        assert_eq!(minimum, &Int::from_u64(8));
+        Ok(Int::from_u64(8))
+    })?;
+    assert_eq!(output, b"8".to_vec().encode_to_vec());
     Ok(())
 }
 
 #[test]
-fn intermediate_contract_pool_only_requires_one_output_unit() -> Result<()> {
-    let mut parent = Parent(vec![(
-        "poolmanager".into(),
-        hex::encode(b"\x023497"),
-        Some("0803".into()),
-    )]);
-    let swap = swaps::ExactIn {
-        sender: ADAPTER.to_owned(),
-        routes: vec![
-            swaps::Route {
-                pool_id: 3497,
-                denom: HOP.into(),
-            },
-            swaps::Route {
-                pool_id: 2477,
-                denom: OUTPUT.into(),
-            },
-        ],
-        token_in: Coin {
-            denom: INPUT.into(),
-            amount: b"12".to_vec(),
-        },
-        minimum_output: b"8".to_vec(),
-    };
-    let trade = swaps::Trade::decode(ADAPTER, swaps::EXACT_IN, &swap.encode_to_vec())?;
-    let pool = trade.contract_pool(&parent)?.context("expected VM pool")?;
-    assert_eq!(pool.output, HOP);
-    assert_eq!(pool.minimum, Int::from_u64(1));
-    let tail = trade
-        .native_remainder(&Int::from_u64(3))
-        .context("expected second hop")?;
-    // Inspect the reconstructed route without executing the second pool.
-    parent.0.push((
-        "poolmanager".into(),
-        hex::encode(b"\x022477"),
-        Some("0803".into()),
-    ));
-    let last = tail
-        .contract_pool(&parent)?
-        .context("expected final pool")?;
-    assert_eq!(last.input.denom, HOP);
-    assert_eq!(last.input.amount, b"3");
-    assert_eq!(last.output, OUTPUT);
-    assert_eq!(last.minimum, Int::from_u64(8));
+fn mixed_routes_forward_the_actual_output_and_apply_the_minimum_last() -> Result<()> {
+    for ids in [[3497, 3505], [3505, 3497]] {
+        let path = mixed_route(&ids)?;
+        let mut visited = vec![];
+        let result = path.settle(|input, leg, amount, minimum| {
+            assert_eq!(leg.contract, leg.hop.pool_id == 3497);
+            visited.push(leg.hop.pool_id);
+            if visited.len() == 1 {
+                assert_eq!(input, INPUT);
+                assert_eq!(leg.hop.token_out, HOP);
+                assert_eq!(minimum, &Int::from_u64(1));
+                return Ok(Int::from_u64(3));
+            }
+            assert_eq!(input, HOP);
+            assert_eq!(leg.hop.token_out, OUTPUT);
+            assert_eq!(amount, &Int::from_u64(3));
+            assert_eq!(minimum, &Int::from_u64(8));
+            Ok(Int::from_u64(7))
+        });
+        assert_eq!(visited, ids);
+        assert!(result.is_err_and(|e| e.is::<swaps::MinimumOutput>()));
+    }
     Ok(())
 }
 

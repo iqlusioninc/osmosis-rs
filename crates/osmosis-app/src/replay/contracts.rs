@@ -55,29 +55,34 @@ impl Pool {
     // poolmanager creates the account with the contract address as its
     // module name. Only this pool transfer can target that module.
     fn account(&self, state: &impl osmosis_state::Store) -> Result<Vec<u8>> {
-        let address = balances::address(&self.address)?;
-        let key = cosmos_sdk_store::auth::account_key(&address);
-        let wrapper: super::Any = decode(&read(state, "acc", &key)?)?;
-        ensure!(
-            wrapper.type_url == "/cosmos.auth.v1beta1.ModuleAccount",
-            "expected pool module account"
-        );
-        let module: ModuleAccount = decode(&wrapper.value)?;
-        let base = module.base_account.context("missing pool base account")?;
-        ensure!(
-            module.name == self.address
-                && base.address == self.address
-                && module.permissions.is_empty()
-                && base.pub_key.is_none()
-                && base.sequence == 0,
-            "invalid pool module account"
-        );
-        ensure!(
-            crate::wasm::contract_code_id(state, &address)? == self.code_id,
-            "pool contract code mismatch"
-        );
+        let (address, code_id) = pool_identity(state, &self.address)?;
+        ensure!(code_id == self.code_id, "pool contract code mismatch");
         Ok(address)
     }
+}
+
+// Pool contracts have self-named module accounts with no SDK permissions.
+// Require an actual Wasm contract before accepting this account shape.
+fn pool_identity(state: &impl osmosis_state::Store, owner: &str) -> Result<(Vec<u8>, u64)> {
+    let address = balances::address(owner)?;
+    let key = cosmos_sdk_store::auth::account_key(&address);
+    let wrapper: super::Any = decode(&read(state, "acc", &key)?)?;
+    ensure!(
+        wrapper.type_url == "/cosmos.auth.v1beta1.ModuleAccount",
+        "expected pool module account"
+    );
+    let module: ModuleAccount = decode(&wrapper.value)?;
+    let base = module.base_account.context("missing pool base account")?;
+    ensure!(
+        module.name == owner
+            && base.address == owner
+            && module.permissions.is_empty()
+            && base.pub_key.is_none()
+            && base.sequence == 0,
+        "invalid pool module account"
+    );
+    let code_id = crate::wasm::contract_code_id(state, &address)?;
+    Ok((address, code_id))
 }
 
 fn funds(coin: &Coin) -> Result<Funds> {
@@ -272,10 +277,21 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
     }
 
     fn sdk_message(&mut self, sender: &str, url: &str, bytes: &[u8], depth: usize) -> Result<()> {
-        if url == factory::MINT {
-            let issued = factory::mint(&self.changes.overlay(self.store), sender, bytes)?;
-            self.events.mint(&issued.recipient, &issued.coins)?;
-            self.changes.extend(issued.changes);
+        if matches!(url, factory::MINT | factory::BURN) {
+            let action = if url == factory::MINT {
+                factory::Action::Mint
+            } else {
+                factory::Action::Burn
+            };
+            let movement =
+                factory::apply(&self.changes.overlay(self.store), sender, bytes, action)?;
+            if url == factory::MINT {
+                self.events.mint(&movement.account, &movement.coins)?;
+            } else {
+                self.events
+                    .factory_burn(&movement.account, &movement.coins)?;
+            }
+            self.changes.extend(movement.changes);
             return Ok(());
         }
         ensure!(
@@ -330,18 +346,80 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
 
     fn swap(&mut self, trade: &swaps::Trade, depth: usize) -> Result<Vec<u8>> {
         let sender = trade.sender();
-        let Some(swaps::ContractPool {
-            id,
-            input,
-            output,
-            minimum,
-        }) = trade.contract_pool(&self.changes.overlay(self.store))?
-        else {
-            return self.native(sender, trade);
-        };
+        let path = trade.contract_input(&self.changes.overlay(self.store))?;
+        match path {
+            Some(path) => self.exact_in(sender, path, depth),
+            None => self.native(sender, trade),
+        }
+    }
+
+    pub(super) fn exact_in(
+        &mut self,
+        sender: &str,
+        path: swaps::ContractInput,
+        depth: usize,
+    ) -> Result<Vec<u8>> {
+        use crate::pools::{self, Kind};
+        let account = balances::address(sender)?;
+        path.settle(|input, leg, value, limit| {
+            let hop = &leg.hop;
+            if leg.contract {
+                return self.swap_input(
+                    sender,
+                    hop,
+                    Coin {
+                        denom: input.to_owned(),
+                        amount: value.marshal(),
+                    },
+                    limit,
+                    depth,
+                );
+            }
+            let mut delta = Changes::default();
+            let (prices, output) = {
+                let state = self.changes.overlay(self.store);
+                let quote = pools::quote(
+                    &state,
+                    hop.pool_id,
+                    input,
+                    &hop.token_out,
+                    value,
+                    Kind::ExactIn,
+                )?;
+                let prices = swaps::apply_hop(
+                    &state,
+                    &mut delta,
+                    &account,
+                    input,
+                    hop,
+                    &quote,
+                    Kind::ExactIn,
+                )?;
+                self.events
+                    .native(&state, sender, input, hop, &quote, &prices)?;
+                (prices, quote.output().clone())
+            };
+            self.touched.record(input, hop, prices);
+            self.changes.extend(delta);
+            Ok(output)
+        })
+    }
+
+    fn swap_input(
+        &mut self,
+        sender: &str,
+        hop: &crate::pools::Hop,
+        input: Coin,
+        minimum: &fees::Int,
+        depth: usize,
+    ) -> Result<fees::Int> {
+        let id = hop.pool_id;
+        let output = &hop.token_out;
+        fees::validate_denom(output)?;
+        ensure!(&input.denom != output, "same denomination swap");
         let (pool, address) = self.check_pool(id)?;
         ensure!(
-            fees::trading_pair_fee(&self.changes.overlay(self.store), &input.denom, &output)?
+            fees::trading_pair_fee(&self.changes.overlay(self.store), &input.denom, output)?
                 .is_zero(),
             "nonzero contract pool taker fee unsupported"
         );
@@ -361,7 +439,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             .taker_fee(sender, &fees::Int::zero(), &input.denom)?;
         self.events
             .transfer(sender, &pool.address, &token.to_string())?;
-        let start = balances::balance(&self.changes.overlay(self.store), sender, &output)?;
+        let start = balances::balance(&self.changes.overlay(self.store), sender, output)?;
         let payload = serde_json::to_vec(&json!({
             "swap_exact_amount_in":{
                 "sender":sender,"token_in":token,"token_out_denom":output,
@@ -377,10 +455,10 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 .as_bytes(),
         )?;
         ensure!(
-            received >= minimum && !received.is_zero(),
+            &received >= minimum && !received.is_zero(),
             "insufficient CosmWasm swap output"
         );
-        let end = balances::balance(&self.changes.overlay(self.store), sender, &output)?;
+        let end = balances::balance(&self.changes.overlay(self.store), sender, output)?;
         ensure!(
             start.checked_add(&received)? == end,
             "CosmWasm output credit mismatch"
@@ -401,10 +479,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             &token.to_string(),
             &format!("{received}{output}"),
         )?;
-        if let Some(native) = trade.native_remainder(&received) {
-            return self.native(sender, &native);
-        }
-        Ok(received.marshal().encode_to_vec())
+        Ok(received)
     }
 }
 

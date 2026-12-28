@@ -127,4 +127,76 @@ mod tests {
         );
         Ok(())
     }
+
+    /// A single full-range position, price 1, liquidity 100, no fees.
+    struct FullRange;
+
+    impl osmosis_state::Store for FullRange {
+        fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            use crate::concentrated::{Concentrated, tick_sqrt};
+            Ok(Some(match (store, key) {
+                ("poolmanager", b"\x021") => vec![8, 2],
+                ("concentratedliquidity", b"\x031") => Concentrated {
+                    id: 1,
+                    token0: "uatom".into(),
+                    token1: "uosmo".into(),
+                    current_tick_liquidity: "100000000000000000000".into(),
+                    current_sqrt_price: tick_sqrt(0)?.to_string(),
+                    spread_factor: "0".into(),
+                    tick_spacing: 100,
+                    ..Default::default()
+                }
+                .encode_to_vec(),
+                ("poolmanager", b"\x04|uatom|uosmo") => return Ok(None),
+                ("params", b"poolmanager/DefaultTakerFee") => b"\"0.000000000000000000\"".to_vec(),
+                _ => anyhow::bail!("unexpected lookup"),
+            }))
+        }
+    }
+
+    impl OrderedStore for FullRange {
+        fn neighbors(&self, _: &str, _: &[u8]) -> Result<osmosis_state::Neighbors> {
+            Ok(osmosis_state::Neighbors {
+                left: Some(osmosis_state::Leaf {
+                    key: key(1, crate::concentrated::MIN_TICK).to_vec(),
+                    value: TickInfo {
+                        liquidity_net: b"100000000000000000000".to_vec(),
+                    }
+                    .encode_to_vec(),
+                }),
+                right: None,
+            })
+        }
+    }
+
+    #[test]
+    fn only_protocol_estimates_can_stop_at_the_price_limit() -> Result<()> {
+        use crate::{
+            concentrated::{Kind, quote_with_fee},
+            fees::{Int, TakerFee},
+        };
+        let price = |fee| {
+            quote_with_fee(
+                &FullRange,
+                1,
+                "uatom",
+                "uosmo",
+                &Int::from_u64(100_000_000),
+                Kind::ExactIn,
+                fee,
+            )
+        };
+        let partial = price(TakerFee::Protocol)?;
+        assert_eq!(partial.input.gross, Int::from_u64(99_999_900));
+        assert_eq!(partial.output, Int::from_u64(99));
+        assert_eq!(partial.ticks_crossed, 1);
+        assert!(
+            price(TakerFee::Charge)
+                .err()
+                .context("partial user fill")?
+                .to_string()
+                .contains("price limit")
+        );
+        Ok(())
+    }
 }
