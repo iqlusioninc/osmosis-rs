@@ -776,6 +776,10 @@ and nested bank sends, contract calls and exact-input swaps. For an SDK
 Both kinds of bank payments use the SDK send path, including account
 creation, denomination overrides and the check for unsupported before-send
 hooks. Funds attached to a contract call require an existing contract.
+Direct contract calls can fund a pool whose module name and unsigned
+base account both match the contract address. The module must have
+no permissions and the Wasm contract must have a nonzero code ID.
+This exception applies only to the attached payment.
 In block 79,259,256 the hook's swap paid 819,195,715 uosmo to a new base
 account numbered 4,735,540. Replay checked all 15 transaction results and
 302 writes against the next signed header.

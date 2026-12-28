@@ -10,7 +10,7 @@ mod ibc;
 mod packets;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use celestia_proto::cosmos::auth::v1beta1::ModuleAccount;
+use celestia_proto::cosmos::auth::v1beta1::{BaseAccount, ModuleAccount};
 use cosmwasm_std::{Addr, BankMsg, Coin as Funds, CosmosMsg, MessageInfo, ReplyOn};
 use ctypes::Header;
 use osmosis_state::{Changes, OrderedStore};
@@ -42,7 +42,7 @@ pub(super) struct Dispatch<'a, 'code, S> {
 
 impl Pool {
     // poolmanager creates the account with the contract address as its
-    // module name. Only this pool transfer can target that module.
+    // module name. Swaps also require the registered pool's code ID.
     fn account(&self, state: &impl osmosis_state::Store) -> Result<Vec<u8>> {
         let (address, code_id) = pool_identity(state, &self.address)?;
         ensure!(code_id == self.code_id, "pool contract code mismatch");
@@ -60,7 +60,7 @@ fn pool_identity(state: &impl osmosis_state::Store, owner: &str) -> Result<(Vec<
     let code_id = crate::wasm::contract_code_id(state, &address)?;
     Ok((address, code_id))
 }
-fn check_pool_account(wrapper: &super::Any, owner: &str) -> Result<()> {
+fn check_pool_account(wrapper: &super::Any, owner: &str) -> Result<BaseAccount> {
     ensure!(
         wrapper.type_url == "/cosmos.auth.v1beta1.ModuleAccount",
         "expected pool module account"
@@ -75,7 +75,29 @@ fn check_pool_account(wrapper: &super::Any, owner: &str) -> Result<()> {
             && base.sequence == 0,
         "invalid pool module account"
     );
-    Ok(())
+    Ok(base)
+}
+
+// A vault uses a base account. A pool can also receive funds in a
+// direct contract call, where there is no pool ID in the message.
+// Restrict that exception to a self-named module with a Wasm record.
+fn contract_account(
+    state: &impl osmosis_state::Store,
+    owner: &str,
+    address: &[u8],
+) -> Result<BaseAccount> {
+    let key = cosmos_sdk_store::auth::account_key(address);
+    let wrapper: super::Any = decode(&read(state, "acc", &key)?)?;
+    let base = if wrapper.type_url == "/cosmos.auth.v1beta1.BaseAccount" {
+        let base: BaseAccount = decode(&wrapper.value)?;
+        ensure!(base.address == owner, "contract address mismatch");
+        base
+    } else {
+        ensure!(address.len() == 32, "expected Wasm pool address");
+        check_pool_account(&wrapper, owner)?
+    };
+    crate::wasm::contract_code_id(state, address)?;
+    Ok(base)
 }
 
 fn funds(coin: &Coin) -> Result<Funds> {
@@ -135,14 +157,21 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         ensure!((1..=MAX_FUNDS).contains(&funds.len()), "invalid coin count");
         self.payment_event(from, to, funds)?;
         let from = balances::address(from)?;
-        let to = balances::address(to)?;
-        tx::existing_recipient(&self.changes.overlay(self.store), &to)?;
+        let recipient = balances::address(to)?;
+        contract_account(&self.changes.overlay(self.store), to, &recipient)?;
         let mut previous = "";
         for coin in funds {
             fees::validate_next(previous, &coin.denom)?;
             ensure!(!coin.amount.is_zero(), "zero transfer");
             let value = amount(coin.amount.to_string().as_bytes())?;
-            balances::transfer(self.store, self.changes, &from, &to, &coin.denom, &value)?;
+            balances::transfer(
+                self.store,
+                self.changes,
+                &from,
+                &recipient,
+                &coin.denom,
+                &value,
+            )?;
             previous = &coin.denom;
         }
         Ok(())
