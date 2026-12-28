@@ -341,6 +341,13 @@ order comes from the previous verified header. The slashing test compares
 the bitmaps and counters for a new absence and an expired miss at
 79,255,003 with the next committed state. Blocks that would jail a validator remain unsupported.
 
+Before transactions, replay checks the first authorization expiry and
+deletes each expired queue entry and its message authorizations. Grants
+expiring exactly at block time remain queued until the next block with
+a later timestamp. The Osmosis SDK drains the entire expired range.
+Replay stops on candidates exceeding 4,096 rows, 64 KiB per queue value
+or 8 MiB of deletion keys.
+
 At the end of each block, replay uses ordered reads to drain the staking
 queues up to and including the block time. It retains entries on hold,
 pays unbonded funds to existing base or standard vesting accounts and
@@ -1175,6 +1182,21 @@ for general queries or for continuing along the chain.
 cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb \
   --example record_parent -- osmosis-state > parent.json
 cmp parent.json crates/osmosis-verify/tests/fixtures/parent-79255001.json
+```
+
+At two other parents, the first queued authorization has an empty
+protobuf value. The RPC verifier cannot establish membership for those
+empty values. The offline tests use a small native IAVL trace for that
+lookup and bind its store root to the app hash in the signed header.
+All remaining reads use the recorded RPC proofs. To regenerate these
+traces, use a trusted local database retaining the two heights.
+
+```sh
+for h in 79270449 79271441; do
+  cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb \
+    --example record_parent -- osmosis-state --authz "$h" > "authz-$h.json"
+  cmp "authz-$h.json" "crates/osmosis-verify/tests/fixtures/authz-$h.json"
+done
 ```
 
 ## License

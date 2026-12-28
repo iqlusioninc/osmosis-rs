@@ -1,5 +1,5 @@
-//! Extract just the IAVL records read by one known mainnet transition.
-//! Run on a freshly restored, trusted database. The source is read-only.
+//! Extract IAVL inputs for the first transition or an authz queue lookup.
+//! Run on a trusted local database. The source is read-only.
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
@@ -72,11 +72,21 @@ impl Source for Blocks {
 }
 
 fn main() -> Result<()> {
-    let dir = PathBuf::from(
-        std::env::args_os()
-            .nth(1)
-            .context("supply the database at height 79255001")?,
-    );
+    let mut args = std::env::args_os().skip(1);
+    let dir = PathBuf::from(args.next().context("supply the local database path")?);
+    let height = match args.next() {
+        None => None,
+        Some(option) => {
+            ensure!(
+                option == "--authz",
+                "usage: record_parent DIR [--authz HEIGHT]"
+            );
+            let raw = args.next().context("supply a retained authz height")?;
+            let h = raw.to_str().context("invalid height")?.parse::<i64>()?;
+            ensure!(h > 0 && args.next().is_none(), "expected a positive height");
+            Some(h)
+        }
+    };
     let options = DbOptions::default();
     ensure!(
         options.backend.db_path(&dir, "application").exists(),
@@ -86,7 +96,30 @@ fn main() -> Result<()> {
         base: kvdb::open_backend(&dir, "application", &options)?,
         reads: MemBackend::new(),
     });
-    let mut local = Local::load(trace.clone())?;
+    match height {
+        Some(h) => queue(trace.clone(), h)?,
+        None => transition(trace.clone())?,
+    }
+    let mut entries = BTreeMap::new();
+    for item in trace.reads.range(None, None, false)? {
+        let (key, value) = item?;
+        // Tree::open enumerates all roots. Retain only the selected
+        // version so recording from a newer tip gives the same fixture.
+        if let Some(h) = height
+            && let Some(version) = key.strip_prefix(b"s/k:authz/r")
+            && version != h.to_be_bytes()
+        {
+            continue;
+        }
+        entries.insert(hex::encode(key), hex::encode(value));
+    }
+    eprintln!("{} records", entries.len());
+    println!("{}", serde_json::to_string_pretty(&entries)?);
+    Ok(())
+}
+
+fn transition(trace: Arc<Trace>) -> Result<()> {
+    let mut local = Local::load(trace)?;
     let blocks = Blocks(serde_json::from_str(include_str!(
         "../tests/fixtures/osmosis-79255001.json"
     ))?);
@@ -107,16 +140,28 @@ fn main() -> Result<()> {
         working.hash()? == next.app_hash(),
         "computed the wrong post-state"
     );
-    let mut entries = BTreeMap::new();
-    for item in trace.reads.range(None, None, false)? {
-        let (key, value) = item?;
-        entries.insert(hex::encode(key), hex::encode(value));
-    }
-    eprintln!(
-        "{} records, {} bytes",
-        entries.len(),
-        trace.reads.byte_size()
+    Ok(())
+}
+
+fn queue(trace: Arc<Trace>, height: i64) -> Result<()> {
+    use iavl::{NodeCache, NodeDb, Tree};
+
+    let db = NodeDb::new(trace, b"s/k:authz/".to_vec(), NodeCache::new(64));
+    let tree = Tree::open(db)?.at_version(height)?;
+    let head = tree
+        .iter(Some(&[2]), Some(&[3]))
+        .next()
+        .transpose()?
+        .context("empty queue")?;
+    ensure!(
+        head.value.is_empty(),
+        "use RPC proofs for nonempty queue values"
     );
-    println!("{}", serde_json::to_string_pretty(&entries)?);
+    let entry = tree
+        .get_with_proof(&head.key)?
+        .context("missing queue head")?;
+    Tree::verify_membership(tree.root_hash(), &entry, &head.key, &head.value)?;
+    let gap = tree.get_with_proof(&[2])?.context("missing queue prefix")?;
+    Tree::verify_non_membership(tree.root_hash(), &gap, &[2])?;
     Ok(())
 }

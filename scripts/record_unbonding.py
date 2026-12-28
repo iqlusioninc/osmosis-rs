@@ -35,6 +35,14 @@ def main():
         queues(height)
     save("staking-queues.json")
 
+    for height in [*PARENTS, HEIGHT]:
+        # Two queue successors are present with empty values. Fetch a
+        # store commitment for record_parent's native IAVL reads instead.
+        key = b"\x00" if height in (79_270_449, 79_271_441) else b"\x02"
+        if record.query("authz", key, height)["value"] is not None:
+            raise ValueError("unexpected authz queue prefix value")
+    save("authz-queues.json")
+
     record.HEIGHT, record.HASH = HEIGHT, HASH
     record.record_chain()
 

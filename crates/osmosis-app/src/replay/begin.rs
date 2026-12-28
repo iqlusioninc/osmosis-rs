@@ -2,7 +2,7 @@
 
 use anyhow::{Context as _, Result, ensure};
 use ctypes::{Block, Header, Time};
-use osmosis_state::{Changes, Store};
+use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
 use super::{decode, read};
@@ -15,7 +15,7 @@ pub(super) fn timestamp(time: Time) -> Result<String> {
     Ok(cosmos_sdk_types::time::sortable(time.seconds, time.nanos))
 }
 
-pub(super) fn apply(store: &impl Store, block: &Block, changes: &mut Changes) -> Result<()> {
+pub(super) fn apply(store: &impl OrderedStore, block: &Block, changes: &mut Changes) -> Result<()> {
     let header = &block.header;
     // Distribution records the proposer on every block. The address uses
     // the BytesValue wire encoding.
@@ -39,6 +39,7 @@ pub(super) fn apply(store: &impl Store, block: &Block, changes: &mut Changes) ->
         last.as_slice() > cutoff.as_bytes() && last.as_slice() < current.as_bytes(),
         "downtime update or nonincreasing block time"
     );
+    super::authz::prune(store, current.as_bytes(), changes)?;
     changes.set("downtimedetector", key.to_vec(), current.into_bytes());
 
     history(store, header, changes)
