@@ -5,6 +5,7 @@ import json
 import sys
 
 import record
+from record_ibc import consensus, update_keys
 
 HEIGHT = 79_256_285
 HASH = "BF5293A4440C27F97FDEC291D45BC8B1AD53B610108BC0B18CB685A287DB57AF"
@@ -25,6 +26,17 @@ def main():
         record.query("acc", b"\x01" + owner)
         for height in (HEIGHT, HEIGHT + 1):
             record.query("bank", bytes((2, len(owner))) + owner + DENOM, height)
+    # Two different relayers deliver the same header. Each delivery
+    # prunes one expired consensus state, including the duplicate.
+    prefix = b"clients/07-tendermint-3/"
+    old = ("1-29335659", "1-29335661")
+    latest = "1-30821356"
+    for suffix in (b"iterateConsensusStates", update_keys(old[0])[-1] + b"\x00",
+                   consensus("1-30821147"), consensus(latest), *(consensus(s) for s in old)):
+        record.query("ibc", prefix + suffix)
+    record.query("ibc", prefix + b"clientState")
+    for suffix in [b"clientState", *(key for h in (*old, latest) for key in update_keys(h))]:
+        record.query("ibc", prefix + suffix, HEIGHT + 1)
     dest = record.CRATE / f"tests/fixtures/auction-{HEIGHT}.json"
     dest.write_text(json.dumps(record.RESULTS, sort_keys=True, separators=(",", ":")) + "\n")
 

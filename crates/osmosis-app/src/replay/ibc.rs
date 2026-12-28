@@ -1,6 +1,6 @@
-//! Tendermint client updates that advance the latest height (ibc-go v8).
-//! The counterparty header is checked against the on-chain client and
-//! consensus state. Only the normal forward update path is supported.
+//! Tendermint client updates (ibc-go v8). Verify against a stored trusted
+//! height, then either advance the client or confirm an identical update
+//! at its latest height. Misbehaviour handling is outside this subset.
 
 #[cfg(feature = "wasm")]
 pub(super) mod relay;
@@ -69,7 +69,7 @@ struct Client {
     allow_update_after_misbehaviour: bool,
 }
 
-#[derive(Clone, Message)]
+#[derive(Clone, PartialEq, Message)]
 struct Consensus {
     #[prost(message, required, tag = "1")]
     time: Timestamp,
@@ -124,8 +124,10 @@ impl Consensus {
 fn verify(client: &Client, prior: &Consensus, update: &ClientHeader, now: Time) -> Result<Header> {
     ensure!(height::is_zero(&client.frozen), "frozen IBC client");
     ensure!(
-        update.trusted_height == client.latest && client.latest.revision_height > 0,
-        "only updates from the latest trusted height are supported"
+        update.trusted_height.revision_number == client.latest.revision_number
+            && update.trusted_height.revision_height > 0
+            && height::lte(&update.trusted_height, &client.latest),
+        "unsupported trusted height"
     );
     let validators = ValidatorSet::from_proto(&update.trusted_validators)
         .map_err(|e| anyhow!("trusted validators: {e}"))?;
@@ -135,7 +137,7 @@ fn verify(client: &Client, prior: &Consensus, update: &ClientHeader, now: Time) 
     );
     let trusted = SignedHeader {
         header: Some(Header {
-            height: i64::try_from(client.latest.revision_height)?,
+            height: i64::try_from(update.trusted_height.revision_height)?,
             chain_id: client.chain_id.clone(),
             time: prior.block_time()?,
             next_validators_hash: prior.next_validators_hash.clone(),
@@ -208,9 +210,11 @@ fn prune(
         client_id,
         tm_store::KEY_ITERATE_CONSENSUS_STATE_PREFIX.as_bytes(),
     );
+    // The first transaction may already have deleted the right
+    // neighbor. Use the overlay to advance past all pruned entries.
+    let end = cosmos_sdk_store::prefix_end(&start).context("unbounded consensus prefix")?;
     let first = store
-        .neighbors(STORE, &start)?
-        .right
+        .first_in_range(STORE, &start, &end, false)?
         .context("missing consensus state index")?;
     let raw = first
         .key
@@ -260,36 +264,16 @@ pub(super) fn apply(
     let mut wrapper: Any = decode(&read(store, STORE, &client_key)?)?;
     ensure!(wrapper.type_url == CLIENT, "wrong client state type");
     let mut client: Client = decode(&wrapper.value)?;
-    let latest = Consensus::load(
-        store,
-        &host::full_consensus_state_key(&update.id, &client.latest),
-    )?;
     let packet = ClientHeader::decode(update.message.value.as_slice())?;
-    let header = verify(&client, &latest, &packet, host.time)?;
+    let prior = Consensus::load(
+        store,
+        &host::full_consensus_state_key(&update.id, &packet.trusted_height),
+    )?;
+    let header = verify(&client, &prior, &packet, host.time)?;
     let height = Height {
         revision_number: client.latest.revision_number,
         revision_height: u64::try_from(header.height)?,
     };
-    ensure!(
-        height::gt(&height, &client.latest),
-        "non-advancing IBC update"
-    );
-    let keys = keys(&update.id, &height);
-    ensure!(
-        store.get(STORE, &keys.state)?.is_none(),
-        "consensus state already present"
-    );
-    prune(
-        store,
-        changes,
-        &update.id,
-        host.time,
-        nanos(&client.trusting_period)?,
-    )?;
-
-    client.latest = height;
-    wrapper.value = client.encode_to_vec();
-    changes.set(STORE, client_key, wrapper.encode_to_vec());
     let state = Consensus {
         time: Timestamp {
             seconds: header.time.seconds,
@@ -298,6 +282,37 @@ pub(super) fn apply(
         root: header.app_hash,
         next_validators_hash: header.next_validators_hash,
     };
+    let keys = keys(&update.id, &height);
+    let duplicate = height == client.latest;
+    if duplicate {
+        let existing = Consensus::load(store, &keys.state)?;
+        ensure!(existing == state, "conflicting IBC consensus state");
+    } else {
+        ensure!(height::gt(&height, &client.latest), "older IBC update");
+        ensure!(
+            packet.trusted_height == client.latest,
+            "advancing from an older height unsupported"
+        );
+        ensure!(
+            store.get(STORE, &keys.state)?.is_none(),
+            "consensus state already present"
+        );
+    }
+    // ibc-go v8 UpdateState prunes before returning for a duplicate.
+    prune(
+        store,
+        changes,
+        &update.id,
+        host.time,
+        nanos(&client.trusting_period)?,
+    )?;
+
+    if duplicate {
+        return Ok(Vec::new());
+    }
+    client.latest = height;
+    wrapper.value = client.encode_to_vec();
+    changes.set(STORE, client_key, wrapper.encode_to_vec());
     let wrapped = Any {
         type_url: CONSENSUS.to_owned(),
         value: state.encode_to_vec(),
@@ -313,6 +328,9 @@ pub(super) fn apply(
     changes.set(STORE, keys.index, tm_store::consensus_state_key(&height));
     Ok(Vec::new())
 }
+
+#[cfg(test)]
+mod repeated;
 
 #[cfg(test)]
 mod tests {

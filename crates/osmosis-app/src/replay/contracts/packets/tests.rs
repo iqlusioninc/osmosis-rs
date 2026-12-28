@@ -105,7 +105,8 @@ fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Re
     let msg: MsgRecvPacket = state.message(relay::RECV)?;
     let mut changes = Changes::default();
     let header = state.header();
-    let packet = relay::receive(&state, &header, &msg.signer, msg.clone(), &mut changes)?;
+    let packet = relay::receive(&state, &header, &msg.signer, msg.clone(), &mut changes)?
+        .context("expected a fresh packet")?;
     let mut data: Transfer = serde_json::from_slice(&packet.data)?;
     let receiver = data.receiver.clone();
     let call = data
@@ -136,7 +137,10 @@ fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Re
     state.check(&changes)?;
     let after = changes.overlay(&state);
     let mut repeated = Changes::default();
-    assert!(relay::receive(&after, &header, &msg.signer, msg.clone(), &mut repeated).is_err());
+    assert!(relay::receive(&after, &header, &msg.signer, msg.clone(), &mut repeated)?.is_none());
+    let mut bad = msg.clone();
+    bad.proof_commitment.clear();
+    assert!(relay::receive(&after, &header, &msg.signer, bad, &mut repeated).is_err());
     tx::receive_account(&after, &mut repeated, &data.receiver)?;
     assert_eq!(repeated.iter().count(), 0);
     Ok(())
