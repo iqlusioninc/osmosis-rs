@@ -56,6 +56,9 @@ def capture(height, checkpoint, *, pool_id, owner, account_number, pool, spread,
         stores.append(f"\x0e{pool_id}".encode())
     for probe in probes:
         record.query(CL, probe)
+    for denom in denoms:
+        if denom.startswith(b"factory/"):
+            record.query("tokenfactory", b"denoms|" + denom + b"|beforesendhook")
     for h in (height, height + 1):
         for key in stores:
             record.query(CL, key, h)

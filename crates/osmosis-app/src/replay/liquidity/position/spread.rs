@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
-use cosmos_sdk_store::tokenfactory;
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
@@ -54,19 +53,13 @@ fn claim(
     id: u64,
     totals: &mut BTreeMap<String, Int>,
 ) -> Result<Changes> {
-    let pos = owned(state, signer, id)?;
+    let pos = owned(state, &signer.sender, id)?;
     let pool = crate::pools::concentrated(state, pos.pool)?;
     let mut writes = Changes::default();
     let rewards = accumulators::collect(state, &mut writes, &pos, &pool)?;
     let from = balances::address(&pool.spread_rewards_address)?;
     for (denom, amount) in rewards {
-        if denom.starts_with("factory/") {
-            let key = tokenfactory::before_send_hook_key(&denom);
-            ensure!(
-                state.get(tokenfactory::STORE, &key)?.is_none(),
-                "spread payout hook unsupported"
-            );
-        }
+        super::check_payout(state, &denom)?;
         balances::transfer(state, &mut writes, &from, &signer.address, &denom, &amount)?;
         let total = totals.entry(denom).or_insert_with(Int::zero);
         *total = total.checked_add(&amount)?;

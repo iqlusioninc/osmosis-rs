@@ -464,9 +464,9 @@ two-hop swap from block 79,255,089 checks the Amino name, memo and
 timeout height. Its fee balance is modeled in the test.
 The second transaction in 79,257,963 binds the minimum output of a
 split route. Replay matched both receipts and 124 writes for that block.
-The v33 Go codec supplies six fixtures covering GAMM and poolmanager
-swaps in both directions and both poolmanager split routes. To compare
-them, put an Osmosis v33.0.0 checkout in `../osmosis` and run
+The v33 Go codec supplies eight signing examples covering GAMM and
+poolmanager swaps in both directions, both poolmanager split routes and
+two concentrated liquidity withdrawals. To compare them, put an Osmosis v33.0.0 checkout in `../osmosis` and run
 
 ```sh
 root=$PWD
@@ -520,7 +520,15 @@ the proposed writes and the response against the following header.
 For full-range replacements, v33 adds the full reopened liquidity to
 the pool's separate total. Block 79,258,458 exercises that write and
 a payment that removes the sender's last units of a denomination.
-Positions with contract hooks or forfeited rewards stop replay.
+Replay also supports a full withdrawal by the owner or an authorized
+delegate. Outside the active range only one asset is returned, and
+active liquidity stays unchanged. At 79,258,474 the fee payer acts
+under a generic grant. The owner receives 1,005,753,739 units of the
+first token plus spread rewards in two denominations. The signed
+receipt and proofs cover the grant, balances, both ticks, all seven
+accumulators, the position and its indexes.
+Partial withdrawals, the final position in a pool, locks, contract hooks
+and forfeited rewards stop replay.
 
 Every 700 blocks, local replay queries registered alloy pools for their
 liquidity and normalization factors. It recomputes taker fee shares in
@@ -750,7 +758,7 @@ updated contract state. The combined response and all 129 writes in the
 block matched the signed commitments.
 
 With `wasm`, a signed `MsgExec` can dispatch up to eight messages. These can
-be exact-input poolmanager or GAMM swaps, Wasm contract executions or
+be exact-input poolmanager or GAMM swaps, full position withdrawals, Wasm contract executions or
 native bank sends to base accounts. Each sender must be
 the signer or have a current grant to that signer for the exact message
 type. Replay supports generic grants and the bank's spend-limited
@@ -899,6 +907,7 @@ python3 scripts/record_exact_out.py https://rpc.osmosis.zone
 python3 scripts/record_rewards.py https://rpc.osmosis.zone
 python3 scripts/record_withdraw.py https://rpc.osmosis.zone
 python3 scripts/record_position.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_position_exit.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_delegate.py https://rpc.osmosis.zone
 python3 scripts/record_multisend.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_twap.py https://osmosis-rpc.polkachu.com

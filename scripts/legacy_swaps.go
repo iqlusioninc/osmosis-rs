@@ -9,6 +9,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/codec"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/gogoproto/proto"
+	cl "github.com/osmosis-labs/osmosis/v33/x/concentrated-liquidity/types"
 	gamm "github.com/osmosis-labs/osmosis/v33/x/gamm/types"
 	pm "github.com/osmosis-labs/osmosis/v33/x/poolmanager/types"
 )
@@ -17,6 +18,7 @@ func main() {
 	cdc := codec.NewLegacyAmino()
 	gamm.RegisterLegacyAminoCodec(cdc)
 	pm.RegisterLegacyAminoCodec(cdc)
+	cl.RegisterCodec(cdc)
 	const sender = "osmo1mc36ksav9622w3taareeeqsqzp348rysk4e507"
 	input := sdk.NewInt64Coin("uosmo", 123)
 	output := sdk.NewInt64Coin("uatom", 456)
@@ -39,6 +41,8 @@ func main() {
 		&pm.MsgSwapExactAmountOut{Sender: sender, Routes: stepsOut, TokenOut: output, TokenInMaxAmount: cap},
 		&pm.MsgSplitRouteSwapExactAmountIn{Sender: sender, Routes: pathsIn, TokenInDenom: input.Denom, TokenOutMinAmount: minimum},
 		&pm.MsgSplitRouteSwapExactAmountOut{Sender: sender, Routes: pathsOut, TokenOutDenom: output.Denom, TokenInMaxAmount: cap},
+		&cl.MsgWithdrawPosition{Sender: sender, PositionId: 15545153, LiquidityAmount: math.LegacyMustNewDecFromStr("199645509594559.299129470850801410")},
+		&cl.MsgWithdrawPosition{Sender: sender, PositionId: 9007199254740993, LiquidityAmount: math.LegacyNewDec(5)},
 	} {
 		wire, err := proto.Marshal(msg)
 		if err != nil {

@@ -1,4 +1,4 @@
-//! In-range positions use the same signed deltas as swaps. Withdrawal
+//! Position exits use the same signed deltas as swaps. Withdrawal
 //! rounds down to whole coins. Depositing rounds each input up.
 
 use anyhow::{Result, ensure};
@@ -27,22 +27,38 @@ fn quotient(value: BigUint, difference: BigUint) -> Result<BigUint> {
 
 impl Range {
     pub(crate) fn active(pool: &Concentrated, lo: i64, hi: i64) -> Result<Self> {
+        let range = Self::for_exit(pool, lo, hi)?;
+        range.check_deposit()?;
+        Ok(range)
+    }
+
+    pub(crate) fn for_exit(pool: &Concentrated, lo: i64, hi: i64) -> Result<Self> {
         let spacing = i64::try_from(pool.tick_spacing)?;
         ensure!(
             spacing > 0 && lo % spacing == 0 && hi % spacing == 0,
             "invalid position spacing"
         );
         ensure!(
-            lo >= math::MIN_TICK && hi <= math::MAX_TICK && (lo..hi).contains(&pool.current_tick),
+            lo >= math::MIN_TICK && lo < hi && hi <= math::MAX_TICK,
             "unsupported position range"
         );
         let lower = math::tick_sqrt(lo)?;
-        let price = unsigned(&pool.current_sqrt_price, "sqrt price")?;
         let upper = math::tick_sqrt(hi)?;
-        ensure!(
-            lower < price && price < upper,
-            "position must contain the pool price"
-        );
+        // CalcActualAmounts uses the entire range for a one-sided
+        // withdrawal. Tick membership, including the lower boundary,
+        // decides whether to use the actual pool price.
+        let price = if pool.current_tick < lo {
+            lower.clone()
+        } else if pool.current_tick >= hi {
+            upper.clone()
+        } else {
+            let current = unsigned(&pool.current_sqrt_price, "sqrt price")?;
+            ensure!(
+                lower <= current && current <= upper,
+                "inconsistent pool price"
+            );
+            current
+        };
         ensure!(
             math::tick_at(&lower)? == lo && math::tick_at(&upper)? == hi,
             "noncanonical position boundary"
@@ -63,7 +79,16 @@ impl Range {
         Ok([whole(first / &*BIG)?, whole(second / &*BIG)?])
     }
 
+    fn check_deposit(&self) -> Result<()> {
+        ensure!(
+            self.lower < self.price && self.price < self.upper,
+            "deposit needs an interior price"
+        );
+        Ok(())
+    }
+
     pub(crate) fn deposit(&self, desired: &[Int; 2]) -> Result<(LegacyDec, [Int; 2])> {
+        self.check_deposit()?;
         ensure!(
             desired.iter().all(Int::is_positive),
             "in-range deposit needs both tokens"
@@ -118,6 +143,34 @@ mod tests {
         assert!(Range::active(&pool, -13_385_501, -12_379_300).is_err());
         pool.current_tick = -12_379_300;
         assert!(Range::active(&pool, -13_385_500, -12_379_300).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn exits_use_one_asset_beyond_each_boundary() -> Result<()> {
+        let shares = LegacyDec::unmarshal(b"199645509594559299129470850801410")?;
+        let mut pool = Concentrated {
+            current_tick: -52_652,
+            tick_spacing: 100,
+            ..Default::default()
+        };
+        let below = Range::for_exit(&pool, -50_000, -49_900)?;
+        assert_eq!(
+            below.withdraw(&shares)?,
+            [1_005_753_739, 0].map(Int::from_u64)
+        );
+        assert!(below.deposit(&[1, 1].map(Int::from_u64)).is_err());
+        pool.current_tick = -50_000;
+        pool.current_sqrt_price = math::tick_sqrt(-50_000)?.to_string();
+        let at_lower = Range::for_exit(&pool, -50_000, -49_900)?;
+        assert_eq!(at_lower.withdraw(&shares)?, below.withdraw(&shares)?);
+        pool.current_tick = -49_900;
+        let above = Range::for_exit(&pool, -50_000, -49_900)?;
+        let [first, second] = above.withdraw(&shares)?;
+        assert!(first.is_zero());
+        assert!(second.is_positive());
+        assert!(above.deposit(&[1, 1].map(Int::from_u64)).is_err());
+        assert!(Range::for_exit(&pool, -49_900, -49_900).is_err());
         Ok(())
     }
 }
