@@ -1,4 +1,4 @@
-//! Signed swaps with a delegated key still require the complete authenticator.
+//! Verified owner registration and delegated swaps with a complete authenticator.
 
 use super::*;
 use crate::replay::recorded::Recording;
@@ -55,7 +55,7 @@ fn key(byte: u8) -> Result<Vec<u8>> {
 }
 
 fn recording_contract(dir: &std::path::Path) -> Result<Changes> {
-    // Store the sudo request under its initial (a, t, c) and read the
+    // Store the sudo request under its initial (a, t, c, o) and read the
     // configured reply from the next byte. Every call attempts a write.
     let text = include_str!("../../../tests/fixtures/abi.wat").replace(
         "(memory (export",
@@ -80,7 +80,7 @@ fn recording_contract(dir: &std::path::Path) -> Result<Changes> {
         852u64.encode_to_vec(),
     );
     contract.set("wasm", wasmd::code_key(852), checksum.encode_to_vec());
-    for byte in b"bud" {
+    for byte in b"budp" {
         contract.set(
             "wasm",
             key(*byte)?,
@@ -166,5 +166,131 @@ fn authenticate_discards_writes_and_tracks_only_after_fees() -> Result<()> {
     let confirmed: serde_json::Value =
         serde_json::from_slice(&read(&final_writes.overlay(&staged), "wasm", &key(b'c')?)?)?;
     assert_eq!(confirmed["confirm_execution"], *msg);
+    Ok(())
+}
+
+#[test]
+fn owner_registers_an_all_of_with_authenticated_keeper_state() -> Result<()> {
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../../osmosis-verify/tests/fixtures/register-79257884.json"
+    ))?);
+    let hash = hex::decode("EB86ED074094DFEBCE887E01986B368B2699FAC0464EED7BB174D1513F3A1F5F")?;
+    let mut follower = Follower::for_replay(&rpc, 79_257_884, &hash, Config::default())?;
+    let now = Time::from_unix(1_798_383_660, 0);
+    let verified = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let block = verified.block();
+    let before = State::new(&rpc, &verified);
+    let after = State::new(&rpc, &next);
+    let dir = tempfile::tempdir()?;
+    let mut vm = crate::wasm::Runtime::new(dir.path(), &block.header)?;
+    let contract = recording_contract(dir.path())?;
+    let parent = contract.overlay(&before);
+    let mut writes = Changes::default();
+    let admission = authenticate_at(&parent, block, 0, &mut writes, Some(&mut vm))?;
+    assert!(admission.hooks.is_none());
+    let staged = writes.overlay(&parent);
+    let mut tx = admission.tx;
+    let mut reject = Changes::default();
+    reject.set("wasm", key(b'p')?, br#"{"error":"denied"}"#.to_vec());
+    let error = crate::replay::run_messages(
+        &reject.overlay(&staged),
+        &block.header,
+        &tx,
+        Some(&mut vm),
+        0,
+    )
+    .err()
+    .context("accepted denied registration")?;
+    assert!(format!("{error:#}").contains("denied"), "{error:#}");
+    let record = format!("[2]|{}|611200|", tx.sender).into_bytes();
+    assert!(staged.get("smartaccount", &record)?.is_none());
+    for (store, key, value) in [
+        (
+            "params",
+            b"smartaccount/IsSmartAccountActive".to_vec(),
+            b"false".to_vec(),
+        ),
+        ("smartaccount", record.clone(), vec![1]),
+        ("smartaccount", b"[1]|".to_vec(), u64::MAX.encode_to_vec()),
+    ] {
+        let mut invalid = Changes::default();
+        invalid.set(store, key, value);
+        assert!(
+            crate::replay::run_messages(
+                &invalid.overlay(&staged),
+                &block.header,
+                &tx,
+                Some(&mut vm),
+                0
+            )
+            .is_err()
+        );
+    }
+    let delivery = crate::replay::run_messages(&staged, &block.header, &tx, Some(&mut vm), 0)?;
+    let transition = crate::replay::Transition {
+        changes: delivery.changes,
+        receipts: vec![delivery.receipt],
+    };
+    transition.check_results(next.previous_results())?;
+    let final_state = transition.changes.overlay(&staged);
+    for (store, key) in [
+        ("smartaccount", b"[1]|".to_vec()),
+        ("smartaccount", record),
+        ("acc", auth::account_key(&tx.address)),
+        (
+            "bank",
+            [balances::prefix(&tx.address)?, b"uosmo".to_vec()].concat(),
+        ),
+        (
+            "bank",
+            [
+                balances::prefix(&balances::module("fee_collector"))?,
+                b"uosmo".to_vec(),
+            ]
+            .concat(),
+        ),
+        ("wasm", wasmd::TX_COUNTER.to_vec()),
+    ] {
+        assert_eq!(read(&final_state, store, &key)?, read(&after, store, &key)?);
+    }
+    assert_eq!(
+        read(&final_state, "smartaccount", b"[1]|")?,
+        611_201u64.encode_to_vec()
+    );
+    let hook: serde_json::Value =
+        serde_json::from_slice(&read(&final_state, "wasm", &key(b'o')?)?)?;
+    assert_eq!(
+        hook,
+        serde_json::json!({"on_authenticator_added":{
+            "account":tx.sender, "authenticator_id":"611200.1",
+            "authenticator_params":"eyJsaW1pdCI6IjUwMDAwMDAwMDAiLCJyZXNldF9wZXJpb2QiOiJkYXkiLCJ0aW1lX2xpbWl0Ijp7ImVuZCI6IjE3OTg5ODcyNjcwMDAwMDAwMDAifX0="
+        }})
+    );
+    tx.sender = CONTRACT.to_owned();
+    assert!(crate::replay::run_messages(&staged, &block.header, &tx, Some(&mut vm), 0).is_err());
+    let mut tampered: Raw = decode(&block.data.txs[0].0)?;
+    // Changing one byte of the configuration must change the signed
+    // Amino document even when the envelope and account are intact.
+    let mut body: Body = decode(&tampered.body)?;
+    let data = &mut body.messages[0].value;
+    let end = data.last_mut().context("empty registration")?;
+    *end ^= 1;
+    tampered.body = body.encode_to_vec();
+    let mut writes = Changes::default();
+    let err = authenticate(
+        &parent,
+        &block.header,
+        &tampered.encode_to_vec(),
+        1,
+        &mut writes,
+    )
+    .err()
+    .context("accepted a modified signed registration")?;
+    assert!(
+        err.to_string().contains("invalid legacy Amino signature"),
+        "{err:#}"
+    );
+    assert_eq!(writes.iter().count(), 0);
     Ok(())
 }

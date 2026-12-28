@@ -103,6 +103,8 @@ pub(super) fn sign_bytes(
     for entry in &body.messages {
         let value = match entry.type_url.as_str() {
             #[cfg(feature = "wasm")]
+            super::smart::register::ADD => super::smart::register::legacy(&entry.value)?,
+            #[cfg(feature = "wasm")]
             EXECUTE => {
                 let exec: Execute = decode(&entry.value)?;
                 let inline: Value = serde_json::from_slice(&exec.msg)?;

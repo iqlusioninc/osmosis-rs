@@ -1,5 +1,7 @@
-//! A bounded v33 smart-account path for one direct, self-paying pool
-//! manager swap. All three AllOf children must be understood and enforced.
+//! Register a v33 AllOf or use it for one direct, self-paying swap.
+//! All three children must be understood before a contract can run.
+
+pub(in crate::replay) mod register;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use cosmwasm_std::Binary;
@@ -12,6 +14,7 @@ use super::{Account, Any, Body, Fee, amount, balances, decode, read};
 use crate::replay::swaps;
 use crate::wasm::Runtime;
 
+const STORE: &str = "smartaccount";
 const EXTENSION: &str = "/osmosis.smartaccount.v1beta1.TxExtension";
 
 #[derive(Clone, Message)]
@@ -57,7 +60,13 @@ fn key(owner: &str, id: u64) -> Vec<u8> {
     format!("[2]|{owner}|{id}|").into_bytes()
 }
 
-fn allowed(config: &[u8], msg: &Any) -> Result<()> {
+#[derive(Clone, Copy)]
+enum Use<'a> {
+    Register,
+    Authorize(&'a Any),
+}
+
+fn allowed(config: &[u8], purpose: Use<'_>) -> Result<()> {
     let children: Vec<Child> = serde_json::from_slice(config)?;
     ensure!(
         (2..=32).contains(&children.len()),
@@ -68,9 +77,13 @@ fn allowed(config: &[u8], msg: &Any) -> Result<()> {
         ensure!(child.kind == "MessageFilter", "unsupported AnyOf child");
         // A field predicate must never be reduced to its type URL.
         let filter: Filter = serde_json::from_slice(&child.config)?;
-        found |= filter.url == msg.type_url;
+        if let Use::Authorize(msg) = purpose {
+            found |= filter.url == msg.type_url;
+        }
     }
-    ensure!(found, "message excluded by smart account");
+    if let Use::Authorize(_) = purpose {
+        ensure!(found, "message excluded by smart account");
+    }
     Ok(())
 }
 
@@ -99,10 +112,7 @@ pub(super) fn select(
     let &[id] = selection.ids.as_slice() else {
         bail!("expected one selected authenticator");
     };
-    ensure!(
-        id > 0 && i64::try_from(id).is_ok(),
-        "invalid authenticator ID"
-    );
+    validate_id(id)?;
     ensure!(
         matches!(
             msg.type_url.as_str(),
@@ -111,17 +121,32 @@ pub(super) fn select(
         "unsupported smart account message"
     );
     swaps::Trade::decode(&account.address, &msg.type_url, &msg.value)?;
+    require_active(store)?;
+    let raw = read(store, STORE, &key(&account.address, id))?;
+    ensure!(raw.len() <= super::MAX_TX_BYTES, "oversized authenticator");
+    let record: Record = decode(&raw)?;
+    ensure!(record.id == id, "unexpected authenticator ID");
+    parse(&record, Use::Authorize(msg)).map(Some)
+}
+
+fn require_active(store: &impl Store) -> Result<()> {
     ensure!(
         read(store, "params", b"smartaccount/IsSmartAccountActive")? == b"true",
         "smart accounts disabled"
     );
-    let raw = read(store, "smartaccount", &key(&account.address, id))?;
-    ensure!(raw.len() <= super::MAX_TX_BYTES, "oversized authenticator");
-    let record: Record = decode(&raw)?;
+    Ok(())
+}
+
+fn validate_id(id: u64) -> Result<()> {
     ensure!(
-        record.id == id && record.kind == "AllOf",
-        "unexpected authenticator"
+        id > 0 && i64::try_from(id).is_ok(),
+        "invalid authenticator ID"
     );
+    Ok(())
+}
+
+fn parse(record: &Record, purpose: Use<'_>) -> Result<Authority> {
+    ensure!(record.kind == "AllOf", "unexpected authenticator");
     let [signature, wasm, filters]: [Child; 3] = serde_json::from_slice(&record.config)?;
     ensure!(
         signature.kind == "SignatureVerification"
@@ -129,12 +154,16 @@ pub(super) fn select(
             && filters.kind == "AnyOf",
         "unsupported authenticator composition"
     );
-    allowed(&filters.config, msg)?;
+    allowed(&filters.config, purpose)?;
     let key = PublicKey::from_byte_array_compressed(signature.config.as_slice().try_into()?)?;
     let contract: Contract = serde_json::from_slice(&wasm.config)?;
     balances::address(&contract.contract)?;
     serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&contract.params)?;
-    Ok(Some(Authority { key, contract, id }))
+    Ok(Authority {
+        key,
+        contract,
+        id: record.id,
+    })
 }
 
 #[derive(Serialize)]
@@ -197,6 +226,11 @@ struct Authentication<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Sudo<'a> {
+    OnAuthenticatorAdded {
+        account: &'a str,
+        authenticator_params: &'a Binary,
+        authenticator_id: String,
+    },
     Authenticate(Authentication<'a>),
     Track(Hook<'a>),
     ConfirmExecution(Hook<'a>),
@@ -279,22 +313,22 @@ impl Authority {
     }
 }
 
-impl Hooks {
-    fn call(
-        &self,
-        vm: &mut Runtime<'_>,
-        store: &impl OrderedStore,
-        index: u32,
-        bytes: &[u8],
-    ) -> Result<Changes> {
-        let (writes, response) = vm.dispatch(store, index, &self.contract, None, bytes)?;
-        ensure!(
-            response.messages.is_empty(),
-            "unsupported authenticator submessage"
-        );
-        Ok(writes)
-    }
+fn call(
+    contract: &str,
+    vm: &mut Runtime<'_>,
+    store: &impl OrderedStore,
+    index: u32,
+    bytes: &[u8],
+) -> Result<Changes> {
+    let (writes, response) = vm.dispatch(store, index, contract, None, bytes)?;
+    ensure!(
+        response.messages.is_empty(),
+        "unsupported authenticator submessage"
+    );
+    Ok(writes)
+}
 
+impl Hooks {
     pub(super) fn authenticate(
         &self,
         vm: &mut Runtime<'_>,
@@ -302,7 +336,7 @@ impl Hooks {
         index: u32,
     ) -> Result<()> {
         // v33 discards the authentication cache even on success.
-        self.call(vm, store, index, &self.authenticate)
+        call(&self.contract, vm, store, index, &self.authenticate)
             .context("authenticator check")?;
         Ok(())
     }
@@ -313,8 +347,7 @@ impl Hooks {
         store: &impl OrderedStore,
         index: u32,
     ) -> Result<Changes> {
-        self.call(vm, store, index, &self.track)
-            .context("authenticator tracking")
+        call(&self.contract, vm, store, index, &self.track).context("authenticator tracking")
     }
 
     pub(in crate::replay) fn confirm(
@@ -323,8 +356,7 @@ impl Hooks {
         store: &impl OrderedStore,
         index: u32,
     ) -> Result<Changes> {
-        self.call(vm, store, index, &self.confirm)
-            .context("authenticator confirmation")
+        call(&self.contract, vm, store, index, &self.confirm).context("authenticator confirmation")
     }
 }
 
@@ -348,14 +380,26 @@ mod tests {
         let conditional =
             filter(serde_json::json!({"@type": swaps::EXACT_IN, "sender": "restricted"}));
         let unknown = serde_json::json!({"type":"AnotherAuthenticator", "config": ""});
-        allowed(&serde_json::to_vec(&[&other, &matching])?, &msg)?;
+        allowed(
+            &serde_json::to_vec(&[&other, &matching])?,
+            Use::Authorize(&msg),
+        )?;
+        allowed(&serde_json::to_vec(&[&other, &other])?, Use::Register)?;
+        assert!(
+            allowed(
+                &serde_json::to_vec(&[&matching, &conditional])?,
+                Use::Register
+            )
+            .is_err()
+        );
+        assert!(allowed(&serde_json::to_vec(&[&matching, &unknown])?, Use::Register).is_err());
         for filters in [
             [&other, &other],
             [&conditional, &other],
             [&matching, &unknown],
             [&matching, &conditional],
         ] {
-            assert!(allowed(&serde_json::to_vec(&filters)?, &msg).is_err());
+            assert!(allowed(&serde_json::to_vec(&filters)?, Use::Authorize(&msg)).is_err());
         }
         Ok(())
     }
