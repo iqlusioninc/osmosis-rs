@@ -93,7 +93,7 @@ impl Case {
     }
 }
 
-fn cases() -> Result<[Case; 3]> {
+fn cases() -> Result<[Case; 4]> {
     Ok(serde_json::from_str(include_str!(
         "../../../../tests/fixtures/packets-v33.json"
     ))?)
@@ -101,7 +101,7 @@ fn cases() -> Result<[Case; 3]> {
 
 #[test]
 fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Result<()> {
-    let [state, _, _] = cases()?;
+    let [state, ..] = cases()?;
     let msg: MsgRecvPacket = state.message(relay::RECV)?;
     let mut changes = Changes::default();
     let header = state.header();
@@ -142,7 +142,7 @@ fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Re
 
 #[test]
 fn invalid_receipts_leave_no_writes() -> Result<()> {
-    let [state, _, _] = cases()?;
+    let [state, ..] = cases()?;
     let msg: MsgRecvPacket = state.message(relay::RECV)?;
     let signer = msg.signer.clone();
     let check = |mutated| -> Result<()> {
@@ -177,7 +177,7 @@ fn invalid_receipts_leave_no_writes() -> Result<()> {
 
 #[test]
 fn acknowledgements_check_both_commitments_before_releasing_a_callback() -> Result<()> {
-    for state in cases()?.into_iter().skip(1) {
+    for state in cases()?.into_iter().skip(1).take(2) {
         let msg: MsgAcknowledgement = state.message(relay::ACK)?;
         let mut changes = Changes::default();
         let header = state.header();
@@ -304,5 +304,64 @@ fn callback_failure_requires_a_verified_ack_and_a_strict_gas_bound() -> Result<(
     ack.proof_acked.clear();
     tx.messages[1].value = ack.encode_to_vec();
     assert!(crate::replay::run_messages(&pending, &header, &tx, Some(&mut vm), 0).is_err());
+    Ok(())
+}
+
+#[test]
+fn signed_alternative_fee_and_remote_acknowledgement() -> Result<()> {
+    let mut sent: Case =
+        serde_json::from_str(include_str!("../../../../tests/fixtures/fee-79255430.json"))?;
+    let tx_bytes = hex::decode(&sent.transaction)?;
+    let mut changes = Changes::default();
+    let authenticated = tx::authenticate(&sent, &sent.header(), &tx_bytes, 1, &mut changes)?;
+    sent.check(&changes)?;
+    let transfer: celestia_proto::ibc::applications::transfer::v1::MsgTransfer =
+        decode(&authenticated.messages[0].value)?;
+
+    // An absent registration must stop replay before any fee write.
+    let (_, _, entry) = sent
+        .before
+        .iter_mut()
+        .find(|(s, k, _)| s == "txfees" && k.starts_with(&hex::encode("fee_tokens")))
+        .context("fee token")?;
+    *entry = None;
+    let mut rejected = Changes::default();
+    assert!(tx::authenticate(&sent, &sent.header(), &tx_bytes, 1, &mut rejected).is_err());
+    assert_eq!(rejected.iter().count(), 0);
+
+    let [_, _, _, acknowledged] = cases()?;
+    let ack: MsgAcknowledgement = acknowledged.message(relay::ACK)?;
+    let original = success_ack(&ack.acknowledgement)?.context("missing remote success")?;
+    assert_eq!(original.as_slice(), ack.acknowledgement);
+    assert_ne!(original.as_slice(), relay::SUCCESS);
+    let mut bad = ack.clone();
+    bad.acknowledgement = relay::SUCCESS.to_vec();
+    let mut delta = Changes::default();
+    let header = acknowledged.header();
+    assert!(relay::acknowledge(&acknowledged, &header, &ack.signer, bad, &mut delta).is_err());
+    assert_eq!(delta.iter().count(), 0);
+    let signer = ack.signer.clone();
+    let (packet, callback) = relay::acknowledge(&acknowledged, &header, &signer, ack, &mut delta)?;
+    assert!(callback.is_none());
+    let data: Transfer = serde_json::from_slice(&packet.data)?;
+    assert_eq!(data.sender, authenticated.sender);
+    assert_eq!(data.memo, transfer.memo);
+    assert_eq!(packet.source_channel, transfer.source_channel);
+    assert_eq!(packet.sequence, 804_956);
+    acknowledged.check(&delta)
+}
+
+#[test]
+fn rejects_ambiguous_empty_and_noncanonical_acknowledgements() -> Result<()> {
+    assert!(success_ack(br#"{"error":"refund"}"#)?.is_none());
+    for input in [
+        r#"{"result":""}"#,
+        r#"{"error":" "}"#,
+        r#"{"result":"AQ==","error":"refund"}"#,
+        r#"{"result":"invalid"}"#,
+        r#"{ "result": "AQ==" }"#,
+    ] {
+        assert!(success_ack(input.as_bytes()).is_err());
+    }
     Ok(())
 }

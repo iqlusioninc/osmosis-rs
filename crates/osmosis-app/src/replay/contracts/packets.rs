@@ -117,9 +117,29 @@ pub(in crate::replay) enum Outcome {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ErrorAck {
-    error: String,
+#[serde(rename_all = "snake_case")]
+enum Acknowledgement {
+    Result(Binary),
+    Error(String),
+}
+
+// Successful applications may return arbitrary nonempty data, including
+// an acknowledgement wrapped by a remote Wasm hook. The callback receives
+// the complete JSON acknowledgement whose bytes were proven by the relay.
+fn success_ack(bytes: &[u8]) -> Result<Option<Binary>> {
+    let ack: Acknowledgement = serde_json::from_slice(bytes)?;
+    let wire = serde_json::to_vec(&ack)?;
+    ensure!(wire == bytes, "noncanonical transfer acknowledgement");
+    match ack {
+        Acknowledgement::Result(data) => {
+            ensure!(!data.is_empty(), "empty acknowledgement result");
+            Ok(Some(Binary::from(wire)))
+        }
+        Acknowledgement::Error(error) => {
+            ensure!(!error.trim().is_empty(), "empty acknowledgement error");
+            Ok(None)
+        }
+    }
 }
 
 // x/ibc-hooks v0.0.22 charges the full CallbackGasLimit after a
@@ -247,30 +267,23 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
 
     fn acknowledge(&mut self, signer: &str, msg: &[u8], gas_wanted: i64) -> Result<Outcome> {
         let msg: MsgAcknowledgement = decode(msg)?;
-        let success = msg.acknowledgement == relay::SUCCESS;
-        if !success {
-            let ack: ErrorAck = serde_json::from_slice(&msg.acknowledgement)?;
-            ensure!(
-                !ack.error.trim().is_empty() && serde_json::to_vec(&ack)? == msg.acknowledgement,
-                "unsupported transfer acknowledgement"
-            );
-        }
+        let success = success_ack(&msg.acknowledgement)?;
         let (packet, callback) =
             relay::acknowledge(self.store, self.header, signer, msg, self.changes)?;
         let data: Transfer = serde_json::from_slice(&packet.data)?;
         ensure!(
-            success || callback.is_some(),
+            success.is_some() || callback.is_some(),
             "refund without a callback unsupported"
         );
         if let Some(contract) = callback {
             ensure!(data.sender == contract, "unexpected packet callback");
-            if !success {
+            let Some(ack) = success else {
                 return failed_callback(self.store, &packet, &data, &contract, gas_wanted);
-            }
+            };
             bank::address(&contract)?;
             let body = serde_json::to_vec(&json!({"ibc_lifecycle_complete":{"ibc_ack":{
                 "channel":packet.source_channel, "sequence":packet.sequence,
-                "ack":Binary::from(relay::SUCCESS), "success":true,
+                "ack":ack, "success":true,
             }}}))?;
             self.call(&contract, None, &body, 0)
                 .context("processing acknowledgement callback")?;

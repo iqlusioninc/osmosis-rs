@@ -212,6 +212,22 @@ pub(super) fn endpoint(
     Ok((cp, connection, hop.clone()))
 }
 
+// The send hook looks for a top-level callback only. Retain the original
+// memo bytes for remote contracts, including their whitespace and key order.
+fn local_callback(memo: &str) -> Result<Option<Callback>> {
+    ensure!(memo.len() <= 4 << 10, "transfer memo outside replay limit");
+    if !memo.trim_start().starts_with('{') {
+        return Ok(None);
+    }
+    let fields: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
+        serde_json::from_str(memo)?;
+    if !fields.contains_key("ibc_callback") {
+        return Ok(None);
+    }
+    ensure!(memo.len() <= 256, "local callback outside replay limit");
+    Ok(Some(serde_json::from_str(memo)?))
+}
+
 fn sender_and_memo(
     msg: &MsgTransfer,
     signer: &str,
@@ -229,11 +245,9 @@ fn sender_and_memo(
         height.revision_height != 0 || (height.revision_number == 0 && msg.timeout_timestamp != 0),
         "missing or invalid transfer timeout"
     );
-    if msg.memo.is_empty() {
+    let Some(hook) = local_callback(&msg.memo)? else {
         return Ok((owner, None));
-    }
-    ensure!(msg.memo.len() <= 256, "transfer memo outside replay limit");
-    let hook: Callback = serde_json::from_str(&msg.memo)?;
+    };
     ensure!(hook.ibc_callback == signer, "expected sender callback");
     let key = [&[2][..], &owner].concat();
     ensure!(
@@ -410,6 +424,18 @@ mod tests {
         records.owners.owners[0].name = path;
         records.owners.owners.pop();
         assert!(check_owners(&records, channel).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn remote_instructions_cannot_hide_a_local_callback() -> Result<()> {
+        assert!(local_callback("remote").is_ok_and(|v| v.is_none()));
+        assert!(local_callback(r#"{"wasm":{"msg":{"ibc_callback":"nested"}}}"#)?.is_none());
+        assert!(local_callback(r#"{"ibc_callback":null}"#).is_err());
+        assert!(local_callback(r#"{"ibc_callback":"local","wasm":{}}"#).is_err());
+        assert!(local_callback(r#"{"ibc_callback":"a","ibc_callback":"b"}"#).is_err());
+        assert!(local_callback(r#"{"ibc_callback":"local"}"#)?.is_some());
+        assert!(local_callback(&"x".repeat(4097)).is_err());
         Ok(())
     }
 }

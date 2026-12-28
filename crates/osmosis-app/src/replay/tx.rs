@@ -66,6 +66,34 @@ struct Fee {
     payer: String,
 }
 
+// x/txfees v33 registers each alternative fee token under its denomination.
+// Its pool ID is used later by the epoch hook. Ante sends the original coin.
+#[derive(Clone, Message)]
+struct FeeToken {
+    #[prost(string, tag = "1")]
+    denom: String,
+    #[prost(uint64, tag = "2")]
+    pool: u64,
+}
+
+fn fee_collector(store: &impl Store, denom: &str) -> Result<&'static str> {
+    if denom == "uosmo" {
+        return Ok("fee_collector");
+    }
+    crate::fees::validate_denom(denom)?;
+    ensure!(
+        read(store, "txfees", b"base_denom")? == b"uosmo",
+        "unsupported base fee token"
+    );
+    let key = [b"fee_tokens".as_slice(), denom.as_bytes()].concat();
+    let token: FeeToken = decode(&read(store, "txfees", &key)?)?;
+    ensure!(
+        token.denom == denom && token.pool > 0,
+        "invalid registered fee token"
+    );
+    Ok("non_native_fee_collector")
+}
+
 impl Fee {
     fn check_payer(&self, signer: &str) -> Result<()> {
         ensure!(
@@ -243,17 +271,16 @@ pub(super) fn authenticate(
     fee.check_payer(&account.address)?;
     ensure!(fee.amount.len() <= 1, "multiple fee tokens unsupported");
     if let Some(coin) = fee.amount.first() {
-        ensure!(
-            coin.denom == "uosmo",
-            "non-native transaction fees unsupported"
-        );
+        let collector = fee_collector(store, &coin.denom)?;
+        let value = amount(&coin.amount)?;
+        ensure!(value.is_positive(), "nonpositive transaction fee");
         balances::transfer(
             store,
             changes,
             &address,
-            &balances::module("fee_collector"),
+            &balances::module(collector),
             &coin.denom,
-            &amount(&coin.amount)?,
+            &value,
         )?;
     }
     account.sequence = account
