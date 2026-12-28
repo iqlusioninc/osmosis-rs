@@ -294,3 +294,89 @@ fn owner_registers_an_all_of_with_authenticated_keeper_state() -> Result<()> {
     assert_eq!(writes.iter().count(), 0);
     Ok(())
 }
+
+#[test]
+fn owner_rotates_a_contract_authenticator_after_a_swap() -> Result<()> {
+    use crate::replay::{Responses, run_messages};
+
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../../osmosis-verify/tests/fixtures/register-79259561.json"
+    ))?);
+    let hash = hex::decode("462B1C522A30D57D7E826E0E53CA3799220BE2F14F43FFFB0D7B11C1E1BD5B64")?;
+    let mut follower = Follower::for_replay(&rpc, 79_259_561, &hash, Config::default())?;
+    let now = Time::from_unix(1_798_384_000, 0);
+    let verified = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let block = verified.block();
+    let before = State::new(&rpc, &verified);
+    let after = State::new(&rpc, &next);
+    let dir = tempfile::tempdir()?;
+    let mut vm = crate::wasm::Runtime::new(dir.path(), &block.header)?;
+    let contract = recording_contract(dir.path())?;
+    let parent = contract.overlay(&before);
+    let mut writes = Changes::default();
+    let admission = authenticate_at(&parent, block, 0, &mut writes, Some(&mut vm))?;
+    assert!(admission.hooks.is_none());
+    let staged = writes.overlay(&parent);
+    let mut tx = admission.tx;
+    assert_eq!(tx.messages.len(), 3);
+
+    // Verify the complete signed transaction, then exercise the two
+    // authenticator messages independently of the preceding swap.
+    let swap = tx.messages.remove(0);
+    assert!(swap.type_url.ends_with(".MsgSplitRouteSwapExactAmountIn"));
+    let old = format!("[2]|{}|602722|", tx.sender).into_bytes();
+    let new = format!("[2]|{}|611201|", tx.sender).into_bytes();
+    let mut reject = Changes::default();
+    reject.set("wasm", key(b'p')?, br#"{"error":"denied"}"#.to_vec());
+    let error = run_messages(
+        &reject.overlay(&staged),
+        &block.header,
+        &tx,
+        Some(&mut vm),
+        0,
+    )
+    .err()
+    .context("accepted denied removal")?;
+    assert!(format!("{error:#}").contains("denied"), "{error:#}");
+    assert!(staged.get("smartaccount", &old)?.is_some());
+    assert!(staged.get("smartaccount", &new)?.is_none());
+
+    let add = tx.messages.pop().context("missing addition")?;
+    let removal = run_messages(&staged, &block.header, &tx, Some(&mut vm), 0)?;
+    let removed = removal.changes.overlay(&staged);
+    assert!(removed.get("smartaccount", &old)?.is_none());
+    assert_eq!(
+        read(&removed, "smartaccount", b"[1]|")?,
+        611_201u64.encode_to_vec()
+    );
+    let hook: serde_json::Value = serde_json::from_slice(&read(&removed, "wasm", &key(b'o')?)?)?;
+    assert_eq!(
+        hook,
+        serde_json::json!({"on_authenticator_removed":{
+            "account":tx.sender, "authenticator_id":"602722.1",
+            "authenticator_params":"eyJsaW1pdCI6IjUwMDAwMDAwMDAiLCJyZXNldF9wZXJpb2QiOiJkYXkiLCJ0aW1lX2xpbWl0Ijp7ImVuZCI6IjE3OTE3MDQ0MzIwMDAwMDAwMDAifX0="
+        }})
+    );
+    assert!(run_messages(&removed, &block.header, &tx, Some(&mut vm), 0).is_err());
+
+    tx.messages.push(add);
+    let rotation = run_messages(&staged, &block.header, &tx, Some(&mut vm), 0)?;
+    let state = rotation.changes.overlay(&staged);
+    for item in [b"[1]|".to_vec(), old, new] {
+        assert_eq!(
+            state.get("smartaccount", &item)?,
+            after.get("smartaccount", &item)?
+        );
+    }
+    let result = next.previous_results().first().context("missing result")?;
+    assert_eq!(rotation.receipt.code, result.code);
+    assert_eq!(rotation.receipt.gas_wanted, result.gas_wanted);
+    let expected: Responses = decode(&result.data)?;
+    let observed: Responses = decode(&rotation.receipt.data)?;
+    assert_eq!(expected.responses.len(), 3);
+    assert_eq!(observed.responses, expected.responses[1..]);
+    tx.sender = CONTRACT.into();
+    assert!(run_messages(&staged, &block.header, &tx, Some(&mut vm), 0).is_err());
+    Ok(())
+}

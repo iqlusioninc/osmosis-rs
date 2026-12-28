@@ -105,7 +105,9 @@ pub(super) fn sign_bytes(
     for entry in &body.messages {
         let value = match entry.type_url.as_str() {
             #[cfg(feature = "wasm")]
-            super::smart::register::ADD => super::smart::register::legacy(&entry.value)?,
+            super::smart::register::ADD | super::smart::register::REMOVE => {
+                super::smart::register::legacy(entry)?
+            }
             #[cfg(feature = "wasm")]
             EXECUTE => {
                 let exec: Execute = decode(&entry.value)?;

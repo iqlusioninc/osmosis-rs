@@ -451,6 +451,14 @@ owner signature, the 611200.1 hook request, the signed receipt and the
 record and ID counter against proofs. It uses a recording contract to
 check the request and exercise a rejected hook.
 
+An owner can remove an AllOf using the same signing modes. The removal
+hook receives the stored parameters and can reject the request. Removal
+leaves the global counter unchanged. In block 79,259,562 a split swap
+preceded removal of 602722 and registration of 611201. The fixture
+checks the signed transaction, both authenticator responses and the
+before and after records. Full replay also ran the original contracts
+and matched the app hash after 114 writes across both transactions.
+
 The swaps at heights 79,256,432 and 79,256,549 use this path. The first
 charges 268,411 uosmo on a 33,551,318 uosmo input to pool 1635. The second
 uses a split route. Both resulting app hashes matched the next signed header.

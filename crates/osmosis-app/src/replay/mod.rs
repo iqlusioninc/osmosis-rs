@@ -325,16 +325,16 @@ fn run_messages(
                     &mut writes,
                 )?,
                 #[cfg(feature = "wasm")]
-                tx::smart::register::ADD => {
+                tx::smart::register::ADD | tx::smart::register::REMOVE => {
                     writes = tx::smart::register::apply(
                         &parent,
                         &tx.sender,
-                        &message.value,
+                        message,
                         vm.as_deref_mut()
-                            .context("registration requires a Wasm runtime")?,
+                            .context("authenticator change requires a Wasm runtime")?,
                         index,
                     )?;
-                    // MsgAddAuthenticatorResponse.success
+                    // Both responses encode success as bool field 1.
                     true.encode_to_vec()
                 }
                 #[cfg(feature = "wasm")]
