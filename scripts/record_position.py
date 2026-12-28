@@ -1,4 +1,4 @@
-"""Capture an unlocked in-range liquidity addition and the next commitment."""
+"""Record in-range and full-range liquidity additions and their next commitments."""
 
 import hashlib
 import json
@@ -6,69 +6,109 @@ import sys
 
 import record
 
-HEIGHT = 79_255_797
-HASH = "5462FC97E37A27DB70D2C75F2D354ADD548BEB15A09B5178B6BAD1C123150412"
 CL = "concentratedliquidity"
-OWNER = bytes.fromhex("2497bcaa2e16a1fde4c77a10f94a0dd5ef546446")
-POOL = bytes.fromhex("e44ea4abacd5a668dfaf6c2b9e63cf238880fba71a459480218fd548b14e74f3")
-INCENTIVES = bytes.fromhex("283b3696c0caf2b29766c532460c5f23a1e46f87a9ee5c39aa892e801c380f9b")
-SPREAD = bytes.fromhex("7310f6bd6de9f91390b9adf62f9df678b90cfe3008592b14ef2ad3c86bbdf411")
-DENOMS = (
-    b"ibc/BC26A7A805ECD6822719472BCB7842A48EF09DF206182F8F259B2593EB5D23FB",
-    b"ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2",
-)
 
 
-def keys():
-    yield b"\x032639"
+def keys(pool_id, owner, denoms, ticks, positions):
+    yield f"\x03{pool_id}".encode()
     yield b"\x07"
-    yield b"\x04|2639|2|34703|"
-    for denom in DENOMS:
+    for denom in denoms:
         yield b"\x13" + denom
-    pool = (2639).to_bytes(8, "big")
-    for tick in (-13_385_500, -12_379_300):
-        yield b"\x01" + pool + b"\x05" + tick.to_bytes(8, "big", signed=True)
-    for number in (15_545_998, 15_546_099):
+    pool = pool_id.to_bytes(8, "big")
+    for tick in ticks:
+        sign = b"\x05" if tick < 0 else b"\x06"
+        yield b"\x01" + pool + sign + tick.to_bytes(8, "big", signed=True)
+    for number in positions:
         yield f"\x08{number}".encode()
-        yield f"\x02|{OWNER.hex()}|2639|{number}".encode()
+        yield f"\x02|{owner.hex()}|{pool_id}|{number}".encode()
         yield b"\x09" + pool + b"|" + number.to_bytes(8, "big")
-    for name in [f"\x0c/2639/{i}" for i in range(6)] + ["\x0b/2639"]:
+    for name in [f"\x0c/{pool_id}/{i}" for i in range(6)] + [f"\x0b/{pool_id}"]:
         yield f"accum||acc||{name}".encode()
-        for number in (15_545_998, 15_546_099):
+        for number in positions:
             suffix = f"\x0a|{number}" if name.startswith("\x0b") else f"\x08{number}"
             yield f"accum||pos||{name}||{suffix}".encode()
 
 
-def main():
-    record.HEIGHT, record.HASH = HEIGHT, HASH
+def capture(height, checkpoint, *, pool_id, owner, account_number, pool, spread,
+            denoms, ticks, positions, incentives=None):
+    record.RESULTS.clear()
+    record.HEIGHT, record.HASH = height, checkpoint
     record.record_chain()
     record.memo_params()
-    # Absence proofs also give the immediate neighbors of the index
-    # prefixes and the key just beyond the first incentive record.
-    for probe in [
-        b"\x15", b"\x16", b"\x0d15545998", b"\x0d15546099",
-        b"\x09" + (2639).to_bytes(8, "big"), b"\x142639|",
-        b"\x04|2639|", b"\x04|2639|2|34703|\x00",
-    ]:
-        record.query(CL, probe)
+    # Absence proofs give the immediate neighbors of the index prefixes.
+    probes = [
+        b"\x15", b"\x16", *(f"\x0d{n}".encode() for n in positions),
+        b"\x09" + pool_id.to_bytes(8, "big"), f"\x14{pool_id}|".encode(),
+        f"\x04|{pool_id}|".encode(),
+    ]
+    stores = list(keys(pool_id, owner, denoms, ticks, positions))
     fee_collector = hashlib.sha256(b"fee_collector").digest()[:20]
-    for h in (HEIGHT, HEIGHT + 1):
-        for key in keys():
+    balances = [
+        (owner, (*denoms, b"uosmo")), (pool, denoms), (spread, denoms),
+        (fee_collector, [b"uosmo"]),
+    ]
+    if incentives:
+        address, key = incentives
+        probes.append(key + b"\x00")
+        stores.append(key)
+        balances.append((address, [b"uosmo"]))
+    if ticks == (-108_000_000, 342_000_000):
+        stores.append(f"\x0e{pool_id}".encode())
+    for probe in probes:
+        record.query(CL, probe)
+    for h in (height, height + 1):
+        for key in stores:
             record.query(CL, key, h)
-        record.query("acc", b"\x01" + OWNER, h)
-        record.account_index(4_715_657, h)
+        record.query("acc", b"\x01" + owner, h)
+        record.account_index(account_number, h)
         record.query("wasm", b"\x08", h)
-        for account, denoms in [
-            (OWNER, (*DENOMS, b"uosmo")), (POOL, DENOMS), (SPREAD, DENOMS),
-            (INCENTIVES, [b"uosmo"]), (fee_collector, [b"uosmo"]),
-        ]:
-            for denom in denoms:
+        for account, assets in balances:
+            for denom in assets:
                 record.query("bank", bytes([2, len(account)]) + account + denom, h)
-    dest = record.CRATE / f"tests/fixtures/position-{HEIGHT}.json"
+    dest = record.CRATE / f"tests/fixtures/position-{height}.json"
     dest.write_text(json.dumps(record.RESULTS, sort_keys=True, separators=(",", ":")) + "\n")
+
+
+def active():
+    capture(
+        79_255_797, "5462FC97E37A27DB70D2C75F2D354ADD548BEB15A09B5178B6BAD1C123150412",
+        pool_id=2639,
+        owner=bytes.fromhex("2497bcaa2e16a1fde4c77a10f94a0dd5ef546446"),
+        account_number=4_715_657,
+        pool=bytes.fromhex("e44ea4abacd5a668dfaf6c2b9e63cf238880fba71a459480218fd548b14e74f3"),
+        spread=bytes.fromhex("7310f6bd6de9f91390b9adf62f9df678b90cfe3008592b14ef2ad3c86bbdf411"),
+        denoms=(
+            b"ibc/BC26A7A805ECD6822719472BCB7842A48EF09DF206182F8F259B2593EB5D23FB",
+            b"ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2",
+        ),
+        ticks=(-13_385_500, -12_379_300),
+        positions=(15_545_998, 15_546_099),
+        incentives=(
+            bytes.fromhex("283b3696c0caf2b29766c532460c5f23a1e46f87a9ee5c39aa892e801c380f9b"),
+            b"\x04|2639|2|34703|",
+        ),
+    )
+
+
+def full_range():
+    capture(
+        79_258_457, "E0A5CECA7271BE4FA55E714E5713CD09E28B6079BB4C55831523DD418D4C80EC",
+        pool_id=3502,
+        owner=bytes.fromhex("ffea27b6e5ac32df7f500bf7baf8f11684fe7184"),
+        account_number=4_713_946,
+        pool=bytes.fromhex("e01923249eee764f33880eb443e772d7d585256207f6319914e4f54bea7b87ec"),
+        spread=bytes.fromhex("d85df0dc8bffd6dfd76a25f8dc65a113dceb91e5bd3be8ab3c5fe91fa102f179"),
+        denoms=(
+            b"factory/osmo1z6r6qdknhgsc0zeracktgpcxf43j6sekq07nw8sxduc9lg0qjjlqfu25e3/alloyed/allBTC",
+            b"factory/osmo147h5x9pcj7lm0cttlaefx6sqq5vdfnmwfcqxkmjd7exqm9gc7grqhr75m0/alloyed/allUSDC",
+        ),
+        ticks=(-108_000_000, 342_000_000),
+        positions=(15_546_098, 15_546_100),
+    )
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or not sys.argv[1].startswith("https://"):
         sys.exit("Usage: python3 scripts/record_position.py HTTPS_RPC_URL")
-    main()
+    active()
+    full_range()

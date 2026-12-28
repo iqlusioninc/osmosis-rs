@@ -12,7 +12,7 @@ use prost::Message;
 
 use super::{STORE, decimal};
 use crate::concentrated::Range;
-use crate::fees::{self, Int};
+use crate::fees::{self, Int, LegacyDec};
 use crate::pools::Concentrated;
 use crate::replay::{amount, balances, decode, read, swaps, tx};
 
@@ -177,6 +177,25 @@ fn created(store: &impl Store, addr: &[u8], old: &Position) -> Result<(u64, Keys
     Ok((id, new))
 }
 
+// v33 SetPosition adds the post-update liquidity to the full-range
+// total. The close writes zero and the reopen adds the entire new
+// position. The stored total is an SDK DecProto (scaled decimal bytes).
+fn add_full_range(
+    store: &impl Store,
+    changes: &mut Changes,
+    pool: u64,
+    fresh: &LegacyDec,
+) -> Result<()> {
+    let key = format!("\x0e{pool}").into_bytes();
+    let total = match changes.get(store, STORE, &key)? {
+        Some(raw) => decimal(&decode::<Vec<u8>>(&raw)?)?,
+        None => LegacyDec::zero(),
+    };
+    let next = total.checked_add(fresh)?;
+    changes.set(STORE, key, next.marshal().encode_to_vec());
+    Ok(())
+}
+
 pub(in crate::replay) fn apply(
     store: &impl OrderedStore,
     now: Time,
@@ -242,6 +261,9 @@ pub(in crate::replay) fn apply(
     changes.set(STORE, pool_key, pool.encode_to_vec());
     changes.set(STORE, NEXT_ID.to_vec(), (next + 1).encode_to_vec());
     prior.replace(changes, new, &new_position);
+    if range.full {
+        add_full_range(store, changes, position.pool, &fresh)?;
+    }
     Ok(Response {
         id: next,
         amount0: paid[0].marshal(),

@@ -18,7 +18,7 @@ impl Source for Recording {
     }
 }
 
-/// Authenticate each nonempty bank balance. The SDK's reverse index has
+/// Authenticate each balance write or deletion. The SDK's reverse index has
 /// empty values, so derive its keys from the authenticated primary keys.
 pub(super) fn check_balances(after: &impl Store, changes: &Changes, count: usize) -> Result<()> {
     let mut reverse = BTreeSet::new();
@@ -26,17 +26,18 @@ pub(super) fn check_balances(after: &impl Store, changes: &Changes, count: usize
     for (name, key, value) in changes.iter().filter(|(name, _, _)| *name == "bank") {
         match key[0] {
             bank::DENOM_ADDRESS => {
-                assert_eq!(value, Some([].as_slice()));
-                reverse.insert(key.to_vec());
+                reverse.insert((key.to_vec(), value));
             }
             bank::BALANCES => {
                 let actual = after
                     .get(name, key)
                     .with_context(|| format!("prove bank/{}", hex::encode(key)))?;
-                assert!(value.is_some());
                 assert_eq!(value, actual.as_deref(), "bank/{}", hex::encode(key));
                 let (owner, denom) = key[1..].split_at(1 + usize::from(key[1]));
-                expected.insert(bank::reverse_key(owner, denom));
+                // A zero balance removes both keys. A retained balance
+                // requires a present, empty reverse index entry.
+                let marker = value.map(|_| [].as_slice());
+                expected.insert((bank::reverse_key(owner, denom), marker));
             }
             _ => anyhow::bail!("unexpected bank write"),
         }
