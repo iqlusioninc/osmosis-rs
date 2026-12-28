@@ -3,11 +3,34 @@
 //! pre-swap state independently quotes a smaller output.
 
 use anyhow::{Context as _, Result, bail, ensure};
+use cosmos_sdk_store::wasmd;
 use cosmwasm_std::ContractResult;
-use osmosis_state::{Changes, OrderedStore};
+use osmosis_state::{Changes, OrderedStore, Store};
 use serde_json::json;
 
 use super::{Coin, Dispatch, MAX_DEPTH, amount, balances, fees, funds, swaps};
+
+// The Sumtree v2 contract spells out "amount" in its query enum.
+// Choose the ABI from the same pre-swap store as the quote, before
+// executing the query. A query or VM error still stops replay.
+fn quote_method(store: &impl Store, address: &[u8]) -> Result<&'static str> {
+    #[derive(serde::Deserialize)]
+    struct Version<'a> {
+        contract: &'a str,
+        version: &'a str,
+    }
+    let mut key = wasmd::storage_prefix(address);
+    key.extend_from_slice(b"contract_info");
+    if let Some(info) = store.get(wasmd::STORE, &key)?
+        && let Ok(Version {
+            contract: "crates.io:sumtree-orderbook",
+            version: "2.0.0",
+        }) = serde_json::from_slice(&info)
+    {
+        return Ok("calc_out_amount_given_in");
+    }
+    Ok("calc_out_amt_given_in")
+}
 
 fn quoted_output(reply: &[u8], denom: &str) -> Result<fees::Int> {
     let result: serde_json::Value = serde_json::from_slice(reply)?;
@@ -96,8 +119,9 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             let response = match result {
                 ContractResult::Ok(response) => response,
                 ContractResult::Err(error) => {
+                    let method = quote_method(&state, &address)?;
                     let query = serde_json::to_vec(&json!({
-                        "calc_out_amt_given_in":{
+                        (method):{
                             "token_in":token,"token_out_denom":output,
                             "swap_fee":"0.000000000000000000"
                         }
