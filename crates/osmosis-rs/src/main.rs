@@ -9,7 +9,7 @@ use osmosis_app::{bank, fees, pools};
 use osmosis_state::{Local, View};
 use osmosis_verify::CHAIN_ID;
 use osmosis_verify::chain::{Config, Follower, Verified, now};
-use osmosis_verify::source::Rpc;
+use osmosis_verify::source::{Paced, Rpc};
 use osmosis_verify::state::State;
 use serde_json::{Value, json};
 
@@ -17,11 +17,14 @@ use serde_json::{Value, json};
 #[command(version, about)]
 struct Cli {
     /// Read from a restored local database without contacting a server.
-    #[arg(long, conflicts_with_all = ["trust_hash", "trust_height", "rpc"])]
+    #[arg(long, conflicts_with_all = ["trust_hash", "trust_height", "rpc", "rpc_interval_ms"])]
     state: Option<PathBuf>,
     /// HTTPS URL of a CometBFT RPC server with historical state.
     #[arg(long)]
     rpc: Option<String>,
+    /// Minimum milliseconds between RPC requests. Omit for immediate reads.
+    #[arg(long)]
+    rpc_interval_ms: Option<u32>,
     /// Height of a recent trusted header on osmosis-1.
     #[arg(long, required_unless_present = "state", value_parser = clap::value_parser!(i64).range(1..))]
     trust_height: Option<i64>,
@@ -244,7 +247,10 @@ fn run(cli: Cli) -> Result<()> {
     let mut hash = [0; 32];
     hex::decode_to_slice(cli.trust_hash.context("missing trusted hash")?, &mut hash)
         .context("expected a 32-byte hex header hash")?;
-    let rpc = Rpc::new(endpoint, Duration::from_secs(20));
+    let rpc = Paced::new(
+        Rpc::new(endpoint, Duration::from_secs(20)),
+        Duration::from_millis(u64::from(cli.rpc_interval_ms.unwrap_or_default())),
+    );
     let mut follower = if matches!(&cli.command, Command::Replay { .. }) {
         Follower::for_replay(&rpc, height, &hash, Config::default())?
     } else {
@@ -488,6 +494,26 @@ mod tests {
     }
 
     #[test]
+    fn rpc_interval_is_optional_and_remote_only() -> Result<()> {
+        let base = ["osmo", "--trust-height", "100", "--trust-hash", "abcd"];
+        let parse = |extra: &[&str]| {
+            Cli::try_parse_from(
+                base.into_iter()
+                    .chain(extra.iter().copied())
+                    .chain(["stores"]),
+            )
+        };
+        assert!(parse(&[])?.rpc_interval_ms.is_none());
+        assert_eq!(
+            parse(&["--rpc-interval-ms", "1500"])?.rpc_interval_ms,
+            Some(1500)
+        );
+        assert!(parse(&["--rpc-interval-ms", "-1"]).is_err());
+        assert!(parse(&["--rpc-interval-ms", "4294967296"]).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn cli_selects_one_source_of_state() -> Result<()> {
         let parsed = Cli::try_parse_from(["osmo", "--state", "restored", "stores"])?;
         assert!(parsed.trust_height.is_none());
@@ -495,7 +521,12 @@ mod tests {
         assert!(parsed.rpc.is_none());
         assert!(Cli::try_parse_from(["osmo", "stores"]).is_err());
         assert!(Cli::try_parse_from(["osmo", "--trust-height", "100", "stores"]).is_err());
-        for option in ["--rpc", "--trust-height", "--trust-hash"] {
+        for option in [
+            "--rpc",
+            "--rpc-interval-ms",
+            "--trust-height",
+            "--trust-hash",
+        ] {
             assert!(
                 Cli::try_parse_from(["osmo", "--state", "restored", option, "100", "stores"])
                     .is_err()

@@ -79,6 +79,11 @@ independent source you trust. Set `HEIGHT` and `HASH` to those values.
 Use an RPC that retains H and has committed at least H + 1. The default
 trust period is seven days with ten seconds of clock drift.
 
+For archives that limit requests, pass `--rpc-interval-ms 1500` before
+the command. The follower and proof queries then share a minimum interval
+of 1.5 seconds between request starts. By default reads start immediately.
+Local `--state` queries do not accept RPC options.
+
 ```sh
 osmo() {
   ./target/debug/osmosis-rs --rpc https://rpc.osmosis.zone \
@@ -829,9 +834,10 @@ Starting from the verified state at 79,255,001, incremental replay
 reached 79,261,001. The 1,362 transactions and block handlers produced
 77,708 writes across 6,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
-fixture in `osmosis-verify`. At 79,257,001, 79,258,001, 79,259,001 and
-79,260,001 all 39 reopened store roots matched proofs from a second
-archive. At 79,261,001 the reopened database matched the signed app hash
+fixture in `osmosis-verify`. At every thousandth block from 79,257,001
+through 79,261,001 all 39 reopened store roots matched proofs from a
+second archive. The last check used `--rpc-interval-ms 2200` with
+`https://rpc.lavenderfive.com/osmosis`. The final app hash was
 `4F532AB48082D8040E51910FD7A4830CE97B65FC73D89908F12B40524D6AB072`.
 
 The same signed parent state covers both swap directions in concentrated
