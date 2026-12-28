@@ -101,6 +101,11 @@ impl Local {
         );
         let mut working = Local {
             store: self.store.clone(),
+            transfers: if changes.0.contains_key(cosmos_sdk_capability::STORE_KEY) {
+                Default::default()
+            } else {
+                self.transfers.clone()
+            },
         };
         for (store, key, value) in changes.iter() {
             ensure!(!key.is_empty(), "empty store key");
@@ -162,6 +167,17 @@ struct Overlay<'a, S: ?Sized> {
 impl<S: Store + ?Sized> Store for Overlay<'_, S> {
     fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
         self.changes.get(self.parent, store, key)
+    }
+
+    fn transfer_capability_hint(&self, name: &str) -> Result<Option<u64>> {
+        if self
+            .changes
+            .0
+            .contains_key(cosmos_sdk_capability::STORE_KEY)
+        {
+            return Ok(None);
+        }
+        self.parent.transfer_capability_hint(name)
     }
 }
 

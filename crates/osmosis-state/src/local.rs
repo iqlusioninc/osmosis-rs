@@ -15,6 +15,7 @@ const NAME: &str = "application";
 /// A persistent copy of the 39 Osmosis IAVL stores.
 pub struct Local {
     pub(crate) store: MultiStore,
+    pub(crate) transfers: crate::capabilities::Transfers,
 }
 
 impl Local {
@@ -44,7 +45,10 @@ impl Local {
         for name in STORES_V33 {
             store.mount_store(name, StoreKind::Iavl)?;
         }
-        Ok(Self { store })
+        Ok(Self {
+            store,
+            transfers: Default::default(),
+        })
     }
 
     /// Open an existing, trusted local database and check its root metadata.
@@ -90,6 +94,10 @@ impl View for Local {
 }
 
 impl Store for Local {
+    fn transfer_capability_hint(&self, name: &str) -> Result<Option<u64>> {
+        self.transfers.lookup(self, name)
+    }
+
     fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
         Ok(self.store.get_store(store)?.get(key)?)
     }

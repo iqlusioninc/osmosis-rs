@@ -1,9 +1,11 @@
 //! Persistent state and state-sync snapshots for osmosis-1.
 
+mod capabilities;
 mod changes;
 mod local;
 mod restore;
 
+pub use capabilities::MAX_OWNER_BYTES;
 pub use changes::{Candidate, Changes};
 pub use local::Local;
 pub use restore::{Restored, read_contract, restore};
@@ -16,6 +18,12 @@ pub const SDK_VERSION: cosmos_sdk_version::SdkVersion =
 pub trait Store {
     /// A failed read or invalid proof must return an error.
     fn get(&self, store: &str, key: &[u8]) -> anyhow::Result<Option<Vec<u8>>>;
+
+    /// Suggest a transfer capability index. Callers must verify both
+    /// owners by reading the current record. Point proofs have no index.
+    fn transfer_capability_hint(&self, _name: &str) -> anyhow::Result<Option<u64>> {
+        Ok(None)
+    }
 }
 
 /// A leaf in a committed IAVL tree.

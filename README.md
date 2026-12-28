@@ -346,9 +346,16 @@ signed result for sequence 167,904 and the next header's app hash.
 The offline signature fixture also checks that changing the destination
 or height invalidates the signature.
 
+Local replay rebuilds the transfer capability index on first use. It
+visits up to 262,144 owner records and decodes up to 64 MiB in total,
+with a 16 KiB limit per record. The index is discarded on capability
+writes. Every transfer checks the current owner record for both the IBC
+and transfer keepers. Readers with only point proofs search at most the
+first 1,024 indices.
+
 Contract transfers can return a single-hop ICS-20 voucher with a
 timestamp timeout and a callback to the sender. Replay checks the channel
-owners in the first 1,024 capability records, debits and burns the voucher,
+owners on the same capability, debits and burns the voucher,
 calls the configured rate limiter, and strips the local callback before
 computing the packet commitment. A forwarding instruction survives the
 callback removal with its fields in Go JSON order. A test for the ATOM return at 79,255,111
