@@ -114,9 +114,13 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
     pub(super) fn apply(&mut self, sender: &str, message: &[u8]) -> Result<Vec<u8>> {
         let exec: tx::amino::Execute = decode(message)?;
         ensure!(exec.sender == sender, "contract signer mismatch");
+        self.execute_authorized(&exec)
+    }
+
+    fn execute_authorized(&mut self, exec: &tx::amino::Execute) -> Result<Vec<u8>> {
         ensure!(exec.funds.len() <= MAX_FUNDS, "too many attached coins");
         let funds = exec.funds.iter().map(funds).collect::<Result<Vec<_>>>()?;
-        let data = self.execute(sender, &exec.contract, funds, &exec.msg, 0)?;
+        let data = self.execute(&exec.sender, &exec.contract, funds, &exec.msg, 0)?;
         // MsgExecuteContractResponse contains just the optional bytes in field 1.
         Ok(data.encode_to_vec())
     }

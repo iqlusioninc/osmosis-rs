@@ -528,13 +528,17 @@ through pool 1319, the second through pool 3536. Both paths use the same
 updated contract state. The combined response and all 129 writes in the
 block matched the signed commitments.
 
-With `wasm`, a signed `MsgExec` can dispatch up to eight exact-input
-poolmanager or GAMM swaps. Each sender must be the signer or have an
+With `wasm`, a signed `MsgExec` can dispatch up to eight messages. These can
+be exact-input poolmanager or GAMM swaps or Wasm contract executions.
+Each sender must be the signer or have an
 unexpired generic grant for that signer and the exact message type. Other
-authorizations and nested executions stop replay. The transaction at
+authorizations and nested grants stop replay. The transaction at
 79,255,183 spends the granter's tokens through pools 3497 and 3539. The
 outer response carries the final swap amount of 29,825,957. Full replay
 matched both the signed receipt and the next header's app hash.
+
+At 79,255,749 a signer pays the fee for a contract call with funds from
+the granter. A swap grant cannot authorize this call.
 
 At 79,255,111, the swap in pool 1339 changes the optimum to 5,000,000
 uosmo in and 5,003,144 out. The route consumes 11 points. The full
