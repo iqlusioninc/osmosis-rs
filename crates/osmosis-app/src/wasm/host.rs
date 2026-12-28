@@ -4,7 +4,7 @@
 use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::cosmos::bank::v1beta1::QuerySupplyOfRequest;
 use cosmwasm_std::{
-    BankQuery, Binary, ContractResult, Empty, Order, QueryRequest, Record, SystemResult,
+    BankQuery, Binary, ContractResult, Empty, Order, QueryRequest, Record, SystemResult, WasmQuery,
 };
 use osmosis_state::{Changes, OrderedStore};
 use serde::Serialize;
@@ -44,7 +44,11 @@ struct Cursor {
     reverse: bool,
 }
 
+type SmartQuery<'a> = dyn FnMut(&dyn OrderedStore, &str, &[u8]) -> Result<Vec<u8>> + 'a;
+
 pub(super) struct Host<'a> {
+    pub(super) smart: Option<&'a mut SmartQuery<'a>>,
+    pub(super) shared_bytes: Option<std::rc::Rc<std::cell::Cell<usize>>>,
     base: &'a dyn OrderedStore,
     prefix: Vec<u8>,
     cursors: Vec<Cursor>,
@@ -59,6 +63,8 @@ impl<'a> Host<'a> {
     pub(super) fn new(base: &'a dyn OrderedStore, contract: &[u8], writable: bool) -> Self {
         Self {
             base,
+            smart: None,
+            shared_bytes: None,
             prefix: [&[3][..], contract].concat(),
             cursors: Vec::new(),
             remaining_calls: MAX_OPERATIONS,
@@ -69,12 +75,18 @@ impl<'a> Host<'a> {
         }
     }
 
-    pub(super) fn bytes_used(&self) -> usize {
-        MAX_HOST_BYTES - self.remaining_bytes
-    }
-
     pub(super) fn charge(&mut self, bytes: usize) -> Result<()> {
         ensure!(self.failed.is_none(), "contract host already failed");
+        // A nested VM can start while the caller is suspended. Charge
+        // host traffic as it arrives, including across those nested calls.
+        if let Some(shared) = &self.shared_bytes {
+            shared.set(
+                shared
+                    .get()
+                    .checked_sub(bytes)
+                    .context("block exceeds VM host byte limit")?,
+            );
+        }
         self.remaining_calls = self
             .remaining_calls
             .checked_sub(1)
@@ -172,6 +184,13 @@ impl<'a> Host<'a> {
     pub(super) fn query(&mut self, request: &[u8]) -> Result<SystemResult<ContractResult<Binary>>> {
         let query: QueryRequest<Empty> = serde_json::from_slice(request)?;
         let data = match query {
+            QueryRequest::Wasm(WasmQuery::Smart { contract_addr, msg }) => {
+                let query = self.smart.as_mut().context("smart query outside runtime")?;
+                // The target sees writes made by the caller before this
+                // query but receives a fresh read-only host of its own.
+                let state = self.changes.overlay(self.base);
+                query(&state, &contract_addr, &msg)?
+            }
             QueryRequest::Bank(BankQuery::Balance {
                 address: owner,
                 denom,
