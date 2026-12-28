@@ -136,8 +136,11 @@ pub(super) struct Authenticated {
 }
 
 fn base_account(store: &impl Store, address: &[u8]) -> Result<Account> {
-    let key = auth::account_key(address);
-    let wrapper: Any = decode(&read(store, "acc", &key)?)?;
+    decode_account(address, &read(store, "acc", &auth::account_key(address))?)
+}
+
+fn decode_account(address: &[u8], raw: &[u8]) -> Result<Account> {
+    let wrapper: Any = decode(raw)?;
     ensure!(wrapper.type_url == BASE_ACCOUNT, "expected base account");
     let account: Account = decode(&wrapper.value)?;
     ensure!(
@@ -169,25 +172,42 @@ pub(super) fn receive_account(
     sender: &str,
 ) -> Result<Vec<u8>> {
     let address = balances::address(sender)?;
-    if store.get("acc", &auth::account_key(&address))?.is_some() {
-        existing_recipient(store, &address)?;
-        return Ok(address);
+    ensure_recipient(store, changes, &address)?;
+    Ok(address)
+}
+
+/// The SDK checks the recipient after crediting it. A multi-send can
+/// repeat an output or allocate several consecutive account numbers.
+pub(super) fn ensure_recipient(
+    store: &impl Store,
+    changes: &mut Changes,
+    address: &[u8],
+) -> Result<()> {
+    use bech32::{ToBase32, Variant};
+
+    if let Some(raw) = changes.get(store, "acc", &auth::account_key(address))? {
+        return decode_account(address, &raw).map(|_| ());
     }
     let key = auth::next_number_key(crate::SDK_VERSION);
-    let number = u64::from_be_bytes(read(store, "acc", key)?.as_slice().try_into()?);
+    let raw = changes
+        .get(store, "acc", key)?
+        .context("missing account number counter")?;
+    let number = u64::from_be_bytes(raw.as_slice().try_into()?);
     let next = number.checked_add(1).context("account number overflow")?;
     ensure!(
-        store.get("acc", &auth::number_key(number))?.is_none(),
+        changes
+            .get(store, "acc", &auth::number_key(number))?
+            .is_none(),
         "account number already allocated"
     );
-    changes.set("acc", key.to_vec(), next.to_be_bytes().to_vec());
     let account = Account {
-        address: sender.to_owned(),
+        address: bech32::encode("osmo", address.to_base32(), Variant::Bech32)?,
         number,
         ..Default::default()
     };
-    write_account(changes, &address, &account);
-    Ok(address)
+    changes.set("acc", key.to_vec(), next.to_be_bytes().to_vec());
+    write_account(changes, address, &account);
+    Ok(())
 }
 
 pub(super) struct Admission {

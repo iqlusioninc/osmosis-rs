@@ -1,5 +1,7 @@
-//! Osmosis native sends between existing base accounts.
+//! Osmosis native sends to base accounts.
 
+#[cfg(test)]
+mod accounts;
 pub(super) mod multi;
 
 use anyhow::{Result, ensure};
@@ -126,7 +128,7 @@ pub(super) fn pay(
             SendStep::Credit => {
                 balances::adjust(store, &mut writes, &recipient, DENOM, &value)?;
             }
-            SendStep::EnsureAccount => tx::existing_recipient(store, &recipient)?,
+            SendStep::EnsureAccount => tx::ensure_recipient(store, &mut writes, &recipient)?,
             // No contract is registered for either hook. Messages are
             // already validated and authentication checks sender locks.
             SendStep::TrackBeforeSend
