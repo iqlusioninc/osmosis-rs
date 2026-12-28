@@ -204,80 +204,103 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         response: cosmwasm_std::Response,
         depth: usize,
     ) -> Result<Option<cosmwasm_std::Binary>> {
-        self.remaining = self
-            .remaining
-            .checked_sub(response.messages.len())
-            .context("too many contract messages")?;
+        self.reserve_messages(response.messages.len())?;
         self.changes.extend(writes);
         let mut data = response.data;
-        for sub in response.messages {
-            ensure!(sub.gas_limit.is_none(), "contract gas caps unsupported");
-            let wants_reply = matches!(sub.reply_on, ReplyOn::Success | ReplyOn::Always);
-            // A failed child may be handled by the parent. Never turn
-            // it into a transaction receipt until the reply is modeled.
-            let child_error = |error: anyhow::Error| {
-                if matches!(sub.reply_on, ReplyOn::Always | ReplyOn::Error) {
-                    anyhow::anyhow!("contract error replies unsupported ({error:#})")
-                } else {
-                    error
-                }
+        let mut pending = response.messages;
+        pending.reverse();
+        // A reply belongs to this contract. Process its children before
+        // the next sibling, without recursing for each successive reply.
+        // Each push spends the same message budget as a nested contract.
+        while let Some(sub) = pending.pop() {
+            let Some(reply) = self.dispatch_child(contract, sub, depth)? else {
+                continue;
             };
-            let reply = if let Some(msg) = ibc::parse(contract, &sub.msg)? {
-                ensure!(depth < MAX_DEPTH, "transfer exceeds contract call depth");
-                let sent = self.transfer(contract, &msg)?;
-                wants_reply.then(|| ibc::success(sub.id, sub.payload, sent))
-            } else if wants_reply {
-                ensure!(depth < MAX_DEPTH, "reply exceeds contract call depth");
-                if let Some((url, bytes)) = sdk_envelope(&sub.msg) {
-                    let result = self
-                        .sdk_with_response(contract, url, bytes, depth + 1)
-                        .map_err(child_error)?;
-                    Some(success_reply(
-                        sub.id,
-                        sub.payload,
-                        format!("{url}Response"),
-                        result,
-                        Vec::new(),
-                    ))
-                } else {
-                    let CosmosMsg::Wasm(cosmwasm_std::WasmMsg::Execute {
-                        contract_addr,
-                        msg,
-                        funds,
-                    }) = sub.msg
-                    else {
-                        bail!("unsupported non-Wasm reply");
-                    };
-                    ensure!(
-                        contract_addr == contract,
-                        "reply to a different contract unsupported"
-                    );
-                    self.events.start()?;
-                    let result = self
-                        .execute(contract, contract, funds, &msg, depth + 1)
-                        .map_err(child_error)?;
-                    let events = self.events.finish();
-                    Some(execute_reply(sub.id, sub.payload, result, events))
-                }
-            } else {
-                self.message(contract, sub.msg, depth + 1)
-                    .map_err(child_error)?;
-                None
-            };
-            if let Some(reply) = reply {
-                let (writes, response) = self.vm.reply(
-                    &self.changes.overlay(self.store),
-                    self.index,
-                    contract,
-                    &reply,
-                )?;
-                self.events.call("reply", contract, &response)?;
-                if let Some(replacement) = self.respond(contract, writes, response, depth + 1)? {
-                    data = Some(replacement);
-                }
+            let (writes, response) = self.vm.reply(
+                &self.changes.overlay(self.store),
+                self.index,
+                contract,
+                &reply,
+            )?;
+            self.events.call("reply", contract, &response)?;
+            self.reserve_messages(response.messages.len())?;
+            self.changes.extend(writes);
+            if response.data.is_some() {
+                data = response.data;
             }
+            pending.extend(response.messages.into_iter().rev());
         }
         Ok(data)
+    }
+
+    fn reserve_messages(&mut self, count: usize) -> Result<()> {
+        self.remaining = self
+            .remaining
+            .checked_sub(count)
+            .context("too many contract messages")?;
+        Ok(())
+    }
+
+    fn dispatch_child(
+        &mut self,
+        contract: &str,
+        sub: cosmwasm_std::SubMsg,
+        depth: usize,
+    ) -> Result<Option<cosmwasm_std::Reply>> {
+        ensure!(sub.gas_limit.is_none(), "contract gas caps unsupported");
+        let wants_reply = matches!(sub.reply_on, ReplyOn::Success | ReplyOn::Always);
+        // A failed child may be handled by the parent. Never turn
+        // it into a transaction receipt until the reply is modeled.
+        let child_error = |error: anyhow::Error| {
+            if matches!(sub.reply_on, ReplyOn::Always | ReplyOn::Error) {
+                anyhow::anyhow!("contract error replies unsupported ({error:#})")
+            } else {
+                error
+            }
+        };
+        let reply = if let Some(msg) = ibc::parse(contract, &sub.msg)? {
+            ensure!(depth < MAX_DEPTH, "transfer exceeds contract call depth");
+            let sent = self.transfer(contract, &msg)?;
+            wants_reply.then(|| ibc::success(sub.id, sub.payload, sent))
+        } else if wants_reply {
+            ensure!(depth < MAX_DEPTH, "reply exceeds contract call depth");
+            if let Some((url, bytes)) = sdk_envelope(&sub.msg) {
+                let result = self
+                    .sdk_with_response(contract, url, bytes, depth + 1)
+                    .map_err(child_error)?;
+                Some(success_reply(
+                    sub.id,
+                    sub.payload,
+                    format!("{url}Response"),
+                    result,
+                    Vec::new(),
+                ))
+            } else {
+                let CosmosMsg::Wasm(cosmwasm_std::WasmMsg::Execute {
+                    contract_addr,
+                    msg,
+                    funds,
+                }) = sub.msg
+                else {
+                    bail!("unsupported non-Wasm reply");
+                };
+                ensure!(
+                    contract_addr == contract,
+                    "reply to a different contract unsupported"
+                );
+                self.events.start()?;
+                let result = self
+                    .execute(contract, contract, funds, &msg, depth + 1)
+                    .map_err(child_error)?;
+                let events = self.events.finish();
+                Some(execute_reply(sub.id, sub.payload, result, events))
+            }
+        } else {
+            self.message(contract, sub.msg, depth + 1)
+                .map_err(child_error)?;
+            None
+        };
+        Ok(reply)
     }
 
     fn message(&mut self, sender: &str, message: CosmosMsg, depth: usize) -> Result<()> {
