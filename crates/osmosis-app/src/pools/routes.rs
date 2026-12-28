@@ -17,11 +17,13 @@ pub const MAX_HOPS: usize = 8;
 
 /// One hop. The input denom is the previous hop's output, or the initial
 /// denom for the first hop.
-#[derive(Clone, Debug)]
+#[derive(Clone, prost::Message)]
 pub struct Hop {
     /// Global pool ID.
+    #[prost(uint64, tag = "1")]
     pub pool_id: u64,
     /// Denomination of the token leaving this pool.
+    #[prost(string, tag = "2")]
     pub token_out: String,
 }
 

@@ -47,6 +47,7 @@ struct Cursor {
 type SmartQuery<'a> = dyn FnMut(&dyn OrderedStore, &str, &[u8]) -> Result<Vec<u8>> + 'a;
 
 pub(super) struct Host<'a> {
+    pub(super) time: Option<cosmwasm_std::Timestamp>,
     pub(super) smart: Option<&'a mut SmartQuery<'a>>,
     pub(super) shared_bytes: Option<std::rc::Rc<std::cell::Cell<usize>>>,
     base: &'a dyn OrderedStore,
@@ -63,6 +64,7 @@ impl<'a> Host<'a> {
     pub(super) fn new(base: &'a dyn OrderedStore, contract: &[u8], writable: bool) -> Self {
         Self {
             base,
+            time: None,
             smart: None,
             shared_bytes: None,
             prefix: [&[3][..], contract].concat(),
@@ -201,6 +203,26 @@ impl<'a> Host<'a> {
             QueryRequest::Bank(BankQuery::Supply { denom }) => {
                 let value = bank::supply(self.base, &denom)?;
                 single_coin(denom, &value)?
+            }
+            QueryRequest::Stargate { path, data }
+                if path == "/osmosis.poolmanager.v1beta1.Query/Pool" =>
+            {
+                crate::pools::stargate_pool(&self.changes.overlay(self.base), &data)?
+            }
+            QueryRequest::Stargate { path, data }
+                if path == "/osmosis.poolmanager.v1beta1.Query/EstimateSwapExactAmountIn" =>
+            {
+                crate::pools::stargate_estimate(&self.changes.overlay(self.base), &data)?
+            }
+            QueryRequest::Stargate { path, data }
+                if path == "/osmosis.twap.v1beta1.Query/ArithmeticTwapToNow" =>
+            {
+                let now = self.time.context("missing block time for TWAP")?;
+                let time = ctypes::Time::from_unix(
+                    i64::try_from(now.seconds())?,
+                    i32::try_from(now.subsec_nanos())?,
+                );
+                crate::replay::arithmetic_to_now(&self.changes.overlay(self.base), time, &data)?
             }
             // The v33 IBC rate limiter uses this exact path through
             // wasmbinding.StargateQuerier, which returns JSON.

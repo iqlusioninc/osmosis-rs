@@ -7,6 +7,11 @@ use serde::Serialize;
 
 use crate::Store;
 
+#[cfg(feature = "wasm")]
+mod contract;
+#[cfg(feature = "wasm")]
+pub(crate) use contract::{stargate_estimate, stargate_pool};
+
 mod settlement;
 pub(crate) use settlement::{Gamm, update_gamm};
 mod quotes;

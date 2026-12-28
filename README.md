@@ -264,8 +264,17 @@ The VM uses the local staking history for the block height and time. It
 checks the Wasm file against the checksum in the code record before
 compiling it. The host supports contract storage, Osmosis addresses and
 bounded bank balance and supply queries. The v33 Stargate bank
-SupplyOf route is available to the IBC rate limiter. Unsupported host
-queries stop execution.
+SupplyOf route is available to the IBC rate limiter. Contracts can also
+read Balancer, Stableswap and concentrated pool records, compute an
+arithmetic TWAP to the current block time and estimate an exact input
+route in base units. The quote uses at most eight distinct pools. Each
+hop includes the directional taker fee. Unsupported host queries stop
+execution.
+
+The offline tests use the signed state at 79,256,258 for the TWAP and
+quote calls. Pool 1221 followed by pool 1 returns 3,480,579 units for
+the contract’s input of 3,333,333 units. The pool JSON fixtures use the
+v33 Go protobuf codec.
 The VM has a 32 MiB memory limit. Local resource limits are independent
 of the fee a transaction would pay.
 
@@ -711,6 +720,7 @@ python3 scripts/record_withdraw.py https://rpc.osmosis.zone
 python3 scripts/record_position.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_delegate.py https://rpc.osmosis.zone
 python3 scripts/record_multisend.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_twap.py https://osmosis-rpc.polkachu.com
 ```
 
 To regenerate the small local database fixture from a freshly restored

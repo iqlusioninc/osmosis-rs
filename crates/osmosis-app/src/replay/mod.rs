@@ -12,13 +12,15 @@ mod ibc;
 mod liquidity;
 mod protocol;
 #[cfg(test)]
-mod recorded;
+pub(crate) mod recorded;
 mod restrictions;
 mod rewards;
 mod send;
 mod staking;
 mod swaps;
 mod twap;
+#[cfg(feature = "wasm")]
+pub(crate) use twap::arithmetic_to_now;
 mod tx;
 mod votes;
 

@@ -7,7 +7,7 @@ use osmosis_verify::source::Source;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-pub(super) struct Recording(pub(super) serde_json::Map<String, Value>);
+pub(crate) struct Recording(pub(crate) serde_json::Map<String, Value>);
 
 impl Source for Recording {
     fn get(&self, path: &str) -> Result<Value> {

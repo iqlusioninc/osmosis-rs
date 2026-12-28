@@ -296,3 +296,94 @@ fn suspended_hosts_share_the_same_block_byte_budget() -> Result<()> {
     assert!(child.charge(1).is_err());
     Ok(())
 }
+
+#[test]
+fn pool_query_matches_the_v33_json_codec() -> Result<()> {
+    // Pool 1221 at height 79,256,258. The expected bytes come from
+    // ProtoCodec.MarshalJSON(PoolResponse) with the CL model registered.
+    let mut state = State::default();
+    state
+        .0
+        .insert(("poolmanager".into(), b"\x021221".to_vec()), vec![8, 2]);
+    state.0.insert(
+        ("concentratedliquidity".into(), b"\x031221".to_vec()),
+        hex::decode(include_str!("../../tests/fixtures/pool-1221.hex").trim())?,
+    );
+    let mut host = Host::new(&state, &[1; 32], false);
+    let query = br#"{"stargate":{"path":"/osmosis.poolmanager.v1beta1.Query/Pool","data":"CMUJ"}}"#;
+    let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(value)) =
+        host.query(query)?
+    else {
+        bail!("pool query failed")
+    };
+    assert_eq!(
+        std::str::from_utf8(&value)?,
+        include_str!("../../tests/fixtures/pool-1221.json").trim()
+    );
+    state
+        .0
+        .insert(("poolmanager".into(), b"\x021221".to_vec()), vec![8, 1]);
+    let mut host = Host::new(&state, &[1; 32], false);
+    assert!(host.query(query).is_err());
+    Ok(())
+}
+
+#[test]
+fn contract_pool_responses_for_both_gamm_models_match_go() -> Result<()> {
+    let mut state = State::default();
+    for (id, route, raw, want, request) in [
+        (
+            1u64,
+            Vec::new(),
+            include_str!("../../tests/fixtures/pool-1.hex"),
+            include_str!("../../tests/fixtures/pool-1.json"),
+            &[8, 1][..],
+        ),
+        (
+            3700,
+            vec![8, 1],
+            include_str!("../../tests/fixtures/pool-3700.hex"),
+            include_str!("../../tests/fixtures/pool-3700.json"),
+            &[8, 0xf4, 0x1c][..],
+        ),
+    ] {
+        state.0.insert(
+            ("poolmanager".into(), format!("\x02{id}").into_bytes()),
+            route,
+        );
+        state.0.insert(
+            ("gamm".into(), [&[2][..], &id.to_be_bytes()].concat()),
+            hex::decode(raw.trim())?,
+        );
+        let response = crate::pools::stargate_pool(&state, request)?;
+        assert_eq!(std::str::from_utf8(&response)?, want.trim());
+    }
+    Ok(())
+}
+
+#[test]
+fn recorded_two_hop_stargate_quote_matches_go() -> Result<()> {
+    use crate::replay::recorded::Recording;
+    use osmosis_verify::chain::{Config, Follower};
+
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../osmosis-verify/tests/fixtures/twap-79256258.json"
+    ))?);
+    let hash = hex::decode("0DDF47B528D47F82E9BA103A8C201423238BE8443A52438CE6EFEBD0230B2CB1")?;
+    let mut follower = Follower::new(&rpc, 79_256_258, &hash, Config::default())?;
+    let verified = follower.advance(&rpc, ctypes::Time::from_unix(1_798_381_400, 0))?;
+    let state = osmosis_verify::state::State::new(&rpc, &verified);
+    let mut host = Host::new(&state, &[1; 32], false);
+    // 3,333,333 units through CL pool 1221, then Balancer pool 1.
+    let query = br#"{"stargate":{"path":"/osmosis.poolmanager.v1beta1.Query/EstimateSwapExactAmountIn","data":"GkszMzMzMzMzaWJjLzQ5OEEwNzUxQzc5OEEwRDlBMzg5QUEzNjkxMTIzREFEQTU3REFBNEZFMTY1RDVDNzU4OTQ1MDVCODc2QkE2RTQiCgjFCRIFdW9zbW8iSAgBEkRpYmMvMjczOTRGQjA5MkQyRUNDRDU2MTIzQzc0RjM2RTRDMUY5MjYwMDFDRUFEQTlDQTk3RUE2MjJCMjVGNDFFNUVCMg=="}}"#;
+    let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(value)) =
+        host.query(query)?
+    else {
+        bail!("quote failed")
+    };
+    assert_eq!(value.as_slice(), br#"{"token_out_amount":"3480579"}"#);
+    // The first leg must use the caller's pending state.
+    host.changes.remove("poolmanager", b"\x021221".to_vec());
+    assert!(host.query(query).is_err());
+    Ok(())
+}
