@@ -12,7 +12,11 @@ use celestia_proto::cosmos::{
     },
     staking::v1beta1::{Delegation, Validator},
 };
-use cosmos_sdk_coins::{self as coins, DecCoin, distribution, staking::ExchangeRate};
+use cosmos_sdk_coins::{
+    self as coins, DecCoin,
+    distribution::{self, Payment, Settlement, Trigger},
+    staking::ExchangeRate,
+};
 use cosmos_sdk_math::{Int, LegacyDec};
 use cosmos_sdk_store::{address_key, distribution as keys, length_prefixed, staking};
 use osmosis_state::{Changes, OrderedStore, Store};
@@ -178,14 +182,24 @@ fn pay(
     val: &[u8],
     delegator: &[u8],
     earned: &[DecCoin],
+    trigger: Trigger,
 ) -> Result<Vec<u8>> {
     let k = key(keys::OUTSTANDING_REWARDS, val)?;
     let mut outstanding: ValidatorOutstandingRewards = decode(&read(store, STORE, &k)?)?;
     let total = from_proto(&outstanding.rewards)?;
-    let rewards = coins::intersect(earned, &total);
-    let (mut paid, remainder) =
-        coins::truncate(&rewards, |denom, amount| (denom.to_owned(), amount))?;
-    if !paid.is_empty() {
+    let mut plan = distribution::withdrawal(
+        crate::SDK_VERSION,
+        trigger,
+        earned,
+        &total,
+        |denom, amount| (denom.to_owned(), amount),
+    )?;
+    ensure!(
+        matches!(plan.payment, Payment::None | Payment::Direct),
+        "unexpected Osmosis reward accrual"
+    );
+    let mut paid = std::mem::take(&mut plan.whole);
+    if plan.payment == Payment::Direct {
         let address = store.get(STORE, &key(keys::WITHDRAW_ADDR, delegator)?)?;
         let recipient = address.as_deref().unwrap_or(delegator);
         if recipient != delegator {
@@ -206,11 +220,20 @@ fn pay(
         // The SDK response retains the zero coin even with no bank send.
         paid.push(("uosmo".to_owned(), Int::zero()));
     }
-    outstanding.rewards = to_proto(&subtract(&total, &rewards)?);
-    changes.set(STORE, k, outstanding.encode_to_vec());
-    let mut pool: FeePool = decode(&read(store, STORE, &[0])?)?;
-    pool.community_pool = accrue(&pool.community_pool, &remainder)?;
-    changes.set(STORE, vec![0], pool.encode_to_vec());
+    plan.settle(|write| -> Result<()> {
+        match write {
+            Settlement::Debit(debit) => {
+                outstanding.rewards = to_proto(&subtract(&total, &debit)?);
+                changes.set(STORE, k.clone(), outstanding.encode_to_vec());
+            }
+            Settlement::CommunityPool(change) => {
+                let mut pool: FeePool = decode(&read(store, STORE, &[0])?)?;
+                pool.community_pool = accrue(&pool.community_pool, &change)?;
+                changes.set(STORE, vec![0], pool.encode_to_vec());
+            }
+        }
+        Ok(())
+    })?;
     Ok(MsgWithdrawDelegatorRewardResponse {
         amount: paid
             .into_iter()
@@ -274,6 +297,7 @@ impl Delegator<'_> {
         changes: &mut Changes,
         rate: ExchangeRate<'_>,
         shares: Option<&LegacyDec>,
+        trigger: Trigger,
     ) -> Result<(u64, Vec<u8>)> {
         let val = self.operator;
         let Some(shares) = shares else {
@@ -289,7 +313,7 @@ impl Delegator<'_> {
         let start: DelegatorStartingInfo = decode(&read(store, STORE, &self.key()?)?)?;
         let end = close(store, changes, val, rate.tokens)?;
         let rewards = earned(store, val, &start, &end, &current_stake, self.height)?;
-        let response = pay(store, changes, val, self.owner, &rewards)?;
+        let response = pay(store, changes, val, self.owner, &rewards, trigger)?;
         release(store, changes, val, start.previous_period)?;
         Ok((end.number, response))
     }
@@ -349,7 +373,8 @@ pub(in crate::replay) fn apply(
         operator: &val,
         height,
     };
-    let (period, response) = delegator.settle(store, changes, rate, Some(&shares))?;
+    let (period, response) =
+        delegator.settle(store, changes, rate, Some(&shares), Trigger::Explicit)?;
     delegator.initialize(changes, period, rate, &shares)?;
     Ok(response)
 }
@@ -397,6 +422,60 @@ mod tests {
             });
             Ok(Neighbors { left: None, right })
         }
+    }
+
+    #[test]
+    fn withdrawal_caps_the_bank_payment_and_credits_decimal_change() -> Result<()> {
+        use cosmos_sdk_store::bank::balance_key;
+        let val = [7_u8; 20];
+        let owner = [8_u8; 20];
+        let mut setup = Changes::default();
+        let module = balance_key(&length_prefixed(&balances::module(STORE))?, b"uosmo");
+        let account = balance_key(&length_prefixed(&owner)?, b"uosmo");
+        setup.set("bank", module.clone(), b"10".to_vec());
+        setup.set("bank", account.clone(), b"1".to_vec());
+        let pending = key(keys::OUTSTANDING_REWARDS, &val)?;
+        let limit = DecCoin::new("uosmo", LegacyDec::from_str_go("5.125")?);
+        setup.set(
+            STORE,
+            pending.clone(),
+            ValidatorOutstandingRewards {
+                rewards: to_proto(&[limit]),
+            }
+            .encode_to_vec(),
+        );
+        setup.set(
+            STORE,
+            vec![0],
+            FeePool {
+                community_pool: to_proto(&rewards(2)),
+            }
+            .encode_to_vec(),
+        );
+        let parent = setup.overlay(&Periods);
+        for trigger in [Trigger::Explicit, Trigger::BeforeSharesChange] {
+            let mut writes = Changes::default();
+            let result = pay(&parent, &mut writes, &val, &owner, &rewards(8), trigger)?;
+            let receipt: MsgWithdrawDelegatorRewardResponse = decode(&result)?;
+            assert_eq!(
+                receipt.amount,
+                [Coin {
+                    denom: "uosmo".into(),
+                    amount: "5".into()
+                }]
+            );
+            let state = writes.overlay(&parent);
+            assert_eq!(read(&state, "bank", &account)?, b"6");
+            assert_eq!(read(&state, "bank", &module)?, b"5");
+            let after: ValidatorOutstandingRewards = decode(&read(&state, STORE, &pending)?)?;
+            assert!(after.rewards.is_empty());
+            let pool: FeePool = decode(&read(&state, STORE, &[0])?)?;
+            assert_eq!(
+                from_proto(&pool.community_pool)?,
+                vec![DecCoin::new("uosmo", LegacyDec::from_str_go("2.125")?)]
+            );
+        }
+        Ok(())
     }
 
     #[test]
