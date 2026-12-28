@@ -43,10 +43,10 @@ impl<'a> Runtime<'a> {
         })
     }
 
-    fn env(&self, contract: &str, index: u32) -> Env {
+    fn env(&self, contract: &str, index: Option<u32>) -> Env {
         Env {
             block: self.block.clone(),
-            transaction: Some(TransactionInfo { index }),
+            transaction: index.map(|index| TransactionInfo { index }),
             contract: ContractInfo {
                 address: Addr::unchecked(contract),
             },
@@ -88,10 +88,11 @@ impl<'a> Runtime<'a> {
         Ok((host.changes, result))
     }
 
+    // EndBlock has no transaction counter.
     pub(crate) fn query(
         &mut self,
         store: &impl OrderedStore,
-        index: u32,
+        index: Option<u32>,
         contract: &str,
         msg: &[u8],
     ) -> Result<Vec<u8>> {
@@ -140,7 +141,7 @@ impl<'a> Runtime<'a> {
             (1..=128 * 1024).contains(&msg.len()),
             "invalid contract message length"
         );
-        let env = self.env(contract, index);
+        let env = self.env(contract, Some(index));
         self.invoke(store, contract, true, |instance| {
             match info {
                 Some(info) => call_execute(instance, &env, &info, msg),
@@ -160,7 +161,7 @@ impl<'a> Runtime<'a> {
         msg: &cosmwasm_std::Reply,
     ) -> Result<(Changes, Response)> {
         ensure!(msg.payload.len() <= 128 * 1024, "reply payload too large");
-        let env = self.env(contract, index);
+        let env = self.env(contract, Some(index));
         self.invoke(
             store,
             contract,

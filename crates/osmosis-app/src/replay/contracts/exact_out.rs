@@ -72,7 +72,9 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                         "swap_fee":"0.000000000000000000"
                     }
                 }))?;
-                let result = self.vm.query(&state, self.index, &pool.address, &query)?;
+                let result = self
+                    .vm
+                    .query(&state, Some(self.index), &pool.address, &query)?;
                 let net = required(&serde_json::from_slice(&result)?, input)?;
                 let rate = fees::trading_pair_fee(&state, input, &hop.token_out)?;
                 let payment = fees::exact_out(&net, &rate)?;

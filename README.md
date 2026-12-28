@@ -291,6 +291,15 @@ across all paths, with the following limits.
 - Split routes must have the same input and output denominations. Price
   protection applies to the total output or total input, including fees.
 
+Every 700 blocks, local replay queries registered alloy pools for their
+liquidity and normalization factors. It recomputes taker fee shares in
+contract order, including liquidity without agreements in each pool's
+total. The six records at height 79,255,400 kept their values, but writing
+them again changed the IAVL versions and reproduced the signed root.
+This requires Wasm, with a maximum of 16 pools and 256 assets per pool.
+The existing block limits on VM calls and distinct binaries still apply.
+Zero liquidity skips the pool. Unsupported query errors stop replay.
+
 The poolmanager and legacy GAMM message names work in either direction.
 At 79,255,043 the exact-output replay uses the net pool input for volume
 but includes the taker fee in the sender's payment and transaction result.
