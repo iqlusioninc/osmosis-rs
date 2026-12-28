@@ -255,7 +255,12 @@ fn run_messages(
                         Ok(contracts::Outcome::CallbackOutOfGas) => {
                             return Ok(Delivery::failed(tx, 11));
                         }
-                        Err(error) if message.type_url == contracts::EXEC => {
+                        Err(error)
+                            if matches!(
+                                message.type_url.as_str(),
+                                contracts::EXEC | tx::amino::EXECUTE
+                            ) =>
+                        {
                             return Delivery::failed_swap(tx, error);
                         }
                         Err(error) => return Err(error),
@@ -409,6 +414,8 @@ mod tests {
             (MinimumOutput::Concentrated, 1),
             (MinimumOutput::Gamm, 7),
             (MinimumOutput::Split, 1),
+            #[cfg(feature = "wasm")]
+            (MinimumOutput::Contract, 5),
         ] {
             let reverted = Delivery::failed_swap(&tx, error.into())?;
             assert_eq!(reverted.receipt.code, code);

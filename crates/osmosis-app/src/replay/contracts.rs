@@ -3,6 +3,7 @@
 
 mod authz;
 mod events;
+mod exact_in;
 mod exact_out;
 mod factory;
 mod ibc;
@@ -14,7 +15,6 @@ use cosmwasm_std::{Addr, BankMsg, Coin as Funds, CosmosMsg, MessageInfo, ReplyOn
 use ctypes::Header;
 use osmosis_state::{Changes, OrderedStore};
 use prost::Message;
-use serde_json::json;
 
 use super::{Coin, amount, balances, decode, read, swaps, tx};
 use crate::fees;
@@ -439,83 +439,6 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             self.changes.extend(delta);
             Ok(output)
         })
-    }
-
-    fn swap_input(
-        &mut self,
-        sender: &str,
-        hop: &crate::pools::Hop,
-        input: Coin,
-        minimum: &fees::Int,
-        depth: usize,
-    ) -> Result<fees::Int> {
-        let id = hop.pool_id;
-        let output = &hop.token_out;
-        fees::validate_denom(output)?;
-        ensure!(&input.denom != output, "same denomination swap");
-        let (pool, address) = self.check_pool(id)?;
-        ensure!(
-            fees::trading_pair_fee(&self.changes.overlay(self.store), &input.denom, output)?
-                .is_zero(),
-            "nonzero contract pool taker fee unsupported"
-        );
-        let token = funds(&input)?;
-        fees::validate_denom(&token.denom)?;
-        ensure!(!token.amount.is_zero(), "zero transfer");
-        let value = amount(&input.amount)?;
-        balances::transfer(
-            self.store,
-            self.changes,
-            &balances::address(sender)?,
-            &address,
-            &input.denom,
-            &value,
-        )?;
-        self.events
-            .taker_fee(sender, &fees::Int::zero(), &input.denom)?;
-        self.events
-            .transfer(sender, &pool.address, &token.to_string())?;
-        let start = balances::balance(&self.changes.overlay(self.store), sender, output)?;
-        let payload = serde_json::to_vec(&json!({
-            "swap_exact_amount_in":{
-                "sender":sender,"token_in":token,"token_out_denom":output,
-                "token_out_min_amount":minimum.to_string(),"swap_fee":"0.000000000000000000"
-            }
-        }))?;
-        let result = self.call(&pool.address, None, &payload, depth)?;
-        let result: serde_json::Value = serde_json::from_slice(&result)?;
-        let received = amount(
-            result["token_out_amount"]
-                .as_str()
-                .context("missing output amount")?
-                .as_bytes(),
-        )?;
-        ensure!(
-            &received >= minimum && !received.is_zero(),
-            "insufficient CosmWasm swap output"
-        );
-        let end = balances::balance(&self.changes.overlay(self.store), sender, output)?;
-        ensure!(
-            start.checked_add(&received)? == end,
-            "CosmWasm output credit mismatch"
-        );
-        let mut delta = Changes::default();
-        swaps::update_volume(
-            &self.changes.overlay(self.store),
-            &mut delta,
-            id,
-            None,
-            &input.denom,
-            &value,
-        )?;
-        self.changes.extend(delta);
-        self.events.swap(
-            id,
-            sender,
-            &token.to_string(),
-            &format!("{received}{output}"),
-        )?;
-        Ok(received)
     }
 }
 
