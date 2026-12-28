@@ -104,6 +104,13 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             signer,
             bytes,
         )?;
+        for action in &actions {
+            let owner = match action {
+                Authorized::Swap(trade) => trade.sender(),
+                Authorized::Contract(exec) => &exec.sender,
+            };
+            crate::replay::restrictions::check_signer(self.header, &balances::address(owner)?)?;
+        }
         execute(&actions, |action| match action {
             Authorized::Swap(trade) => self.swap(trade, 0),
             Authorized::Contract(exec) => self.execute_authorized(exec),

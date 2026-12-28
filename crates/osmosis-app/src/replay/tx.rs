@@ -255,6 +255,7 @@ pub(super) fn authenticate(
         )
         .context(invalid)?;
 
+    super::restrictions::check_signer(header, &address)?;
     fee.check_payer(&account.address)?;
     ensure!(fee.amount.len() <= 1, "multiple fee tokens unsupported");
     if let Some(coin) = fee.amount.first() {

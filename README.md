@@ -339,6 +339,13 @@ use secp256k1 signing and up to eight ordered messages. Fees may use
 uosmo or a single registered fee token. Replay verifies the registration
 before paying the non-native fee collector in the original denomination.
 Epoch conversion is outside this path.
+
+From height 75,640,600 replay checks both direct signers and the owners
+of delegated actions against the two Osmosis v33 release lists.
+The recovery lock expires at Unix second 1,806,451,200. The separate
+freeze continues after that time. Recovery transactions requiring
+a designated fee payer remain outside the self-paid subset.
+
 Replay supports direct signatures and legacy Amino signatures for
 native bank sends, withdrawals, single-route exact-input swaps and
 ICS-20 transfers. A signed transfer of 50,000 uosmo at 79,255,633 checks

@@ -18,3 +18,8 @@ are specific to Osmosis.
 The module implementations follow the Osmosis v33.0.0 Go reference
 at https://github.com/osmosis-labs/osmosis/tree/v33.0.0 (Apache-2.0).
 The test recording contains public CometBFT replies from osmosis-1.
+
+The files listed.txt and frozen.txt under replay/restrictions are unmodified
+Osmosis v33.0.0 release data, from app/recoverylock and app/attackerfreeze
+at osmosis-labs/osmosis commit da679e44f2442a5e34a07687f96c4e3369fb2347
+(Apache-2.0). The corresponding license is in LICENSE-APACHE.
