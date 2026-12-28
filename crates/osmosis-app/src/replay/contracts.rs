@@ -18,6 +18,7 @@ use prost::Message;
 
 use super::{Coin, amount, balances, decode, read, send, swaps, tx};
 use crate::fees;
+use crate::pools::CosmWasmPool as Pool;
 use crate::wasm::Runtime;
 
 pub(super) use authz::EXEC;
@@ -37,18 +38,6 @@ pub(super) struct Dispatch<'a, 'code, S> {
     touched: &'a mut swaps::Activity,
     remaining: usize,
     events: events::Events,
-}
-
-#[derive(Clone, Message)]
-struct Pool {
-    #[prost(string, tag = "1")]
-    address: String,
-    #[prost(uint64, tag = "2")]
-    pool_id: u64,
-    #[prost(uint64, tag = "3")]
-    code_id: u64,
-    #[prost(bytes, tag = "4")]
-    instantiate_msg: Vec<u8>,
 }
 
 impl Pool {
@@ -375,12 +364,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
 
     fn check_pool(&mut self, id: u64) -> Result<(Pool, Vec<u8>)> {
         let state = self.changes.overlay(self.store);
-        let key = [&[1][..], &id.to_be_bytes()].concat();
-        let pool: Pool = decode(&read(&state, "cosmwasmpool", &key)?)?;
-        ensure!(
-            pool.pool_id == id && pool.code_id > 0,
-            "inconsistent CosmWasm pool"
-        );
+        let pool = Pool::load(&state, id)?;
         let address = pool.account(&state)?;
         // Osmosis v33 x/cosmwasmpool/model.Pool.IsActive always returns
         // true. Only GetSpreadFactor queries the contract.
