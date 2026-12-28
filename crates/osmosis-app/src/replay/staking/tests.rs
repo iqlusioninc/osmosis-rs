@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use bech32::{ToBase32 as _, Variant};
+use celestia_proto::cosmos::staking::v1beta1::{BondStatus, ValAddresses, Validator};
 use celestia_proto::cosmos::staking::v1beta1::{RedelegationEntry, UnbondingDelegationEntry};
+use cosmos_sdk_store::address_key;
 use osmosis_state::{Leaf, Neighbors};
 
 use super::*;
@@ -83,7 +85,7 @@ fn held_and_future_unbondings_survive_duplicate_queue_pairs() -> Result<()> {
         vec![0xff],
     );
     let mut writes = Changes::default();
-    complete(&db, Time::from_unix(1, 0), &mut writes)?;
+    complete(&db, Time::from_unix(1, 0), 20, &mut writes)?;
     record.entries.remove(1);
     assert_eq!(
         writes.get(&db, STORE, &primary)?,
@@ -138,7 +140,7 @@ fn redelegation_completion_removes_both_indexes_without_moving_tokens() -> Resul
         .encode_to_vec(),
     );
     let mut writes = Changes::default();
-    complete(&db, Time::from_unix(0, 0), &mut writes)?;
+    complete(&db, Time::from_unix(0, 0), 20, &mut writes)?;
     let mut removed = vec![];
     for (store, key, value) in writes.iter() {
         assert_eq!(store, STORE);
@@ -164,7 +166,7 @@ fn queue_limits_stop_replay_before_decoding_unbounded_batches() {
     let key = keys::unbonding_queue(b"1970-01-01T00:00:00.000000000");
     let mut check = |value| {
         db.0.insert(key.clone(), value);
-        complete(&db, Time::from_unix(0, 0), &mut Changes::default())
+        complete(&db, Time::from_unix(0, 0), 20, &mut Changes::default())
     };
     assert!(check(vec![0; MAX_BYTES + 1]).is_err());
     assert!(
@@ -239,7 +241,7 @@ fn vesting_refunds_flow_through_the_maturity_queue_once() -> Result<()> {
     let pool = balance(&balances::module("not_bonded_tokens_pool"))?;
     changes.set("bank", pool.clone(), b"12".to_vec());
     changes.set("bank", user.clone(), b"8".to_vec());
-    complete(&db, end, &mut changes)?;
+    complete(&db, end, 20, &mut changes)?;
     assert_eq!(
         changes.get(&db, "acc", &account)?,
         Some(hex::decode(after)?)
@@ -262,5 +264,114 @@ fn vesting_refunds_flow_through_the_maturity_queue_once() -> Result<()> {
                 .any(|(s, k, v)| s == STORE && k == key && v.is_none())
         );
     }
+    Ok(())
+}
+
+fn queued_validator(
+    db: &mut Records,
+    addr: &str,
+    held: i64,
+    ids: Vec<u64>,
+) -> Result<(Vec<u8>, Validator)> {
+    let key = address_key(keys::VALIDATORS, &length_prefixed(&operator(addr)?)?);
+    let mut validator = Validator {
+        operator_address: addr.to_owned(),
+        status: BondStatus::Unbonding as i32,
+        unbonding_height: 17,
+        unbonding_on_hold_ref_count: held,
+        unbonding_ids: ids,
+        delegator_shares: "1000000000000000000".into(),
+        ..Default::default()
+    };
+    validator.unbonding_time.get_or_insert_default().seconds = 1;
+    for &id in &validator.unbonding_ids {
+        db.0.insert(keys::unbonding_index(id), key.clone());
+        db.0.insert(keys::unbonding_type(id), vec![3]);
+    }
+    db.0.insert(key.clone(), validator.encode_to_vec());
+    Ok((key, validator))
+}
+
+#[test]
+fn validator_queue_preserves_held_addresses_and_the_stored_unbonding_ids() -> Result<()> {
+    let mut db = records();
+    let held = bech32::encode("osmovaloper", [7_u8; 20].to_base32(), Variant::Bech32)?;
+    let (key, mut validator) = queued_validator(&mut db, VALIDATOR, 0, vec![8, 9])?;
+    let (held_key, held_record) = queued_validator(&mut db, &held, 1, vec![10])?;
+    let now = Time::from_unix(1, 0);
+    let queue = keys::validator_queue(begin::timestamp(now)?.as_bytes(), 17);
+    db.0.insert(
+        queue.clone(),
+        ValAddresses {
+            addresses: vec![held.clone(), VALIDATOR.into()],
+        }
+        .encode_to_vec(),
+    );
+
+    let mut writes = Changes::default();
+    complete(&db, now, 17, &mut writes)?;
+    validator.status = BondStatus::Unbonded as i32;
+    assert_eq!(
+        writes.get(&db, STORE, &key)?,
+        Some(validator.encode_to_vec())
+    );
+    assert_eq!(
+        writes.get(&db, STORE, &held_key)?,
+        Some(held_record.encode_to_vec())
+    );
+    assert_eq!(
+        writes.get(&db, STORE, &queue)?,
+        Some(
+            ValAddresses {
+                addresses: vec![held]
+            }
+            .encode_to_vec()
+        )
+    );
+    for id in [8, 9] {
+        assert_eq!(writes.get(&db, STORE, &keys::unbonding_index(id))?, None);
+        assert_eq!(
+            writes.get(&db, STORE, &keys::unbonding_type(id))?,
+            Some(vec![3])
+        );
+    }
+    assert_eq!(
+        writes.get(&db, STORE, &keys::unbonding_index(10))?,
+        Some(held_key)
+    );
+    assert_eq!(writes.iter().count(), 4);
+    Ok(())
+}
+
+#[test]
+fn validator_queue_requires_both_time_and_height_and_removes_the_last_address() -> Result<()> {
+    let mut db = records();
+    queued_validator(&mut db, VALIDATOR, 0, vec![])?;
+    let queue = keys::validator_queue(b"1970-01-01T00:00:01.000000000", 17);
+    db.0.insert(
+        queue.clone(),
+        ValAddresses {
+            addresses: vec![VALIDATOR.into()],
+        }
+        .encode_to_vec(),
+    );
+    for (now, height) in [
+        (Time::from_unix(0, 999_999_999), 18),
+        (Time::from_unix(2, 0), 16),
+    ] {
+        let mut writes = Changes::default();
+        complete(&db, now, height, &mut writes)?;
+        assert_eq!(writes.iter().count(), 0);
+    }
+    let mut writes = Changes::default();
+    complete(&db, Time::from_unix(2, 0), 18, &mut writes)?;
+    assert_eq!(writes.get(&db, STORE, &queue)?, None);
+    assert_eq!(writes.iter().count(), 2);
+
+    db.0.remove(&address_key(
+        keys::VALIDATORS,
+        &length_prefixed(&operator(VALIDATOR)?)?,
+    ));
+    assert!(complete(&db, Time::from_unix(2, 0), 17, &mut Changes::default()).is_err());
     Ok(())
 }

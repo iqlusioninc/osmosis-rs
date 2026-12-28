@@ -349,10 +349,17 @@ Replay stops on candidates exceeding 4,096 rows, 64 KiB per queue value
 or 8 MiB of deletion keys.
 
 At the end of each block, replay uses ordered reads to drain the staking
-queues up to and including the block time. It retains entries on hold,
-pays unbonded funds to existing base or standard vesting accounts and
-updates redelegation indexes. The limit is 64 timestamps per queue, 256 records across both
-queues and 64 KiB per record or batch. The signed block at 79,255,449
+queues up to and including the block time. Validator unbonding runs first
+and also checks the scheduled height. It retains held validators in order,
+removes completed ID indexes and preserves the IDs in the saved validator
+record. Removing validators with zero shares still requires additional
+hooks and stops replay. The validator queue accepts up to 256 addresses
+and 4,096 IDs per block.
+
+Replay then pays unbonded funds to existing base or standard vesting
+accounts and updates redelegation indexes. These two queues share a
+limit of 256 records per block. All three queues have limits of 64 batches
+and 64 KiB per record or batch. The signed block at 79,255,449
 and its successor check a 70 OSMO unbonding against pre-state and
 post-state proofs. Empty bank and staking index values are checked against
 their primary records. Local replay also reproduced the signed IAVL root

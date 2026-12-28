@@ -180,7 +180,7 @@ fn execute_inner(
     }
 
     staking::power::finish(store, &mut changes)?;
-    staking::complete(store, block.header.time, &mut changes)?;
+    staking::complete(store, block.header.time, block.header.height, &mut changes)?;
     // TWAP's EndBlock writes once per pool at its final price.
     for prices in block_prices.into_values() {
         twap::update(store, &mut changes, &block.header, prices)?;
