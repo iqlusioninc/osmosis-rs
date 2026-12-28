@@ -164,7 +164,12 @@ pub(super) fn sign_bytes(
                     }
                 })
             }
-            swaps::EXACT_IN | swaps::GAMM_EXACT_IN => swaps::legacy_exact_in(entry)?,
+            swaps::EXACT_IN
+            | swaps::GAMM_EXACT_IN
+            | swaps::EXACT_OUT
+            | swaps::GAMM_EXACT_OUT
+            | swaps::SPLIT_IN
+            | swaps::SPLIT_OUT => swaps::legacy_swap(entry)?,
             _ => anyhow::bail!("unsupported legacy Amino message"),
         };
         messages.push(sorted_text(value)?);
@@ -350,6 +355,70 @@ mod tests {
             assert!(bad.is_err_and(|e| e.to_string().contains("invalid legacy Amino signature")));
             assert_eq!(writes.iter().count(), 0);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_swap_messages_match_v33_amino() -> Result<()> {
+        let mut count = 0;
+        for row in include_str!("../../../tests/fixtures/legacy-swaps.tsv").lines() {
+            let mut fields = row.split('\t');
+            let type_url = fields.next().context("missing swap type")?;
+            let value = hex::decode(fields.next().context("missing swap body")?)?;
+            let expected = fields.next().context("missing Go sign message")?;
+            assert!(fields.next().is_none());
+            let body = Body {
+                messages: vec![Any {
+                    type_url: type_url.into(),
+                    value,
+                }],
+                ..Default::default()
+            };
+            let bytes = sign_bytes("osmosis-1", 1, 2, &body, &Fee::default())?;
+            let doc = std::str::from_utf8(&bytes)?;
+            assert!(
+                doc.contains(&format!("\"msgs\":[{expected}]")),
+                "{type_url}"
+            );
+            count += 1;
+        }
+        assert_eq!(count, 6);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_swap_binds_the_split_limit() -> Result<()> {
+        let before = Before {
+            sender: "osmo1mc36ksav9622w3taareeeqsqzp348rysk4e507",
+            number: 144_129,
+            sequence: 5_579,
+        };
+        let header = Header {
+            chain_id: "osmosis-1".into(),
+            height: 79_257_963,
+            ..Default::default()
+        };
+        let bytes =
+            hex::decode(include_str!("../../../tests/fixtures/legacy-79257963.hex").trim())?;
+        let tx = authenticate(&before, &header, &bytes, 1, &mut Changes::default())?;
+        assert_eq!(tx.sender, before.sender);
+        assert_eq!(tx.gas_wanted, 1_874_284);
+        let mut raw: Raw = decode(&bytes)?;
+        let mut body: Body = decode(&raw.body)?;
+        let msg = &mut body.messages[0];
+        assert_eq!(msg.type_url, swaps::SPLIT_IN);
+        let limit = b"6951364551";
+        let pos = msg
+            .value
+            .windows(limit.len())
+            .position(|b| b == limit)
+            .context("signed minimum")?;
+        msg.value[pos + limit.len() - 1] = b'2';
+        raw.body = body.encode_to_vec();
+        let mut changes = Changes::default();
+        let rejected = authenticate(&before, &header, &raw.encode_to_vec(), 1, &mut changes);
+        assert!(rejected.is_err_and(|e| e.to_string().contains("invalid legacy Amino signature")));
+        assert_eq!(changes.iter().count(), 0);
         Ok(())
     }
 

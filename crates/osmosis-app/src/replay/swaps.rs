@@ -49,39 +49,65 @@ pub(super) struct ExactIn {
     pub minimum_output: Vec<u8>,
 }
 
-// Both message names have identical proto fields but distinct Amino tags.
-pub(super) fn legacy_exact_in(entry: &Any) -> Result<serde_json::Value> {
-    let name = match entry.type_url.as_str() {
-        EXACT_IN => "osmosis/poolmanager/swap-exact-amount-in",
-        GAMM_EXACT_IN => "osmosis/gamm/swap-exact-amount-in",
+// The Amino name comes from the registered concrete type. Both keepers
+// share wire fields but the signer commits to the specific keeper name.
+pub(super) fn legacy_swap(entry: &Any) -> Result<serde_json::Value> {
+    use serde_json::json;
+
+    let (name, split) = match entry.type_url.as_str() {
+        EXACT_IN => ("osmosis/poolmanager/swap-exact-amount-in", false),
+        GAMM_EXACT_IN => ("osmosis/gamm/swap-exact-amount-in", false),
+        EXACT_OUT => ("osmosis/poolmanager/swap-exact-amount-out", false),
+        GAMM_EXACT_OUT => ("osmosis/gamm/swap-exact-amount-out", false),
+        SPLIT_IN => ("osmosis/poolmanager/split-amount-in", true),
+        SPLIT_OUT => ("osmosis/poolmanager/split-amount-out", true),
         _ => bail!("unsupported legacy swap type"),
     };
-    let msg: ExactIn = decode(&entry.value)?;
-    ensure!(
-        (1..=8).contains(&msg.routes.len()),
-        "invalid swap route count"
-    );
-    let mut routes = Vec::with_capacity(msg.routes.len());
-    for hop in &msg.routes {
-        ensure!(
-            hop.pool_id != 0 && !hop.denom.is_empty(),
-            "incomplete swap route"
-        );
-        routes.push(serde_json::json!({
-            "pool_id": hop.pool_id.to_string(),
-            "token_out_denom": hop.denom,
-        }));
-    }
-    Ok(serde_json::json!({
-        "type":name,
-        "value":{
-            "sender":msg.sender,
-            "routes":routes,
-            "token_in":{"denom":msg.token_in.denom, "amount":amount(&msg.token_in.amount)?.to_string()},
-            "token_out_min_amount":amount(&msg.minimum_output)?.to_string(),
+    let (msg, kind) = Split::from_message(&entry.type_url, &entry.value)?;
+    let (hop_key, coin_key, denom_key, amount_key, limit_key) = match kind {
+        Kind::ExactIn => (
+            "token_out_denom",
+            "token_in",
+            "token_in_denom",
+            "token_in_amount",
+            "token_out_min_amount",
+        ),
+        Kind::ExactOut => (
+            "token_in_denom",
+            "token_out",
+            "token_out_denom",
+            "token_out_amount",
+            "token_in_max_amount",
+        ),
+    };
+    let routes = |path: &Path| -> Result<Vec<serde_json::Value>> {
+        path.pools
+            .iter()
+            .map(|hop| {
+                ensure!(!hop.denom.is_empty(), "incomplete swap route");
+                Ok(json!({"pool_id":hop.pool_id.to_string(),(hop_key):hop.denom}))
+            })
+            .collect()
+    };
+    let limit = amount(&msg.limit)?.to_string();
+    let value = if split {
+        let mut paths = Vec::with_capacity(msg.paths.len());
+        for path in &msg.paths {
+            paths.push(
+                json!({"pools":routes(path)?,(amount_key):amount(&path.specified)?.to_string()}),
+            );
         }
-    }))
+        json!({"sender":msg.sender,"routes":paths,(denom_key):msg.denom,(limit_key):limit})
+    } else {
+        let [path] = msg.paths.as_slice() else {
+            bail!("expected a single swap route")
+        };
+        let coin = json!({"denom":msg.denom,"amount":amount(&path.specified)?.to_string()});
+        json!({"sender":msg.sender,"routes":routes(path)?,(coin_key):coin,(limit_key):limit})
+    };
+    Ok(json!({"type":name,"value":value}))
 }
+
 #[derive(Clone, Message)]
 struct ExactOut {
     #[prost(string, tag = "1")]
