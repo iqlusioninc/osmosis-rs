@@ -342,6 +342,14 @@ prunes at most one expired consensus state. Offline examples cover clients
 for Gitopia, Lumera and XRPL EVM. The Wasm feature adds the packet paths
 described below. Misbehaviour and client upgrades are outside this subset.
 
+For the auction lane, the first transaction may be a direct bid for one
+transaction with the same timeout at this height. Replay checks the bundle
+bytes against the next transaction, reads the reserve and escrow address
+from the auction store and transfers the bid in ante. The next transaction
+still runs once through normal replay. Nonzero proposer fees, transfer
+hooks and larger bundles are unsupported. The example at 79,256,286
+checks the escrow transfer and response against the next signed header.
+
 Replay supports empty blocks and up to 64
 single-signer transactions of at most 128 KiB each. Each transaction must
 use secp256k1 signing and up to eight ordered messages. Fees may use
@@ -721,6 +729,7 @@ python3 scripts/record_position.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_delegate.py https://rpc.osmosis.zone
 python3 scripts/record_multisend.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_twap.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_auction.py https://osmosis-rpc.polkachu.com
 ```
 
 To regenerate the small local database fixture from a freshly restored

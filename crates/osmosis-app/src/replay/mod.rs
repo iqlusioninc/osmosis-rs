@@ -125,15 +125,9 @@ fn execute_inner(
         .transpose()?;
     let mut receipts = Vec::new();
     let mut block_prices = std::collections::BTreeMap::new();
-    for (index, raw) in block.data.txs.iter().enumerate() {
+    for index in 0..block.data.txs.len() {
         let mut ante = Changes::default();
-        let tx = tx::authenticate(
-            &changes.overlay(store),
-            &block.header,
-            &raw.0,
-            u32::try_from(index + 1)?,
-            &mut ante,
-        )?;
+        let tx = tx::authenticate_at(&changes.overlay(store), block, index, &mut ante)?;
         changes.extend(ante);
         let delivered = run_messages(
             &changes.overlay(store),
@@ -282,6 +276,8 @@ fn run_messages(
                 send::multi::MULTI_SEND => {
                     send::multi::apply(&parent, tx, &message.value, &mut writes)?
                 }
+                // The auction keeper has already charged the bidder in ante.
+                tx::BID => Vec::new(),
                 send::MSG_SEND => send::apply(&parent, tx, &message.value, &mut writes)?,
                 swaps::EXACT_IN
                 | swaps::GAMM_EXACT_IN
