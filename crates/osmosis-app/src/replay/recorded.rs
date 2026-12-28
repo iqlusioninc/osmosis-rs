@@ -1,8 +1,11 @@
 //! Offline RPC responses used by the signed replay tests.
 
 use anyhow::{Context as _, Result};
+use cosmos_sdk_store::bank;
+use osmosis_state::{Changes, Store};
 use osmosis_verify::source::Source;
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 pub(super) struct Recording(pub(super) serde_json::Map<String, Value>);
 
@@ -13,4 +16,32 @@ impl Source for Recording {
             .cloned()
             .with_context(|| format!("missing proof {path}"))
     }
+}
+
+/// Authenticate each nonempty bank balance. The SDK's reverse index has
+/// empty values, so derive its keys from the authenticated primary keys.
+pub(super) fn check_balances(after: &impl Store, changes: &Changes, count: usize) -> Result<()> {
+    let mut reverse = BTreeSet::new();
+    let mut expected = BTreeSet::new();
+    for (name, key, value) in changes.iter().filter(|(name, _, _)| *name == "bank") {
+        match key[0] {
+            bank::DENOM_ADDRESS => {
+                assert_eq!(value, Some([].as_slice()));
+                reverse.insert(key.to_vec());
+            }
+            bank::BALANCES => {
+                let actual = after
+                    .get(name, key)
+                    .with_context(|| format!("prove bank/{}", hex::encode(key)))?;
+                assert!(value.is_some());
+                assert_eq!(value, actual.as_deref(), "bank/{}", hex::encode(key));
+                let (owner, denom) = key[1..].split_at(1 + usize::from(key[1]));
+                expected.insert(bank::reverse_key(owner, denom));
+            }
+            _ => anyhow::bail!("unexpected bank write"),
+        }
+    }
+    assert_eq!(expected.len(), count);
+    assert_eq!(reverse, expected);
+    Ok(())
 }

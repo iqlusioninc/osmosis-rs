@@ -2,6 +2,7 @@
 
 use anyhow::{Context as _, Result};
 use celestia_proto::cosmos::distribution::v1beta1::MsgWithdrawDelegatorReward;
+use celestia_proto::cosmos::staking::v1beta1::MsgDelegate;
 use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
 use cosmos_sdk_signing::{Extensions, SignDoc, json_string};
 use serde_json::{Value, json};
@@ -128,6 +129,21 @@ pub(super) fn sign_bytes(
                 })
             }
             crate::replay::ibc::TRANSFER => transfer(&entry.value)?,
+            crate::replay::staking::delegate::DELEGATE => {
+                let msg: MsgDelegate = decode(&entry.value)?;
+                let coin = msg.amount.context("missing delegation amount")?;
+                json!({
+                    "type":"cosmos-sdk/MsgDelegate",
+                    "value":{
+                        "amount":{
+                            "amount":amount(coin.amount.as_bytes())?.to_string(),
+                            "denom":coin.denom,
+                        },
+                        "delegator_address":msg.delegator_address,
+                        "validator_address":msg.validator_address,
+                    }
+                })
+            }
             WITHDRAW => {
                 let msg: MsgWithdrawDelegatorReward = decode(&entry.value)?;
                 // The Amino name uses Delegation, the proto uses Delegator.

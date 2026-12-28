@@ -286,7 +286,7 @@ use `--commit --blocks N`. If a later block fails, earlier successful commits
 remain. Use a checkpoint matching the resulting local height when resuming.
 Add `--trace-roots` to print proposed per-store roots to stderr.
 
-Replay currently handles some ordinary heights with stable validator sets
+Replay handles ordinary heights with an unchanged set of bonded operators
 and accounts for missed votes in the Osmosis signing window. The validator
 order comes from the previous verified header. The slashing test compares
 the bitmaps and counters for a new absence and an expired miss at
@@ -300,7 +300,17 @@ queues and 64 KiB per record or batch. The signed block at 79,255,449
 and its successor check a 70 OSMO unbonding against pre-state and
 post-state proofs. Empty bank and staking index values are checked against
 their primary records. Local replay also reproduced the signed IAVL root
-including both indexes. Validator set changes remain unsupported.
+including both indexes.
+
+Replay handles native MsgDelegate transactions to bonded, unjailed
+validators when their final voting power increases. It settles rewards
+on the old stake, transfers the new principal and initializes the next
+reward period at the updated share price. The transaction at 79,255,753
+delegates 11,950 OSMO and collects 547,936 uosmo. Its updated validator
+record enters staking history one height later. The voting power takes
+effect two heights later. The test checks both validator hashes and the
+proposed writes against signed headers and parent and successor proofs.
+Validator membership changes remain unsupported.
 
 Every 50th block distributes accumulated fees using the prior validator
 set, including absent voters. Replay uses the shared SDK decimal coin
@@ -639,6 +649,7 @@ python3 scripts/record_authz.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_exact_out.py https://rpc.osmosis.zone
 python3 scripts/record_rewards.py https://rpc.osmosis.zone
 python3 scripts/record_withdraw.py https://rpc.osmosis.zone
+python3 scripts/record_delegate.py https://rpc.osmosis.zone
 ```
 
 To regenerate the small local database fixture from a freshly restored

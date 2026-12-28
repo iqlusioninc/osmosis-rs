@@ -1,4 +1,4 @@
-//! Per-height writes for ordinary v33 blocks with a stable validator set.
+//! Per-height writes for ordinary v33 blocks with the same bonded operators.
 
 use anyhow::{Context as _, Result, ensure};
 use ctypes::{Block, Header, Time};
@@ -17,10 +17,6 @@ pub(super) fn timestamp(time: Time) -> Result<String> {
 
 pub(super) fn apply(store: &impl Store, block: &Block, changes: &mut Changes) -> Result<()> {
     let header = &block.header;
-    ensure!(
-        header.validators_hash == header.next_validators_hash,
-        "validator transition unsupported"
-    );
     // Distribution records the proposer on every block. The address uses
     // the BytesValue wire encoding.
     changes.set(
@@ -66,7 +62,7 @@ fn history_key(height: i64) -> Vec<u8> {
     cosmos_sdk_store::staking::historical_info(crate::SDK_VERSION.store_layout(), height)
 }
 
-fn history(store: &impl Store, header: &Header, changes: &mut Changes) -> Result<()> {
+pub(super) fn history(store: &impl Store, header: &Header, changes: &mut Changes) -> Result<()> {
     let params =
         Params::decode(read(store, "staking", cosmos_sdk_store::staking::PARAMS)?.as_slice())?;
     ensure!(params.historical_entries > 0, "staking history disabled");
@@ -79,17 +75,20 @@ fn history(store: &impl Store, header: &Header, changes: &mut Changes) -> Result
         "incorrect prior staking header"
     );
     ensure!(
-        previous.next_validators_hash == header.next_validators_hash,
-        "staking validator change unsupported"
+        previous.next_validators_hash == header.validators_hash,
+        "staking history does not match current validators"
     );
     ensure!(
         !info.validators.is_empty(),
         "missing prior staking validator set"
     );
 
-    // The SDK's FinalizeBlock context supplies only this subset of the
-    // Tendermint header. Keep the previous ordered validator records for
-    // blocks without changes. The signed app hash checks this assumption.
+    // At H + 1 the SDK already includes the changes made at EndBlock H.
+    // Consensus applies their voting powers to the H + 2 commit.
+    if header.validators_hash != header.next_validators_hash {
+        super::staking::power::refresh(store, header, &mut info.validators)?;
+    }
+    // The SDK's FinalizeBlock context supplies just these header fields.
     let summary = Header {
         chain_id: header.chain_id.clone(),
         height,

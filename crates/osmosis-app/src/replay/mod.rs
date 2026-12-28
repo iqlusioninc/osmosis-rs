@@ -146,13 +146,7 @@ fn execute_inner(
         receipts.push(delivered.receipt);
     }
 
-    // The supported blocks have a stable validator set. x/staking still
-    // stores the empty ValidatorUpdates protobuf at EndBlock.
-    changes.set(
-        "staking",
-        cosmos_sdk_store::staking::VALIDATOR_UPDATES.to_vec(),
-        Vec::new(),
-    );
+    staking::power::finish(store, &mut changes)?;
     staking::complete(store, block.header.time, &mut changes)?;
     // TWAP's EndBlock writes once per pool at its final price.
     for prices in block_prices.into_values() {
@@ -222,6 +216,13 @@ fn run_messages(
         let value = {
             let parent = changes.overlay(store);
             match message.type_url.as_str() {
+                staking::delegate::DELEGATE => staking::delegate::apply(
+                    &parent,
+                    header.height,
+                    tx,
+                    &message.value,
+                    &mut writes,
+                )?,
                 rewards::withdraw::WITHDRAW => rewards::withdraw::apply(
                     &parent,
                     header.height,

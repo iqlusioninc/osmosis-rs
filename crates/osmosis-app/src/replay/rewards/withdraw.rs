@@ -216,6 +216,66 @@ fn pay(
     .encode_to_vec())
 }
 
+/// The F1 hooks close the old period before new shares are issued and
+/// initialize the next stake using the validator's post-change rate.
+pub(in crate::replay) struct Delegator<'a> {
+    pub owner: &'a [u8],
+    pub operator: &'a [u8],
+    pub height: u64,
+}
+
+impl Delegator<'_> {
+    fn key(&self) -> Result<Vec<u8>> {
+        Ok(keys::starting_info(
+            &length_prefixed(self.operator)?,
+            &length_prefixed(self.owner)?,
+        ))
+    }
+
+    pub(in crate::replay) fn settle(
+        &self,
+        store: &impl OrderedStore,
+        changes: &mut Changes,
+        rate: ExchangeRate<'_>,
+        shares: Option<&LegacyDec>,
+    ) -> Result<(u64, Vec<u8>)> {
+        let val = self.operator;
+        let Some(shares) = shares else {
+            // BeforeDelegationCreated closes the validator's period.
+            let period = close(store, changes, val, rate.tokens)?;
+            return Ok((period.number, Vec::new()));
+        };
+        ensure!(
+            shares.is_positive() && shares <= rate.shares,
+            "invalid delegation shares"
+        );
+        let current_stake = rate.tokens_from_shares(shares)?;
+        let start: DelegatorStartingInfo = decode(&read(store, STORE, &self.key()?)?)?;
+        let end = close(store, changes, val, rate.tokens)?;
+        let rewards = earned(store, val, &start, &end, &current_stake, self.height)?;
+        let response = pay(store, changes, val, self.owner, &rewards)?;
+        release(store, changes, val, start.previous_period)?;
+        Ok((end.number, response))
+    }
+
+    pub(in crate::replay) fn initialize(
+        &self,
+        changes: &mut Changes,
+        previous_period: u64,
+        rate: ExchangeRate<'_>,
+        shares: &LegacyDec,
+    ) -> Result<()> {
+        let stake = rate.tokens_from_shares_truncated(shares)?;
+        let next = DelegatorStartingInfo {
+            previous_period,
+            stake: stake.as_scaled().to_string(),
+            height: self.height,
+        };
+        changes.set(STORE, self.key()?, next.encode_to_vec());
+        Ok(())
+    }
+}
+
 pub(in crate::replay) fn apply(
     store: &impl OrderedStore,
     height: i64,
@@ -244,30 +304,17 @@ pub(in crate::replay) fn apply(
     let tokens = amount(validator.tokens.as_bytes())?;
     let shares = LegacyDec::unmarshal(delegation.shares.as_bytes())?;
     let supply = LegacyDec::unmarshal(validator.delegator_shares.as_bytes())?;
-    ensure!(
-        shares.is_positive() && shares <= supply,
-        "invalid delegation shares"
-    );
     let rate = ExchangeRate {
         tokens: &tokens,
         shares: &supply,
     };
-    let current_stake = rate.tokens_from_shares(&shares)?;
-    let starting_key = keys::starting_info(&length_prefixed(&val)?, &length_prefixed(del)?);
-    let start: DelegatorStartingInfo = decode(&read(store, STORE, &starting_key)?)?;
-    let end = close(store, changes, &val, &tokens)?;
-    let rewards = earned(store, &val, &start, &end, &current_stake, height)?;
-    let response = pay(store, changes, &val, del, &rewards)?;
-    release(store, changes, &val, start.previous_period)?;
-    let next = DelegatorStartingInfo {
-        previous_period: end.number,
-        stake: rate
-            .tokens_from_shares_truncated(&shares)?
-            .as_scaled()
-            .to_string(),
+    let delegator = Delegator {
+        owner: del,
+        operator: &val,
         height,
     };
-    changes.set(STORE, starting_key, next.encode_to_vec());
+    let (period, response) = delegator.settle(store, changes, rate, Some(&shares))?;
+    delegator.initialize(changes, period, rate, &shares)?;
     Ok(response)
 }
 

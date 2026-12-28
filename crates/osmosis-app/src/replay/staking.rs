@@ -1,4 +1,7 @@
-//! Complete time-ordered staking queues for a stable validator set.
+//! Bonded delegations, validator power and time-ordered staking queues.
+
+pub(super) mod delegate;
+pub(super) mod power;
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::staking::v1beta1::{
