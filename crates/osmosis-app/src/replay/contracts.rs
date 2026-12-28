@@ -414,7 +414,8 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                     &hop.token_out,
                     value,
                     Kind::ExactIn,
-                )?;
+                )
+                .map_err(|err| swaps::settlement_error(Kind::ExactIn, err))?;
                 let prices = swaps::apply_hop(
                     &state,
                     &mut delta,

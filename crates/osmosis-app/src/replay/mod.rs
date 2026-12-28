@@ -176,8 +176,13 @@ struct Delivery {
 
 impl Delivery {
     fn failed_swap(tx: &tx::Authenticated, error: anyhow::Error) -> Result<Self> {
-        if tx.messages.len() == 1
-            && let Some(reason) = error.downcast_ref::<swaps::MinimumOutput>()
+        if tx.messages.len() != 1 {
+            return Err(error);
+        }
+        if error.is::<swaps::ExhaustedTicks>() {
+            return Ok(Self::failed(tx, 1));
+        }
+        if let Some(reason) = error.downcast_ref::<swaps::MinimumOutput>()
             && let Some(code) = reason.code()
         {
             return Ok(Self::failed(tx, code));
@@ -407,6 +412,43 @@ mod tests {
         assert!(tx.check_results(&[result]).is_err());
         Ok(())
     }
+    #[test]
+    fn tick_exhaustion_requires_a_single_executed_exact_input_swap() -> Result<()> {
+        use crate::pools::{Kind, NoQuote};
+        let mut tx = tx::Authenticated {
+            sender: String::new(),
+            address: Vec::new(),
+            messages: vec![Any {
+                type_url: swaps::EXACT_IN.to_owned(),
+                value: Vec::new(),
+            }],
+            gas_wanted: 500_000,
+        };
+        let ticks = || anyhow::Error::new(NoQuote::NoTicks(2906)).context("hop 3");
+        // Queries, unproven state, and unrelated quote failures stay errors.
+        assert!(Delivery::failed_swap(&tx, ticks()).is_err());
+        for error in [
+            swaps::settlement_error(Kind::ExactOut, ticks()),
+            swaps::settlement_error(Kind::ExactIn, NoQuote::ZeroOutput.into()),
+            swaps::settlement_error(Kind::ExactIn, anyhow::anyhow!("missing proof")),
+            swaps::settlement_error(
+                Kind::ExactIn,
+                anyhow::anyhow!("no further initialized tick in pool 2906"),
+            ),
+        ] {
+            assert!(Delivery::failed_swap(&tx, error).is_err());
+        }
+        let exhausted = || swaps::settlement_error(Kind::ExactIn, ticks());
+        let reverted = Delivery::failed_swap(&tx, exhausted())?;
+        assert_eq!(reverted.receipt.code, 1);
+        assert_eq!(reverted.receipt.gas_wanted, tx.gas_wanted);
+        assert!(reverted.receipt.data.is_empty());
+        assert_eq!(reverted.changes.iter().count(), 0);
+        tx.messages.push(tx.messages[0].clone());
+        assert!(Delivery::failed_swap(&tx, exhausted()).is_err());
+        Ok(())
+    }
+
     #[test]
     fn only_known_single_message_minimums_become_receipts() -> Result<()> {
         use swaps::MinimumOutput;

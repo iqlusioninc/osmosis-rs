@@ -241,6 +241,30 @@ impl Split {
     }
 }
 
+// A missing tick at the end of a proven range is a plain v33 Go
+// error during execution. The same signal from a read-only query or
+// protocol arbitrage probe must never become a transaction receipt.
+#[derive(Debug)]
+pub(super) struct ExhaustedTicks;
+
+impl std::fmt::Display for ExhaustedTicks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ticks exhausted during exact input swap")
+    }
+}
+
+pub(super) fn settlement_error(kind: Kind, error: anyhow::Error) -> anyhow::Error {
+    if kind == Kind::ExactIn
+        && matches!(
+            error.downcast_ref::<pools::NoQuote>(),
+            Some(pools::NoQuote::NoTicks(_))
+        )
+    {
+        return error.context(ExhaustedTicks);
+    }
+    error
+}
+
 /// The last pool enforces a single route's minimum. A split route
 /// checks its aggregate in x/poolmanager, even for just one path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -515,7 +539,8 @@ impl Trade {
                 &hops,
                 &amount(&path.specified)?,
                 kind,
-            )?;
+            )
+            .map_err(|err| settlement_error(kind, err))?;
             let result = match kind {
                 Kind::ExactIn => {
                     let last = quotes.last().context("no last hop")?;
