@@ -267,6 +267,9 @@ impl Delivery {
     fn failed_execution(tx: &tx::Authenticated, error: anyhow::Error) -> Result<Self> {
         // An explicit contract error unwinds the entire message cache.
         // Reply handlers that might recover it stop dispatch earlier.
+        if error.is::<contracts::RateLimitExceeded>() {
+            return Ok(Self::failed(tx, 2));
+        }
         if error.is::<crate::wasm::ContractRejection>() {
             return Ok(Self::failed(tx, cosmos_sdk_wasmd::errors::EXECUTE_FAILED));
         }
@@ -443,7 +446,7 @@ fn run_messages(
                         Err(error)
                             if matches!(
                                 message.type_url.as_str(),
-                                contracts::EXEC | tx::amino::EXECUTE
+                                contracts::EXEC | tx::amino::EXECUTE | ibc::TRANSFER
                             ) =>
                         {
                             return Delivery::failed_execution(tx, error);

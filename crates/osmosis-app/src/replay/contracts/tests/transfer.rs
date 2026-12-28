@@ -233,10 +233,7 @@ fn unbounded_transfer_reports_request_and_resolved_amounts_in_their_own_events()
     check_contract_send(true)
 }
 
-fn check_contract_send(unbounded: bool) -> Result<()> {
-    const LIMIT: &str =
-        "115792089237316195423570985008687907853269984665640564039457584007913129639935";
-    let (recorded, mut pending) = load()?;
+fn install_contracts(pending: &mut Changes) -> Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     // Both exports save the exact message at k, returning the bytes at r.
     let text = include_str!("../../../../tests/fixtures/abi.wat").replace(
@@ -263,6 +260,69 @@ fn check_contract_send(unbounded: bool) -> Result<()> {
         pending.set("wasm", contract_key(addr, b"r")?, raw.to_vec());
     }
 
+    Ok(dir)
+}
+
+// Dispatch a real transfer through the VM and the channel fixture.
+// A parent that requested an error reply could recover from rejection.
+#[test]
+fn transfer_limit_respects_the_parent_reply_mode() -> Result<()> {
+    use crate::replay::{Delivery, tx};
+    use cosmwasm_std::ReplyOn;
+    let (recorded, mut pending) = load()?;
+    let dir = install_contracts(&mut pending)?;
+    pending.set(
+        "wasm",
+        contract_key(LIMITER, b"r")?,
+        br#"{"error":"rate limited"}"#.to_vec(),
+    );
+    let header = header();
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let tx = tx::Authenticated {
+        sender: SENDER.into(),
+        address: bank::address(SENDER)?,
+        messages: vec![crate::replay::Any {
+            type_url: super::super::EXEC.into(),
+            value: vec![],
+        }],
+        gas_wanted: 500_000,
+    };
+    for mode in [
+        ReplyOn::Error,
+        ReplyOn::Always,
+        ReplyOn::Never,
+        ReplyOn::Success,
+    ] {
+        let mut changes = Changes::default();
+        let mut touched = crate::replay::swaps::Activity::default();
+        let state = pending.overlay(&recorded.parent);
+        let mut dispatch = Dispatch::new(&state, &mut changes, &mut vm, 0, &header, &mut touched);
+        let mut sub = SubMsg::new(outbound());
+        sub.reply_on = mode.clone();
+        let response = Response::new().add_submessage(sub);
+        let err = dispatch
+            .respond(SENDER, Changes::default(), response, 0)
+            .err()
+            .context("expected limiter rejection")?;
+        assert!(format!("{err:#}").contains("rate limited"), "{err:#}");
+        let classified = Delivery::failed_execution(&tx, err);
+        if matches!(mode, ReplyOn::Always | ReplyOn::Error) {
+            assert!(classified.is_err(), "{mode:?} may handle the failure");
+        } else {
+            let failed = classified?;
+            assert_eq!(failed.receipt.code, 2);
+            assert_eq!(failed.changes.iter().count(), 0);
+        }
+        assert_eq!(changes.iter().count(), 0);
+    }
+    Ok(())
+}
+
+fn check_contract_send(unbounded: bool) -> Result<()> {
+    const LIMIT: &str =
+        "115792089237316195423570985008687907853269984665640564039457584007913129639935";
+    let (recorded, mut pending) = load()?;
+    let dir = install_contracts(&mut pending)?;
     let mut msg = request()?;
     if unbounded {
         msg.token.as_mut().context("missing token")?.amount = LIMIT.into();

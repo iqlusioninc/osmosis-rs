@@ -15,6 +15,27 @@ use prost::{Message, Name};
 use super::Dispatch;
 use crate::codec::decode;
 use crate::replay::ibc::transfer;
+use crate::wasm::ContractRejection;
+
+// x/ibc-rate-limit wraps a refused sudo call as ErrRateLimitExceeded.
+// Its SDK code differs from an ordinary wasmd execution error.
+#[derive(Debug)]
+pub(in crate::replay) struct RateLimitExceeded(ContractRejection);
+
+impl std::fmt::Display for RateLimitExceeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "rate limit exceeded: {}", self.0)
+    }
+}
+
+impl std::error::Error for RateLimitExceeded {}
+
+fn rate_limit_error(err: anyhow::Error) -> anyhow::Error {
+    match err.downcast::<ContractRejection>() {
+        Ok(rejection) => RateLimitExceeded(rejection).into(),
+        Err(other) => other,
+    }
+}
 
 pub(super) fn parse(sender: &str, message: &CosmosMsg) -> Result<Option<MsgTransfer>> {
     if let Some((url, value)) = super::sdk_envelope(message)
@@ -70,6 +91,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                     let (writes, response) = self
                         .vm
                         .dispatch(&debits.overlay(&state), self.index, limiter, None, body)
+                        .map_err(rate_limit_error)
                         .context("authorizing transfer with the rate limiter")?;
                     ensure!(
                         response.messages.is_empty(),
