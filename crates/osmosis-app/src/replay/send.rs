@@ -55,11 +55,16 @@ fn check_hook_for(store: &impl Store, denom: &str) -> Result<()> {
 }
 
 #[cfg(feature = "wasm")]
-pub(super) fn check_contract_coins(store: &impl Store, coins: &[Coin]) -> Result<()> {
-    let denoms = coins.iter().map(|coin| coin.denom.as_str());
-    ensure!(enabled_for(store, denoms)?, "contract bank sends disabled");
-    for coin in coins {
-        check_hook_for(store, &coin.denom)?;
+pub(super) fn check_contract_denoms<'a>(
+    store: &impl Store,
+    denoms: impl Iterator<Item = &'a str> + Clone,
+) -> Result<()> {
+    ensure!(
+        enabled_for(store, denoms.clone())?,
+        "contract bank sends disabled"
+    );
+    for denom in denoms {
+        check_hook_for(store, denom)?;
     }
     Ok(())
 }

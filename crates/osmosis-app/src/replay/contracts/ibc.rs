@@ -90,7 +90,7 @@ pub(super) fn success(id: u64, payload: Binary, result: MsgTransferResponse) -> 
     super::success_reply(
         id,
         payload,
-        MsgTransferResponse::type_url(),
+        Some(MsgTransferResponse::type_url()),
         result.encode_to_vec(),
         Vec::new(),
     )

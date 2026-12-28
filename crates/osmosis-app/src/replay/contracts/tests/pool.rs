@@ -95,6 +95,15 @@ fn pool(dir: &std::path::Path) -> Result<Changes> {
         [balances::prefix(&addr)?, b"uout".to_vec()].concat(),
         b"5".to_vec(),
     );
+    let params = celestia_proto::cosmos::bank::v1beta1::Params {
+        default_send_enabled: true,
+        ..Default::default()
+    };
+    state.set(
+        "bank",
+        cosmos_sdk_store::bank::PARAMS.to_vec(),
+        params.encode_to_vec(),
+    );
     let mut reply = |request: serde_json::Value, response: serde_json::Value| -> Result<()> {
         let key = [&[3][..], &addr, &serde_json::to_vec(&request)?].concat();
         state.set("wasm", key, serde_json::to_vec(&response)?);
@@ -370,16 +379,10 @@ fn the_v33_pool_model_only_queries_the_spread_factor() -> Result<()> {
 #[test]
 fn a_contract_send_debits_only_the_contract_and_obeys_bank_policy() -> Result<()> {
     use crate::replay::send::{MSG_SEND, Send};
-    use celestia_proto::cosmos::bank::v1beta1::Params;
     use cosmos_sdk_store::{bank, tokenfactory};
 
     let dir = tempfile::tempdir()?;
-    let mut fixture = pool(dir.path())?;
-    let params = Params {
-        default_send_enabled: true,
-        ..Default::default()
-    };
-    fixture.set("bank", bank::PARAMS.to_vec(), params.encode_to_vec());
+    let fixture = pool(dir.path())?;
     let store = fixture.overlay(&Empty);
     let header = Header {
         chain_id: "osmosis-1".into(),
@@ -498,5 +501,81 @@ fn sumtree_v2_verifies_a_rejection_with_its_own_query_schema() -> Result<()> {
         );
         assert_eq!(writes.iter().count(), 0);
     }
+    Ok(())
+}
+
+#[test]
+#[expect(deprecated, reason = "wasmd v0.54 replies still include legacy data")]
+fn bank_replies_report_only_the_dispatched_messages() -> Result<()> {
+    use cosmos_sdk_store::bank;
+    use cosmwasm_std::SubMsg;
+
+    let dir = tempfile::tempdir()?;
+    let fixture = pool(dir.path())?;
+    let store = fixture.overlay(&Empty);
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 1,
+        time: ctypes::Time::from_unix(1_798_380_000, 0),
+        ..Default::default()
+    };
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let mut activity = swaps::Activity::default();
+    let mut writes = Changes::default();
+    let mut dispatch = Dispatch::new(&store, &mut writes, &mut vm, 0, &header, &mut activity);
+    let sub = |amount| {
+        SubMsg::reply_always(
+            BankMsg::Send {
+                to_address: TRADER.into(),
+                amount,
+            },
+            77,
+        )
+        .with_payload(Binary::from(b"next"))
+    };
+    let send = || sub(vec![Funds::new(3u128, "uout")]);
+    dispatch.events.start()?;
+    let reply = dispatch
+        .dispatch_child(ADAPTER, send(), 1)?
+        .context("missing bank reply")?;
+    assert_eq!(reply.id, 77);
+    assert_eq!(reply.payload.as_slice(), b"next");
+    assert_eq!(reply.gas_used, 0);
+    let response = reply.result.into_result().map_err(anyhow::Error::msg)?;
+    assert!(response.data.is_none());
+    assert!(response.events.is_empty());
+    assert_eq!(response.msg_responses.len(), 1);
+    assert_eq!(
+        response.msg_responses[0].type_url,
+        "/cosmos.bank.v1beta1.MsgSendResponse"
+    );
+    assert!(response.msg_responses[0].value.is_empty());
+    // The enclosing Wasm call still sees all three events on the SDK context.
+    let events = dispatch.events.finish();
+    assert_eq!(
+        events.iter().map(|e| e.ty.as_str()).collect::<Vec<_>>(),
+        ["coin_spent", "coin_received", "transfer"]
+    );
+    let empty = dispatch
+        .dispatch_child(ADAPTER, sub(vec![]), 1)?
+        .context("missing empty bank reply")?;
+    let response = empty.result.into_result().map_err(anyhow::Error::msg)?;
+    assert!(response.msg_responses.is_empty());
+    assert!(response.data.is_none());
+    assert!(response.events.is_empty());
+    assert_eq!(
+        balances::balance(&dispatch.changes.overlay(&store), TRADER, "uout")?,
+        Int::from_u64(3)
+    );
+    dispatch.changes.set(
+        "bank",
+        bank::denom_key(bank::SEND_ENABLED, b"uout"),
+        false.encode_to_vec(),
+    );
+    let denied = dispatch
+        .dispatch_child(ADAPTER, send(), 1)
+        .err()
+        .context("disabled bank send")?;
+    assert!(format!("{denied:#}").contains("sends disabled"));
     Ok(())
 }
