@@ -132,6 +132,7 @@ impl<'a> Runtime<'a> {
             }
         };
         let mut host = Host::new(store, &addr, writable);
+        host.time = Some(self.block.time);
         host.shared_bytes = Some(Rc::clone(&self.host_bytes));
         let mut nested = |state: &dyn OrderedStore, target: &str, msg: &[u8]| {
             ensure!(depth < MAX_QUERY_DEPTH, "smart query depth exceeded");

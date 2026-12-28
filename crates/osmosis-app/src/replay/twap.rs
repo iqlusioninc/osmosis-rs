@@ -243,6 +243,11 @@ fn update_pair(
     Ok(())
 }
 
+#[cfg(feature = "wasm")]
+mod query;
+#[cfg(feature = "wasm")]
+pub(crate) use query::arithmetic_to_now;
+
 #[cfg(test)]
 mod balancer;
 #[cfg(test)]
