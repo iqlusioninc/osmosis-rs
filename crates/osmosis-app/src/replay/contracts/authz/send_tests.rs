@@ -229,3 +229,42 @@ fn delegated_send_checks_recipient_expiration_and_identity() -> Result<()> {
     assert!(authorize(&initial.overlay(&empty), EXPIRES, DELEGATE, &bytes).is_err());
     Ok(())
 }
+
+#[test]
+fn delegated_multi_denom_send_spends_each_authorized_balance() -> Result<()> {
+    let empty: Parent = serde_json::from_str("[]")?;
+    let mut initial = setup("9", &[], None)?;
+    let mut grant: Grant = decode(&read(&initial.overlay(&empty), "authz", &key()?)?)?;
+    let auth = grant.authorization.as_mut().context("missing grant")?;
+    let mut limit = SendAuthorization::decode(auth.value.as_slice())?;
+    limit.spend_limit.insert(
+        0,
+        Coin {
+            denom: "uatom".into(),
+            amount: "3".into(),
+        },
+    );
+    auth.value = limit.encode_to_vec();
+    initial.set("authz", key()?, grant.encode_to_vec());
+    let state = initial.overlay(&empty);
+    let spend = |amount: u64| -> Result<Vec<u8>> {
+        let mut exec = MsgExec::decode(request(&[7]).as_slice())?;
+        let mut msg = send::Send::decode(exec.msgs[0].value.as_slice())?;
+        msg.coins.insert(
+            0,
+            crate::replay::Coin {
+                denom: "uatom".into(),
+                amount: amount.to_string().into_bytes(),
+            },
+        );
+        exec.msgs[0].value = msg.encode_to_vec();
+        Ok(exec.encode_to_vec())
+    };
+    let partial = authorize(&state, EXPIRES, DELEGATE, &spend(3)?)?;
+    let remaining = permission(&partial.grants.overlay(&state))?;
+    assert_eq!(remaining.spend_limit.len(), 1);
+    assert_eq!(remaining.spend_limit[0].denom, "uosmo");
+    assert_eq!(remaining.spend_limit[0].amount, "2");
+    assert!(authorize(&state, EXPIRES, DELEGATE, &spend(4)?).is_err());
+    Ok(())
+}

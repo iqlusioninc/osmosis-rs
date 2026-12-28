@@ -408,10 +408,13 @@ Replay supports direct signatures and legacy Amino signatures for
 native bank sends, withdrawals, exact-input and exact-output swaps
 (including split routes) and ICS-20 transfers. A signed transfer of
 50,000 uosmo at 79,255,633 checks the legacy bank field names, recipient and amount.
-Single and multi-send replay check the default bank policy, the uosmo
-override and the absence of a before-send hook. Each uses the shared
-Osmosis keeper order and publishes writes only after all checks pass.
-Multi-send accepts one native input. A transfer to a new address creates
+Direct and delegated `MsgSend` support a sorted list of positive coins.
+Replay checks the default policy, each denomination override and the
+absence of before-send hooks. It uses the shared Osmosis keeper order
+and publishes writes only after all checks pass. At 79,259,124 a
+token-factory send transfers 52,000,000 units of `t7s`. A spend-limited
+grant must cover every denomination in the payment.
+`MsgMultiSend` accepts one uosmo input. A transfer to a new address creates
 a base account using the same counter and index as an incoming voucher.
 Repeated outputs reuse the account. A proven absent collections counter
 starts at zero on Osmosis. Missing proofs, malformed records, counter
@@ -481,7 +484,7 @@ root=$PWD
   cmp - crates/osmosis-app/tests/fixtures/legacy-swaps.tsv
 ```
 
-Supported messages include native uosmo sends to new or existing base accounts
+Supported messages include bank sends to new or existing base accounts
 and exact-input and exact-output swaps. Replay accepts up to eight paths, eight
 hops per path and sixteen hops total. Each visit counts. Exact-input
 execution can revisit a pool in the same path. Each hop reads the

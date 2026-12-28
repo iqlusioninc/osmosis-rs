@@ -1,4 +1,4 @@
-//! Osmosis native sends to base accounts.
+//! Osmosis bank sends to base accounts.
 
 #[cfg(test)]
 mod accounts;
@@ -17,7 +17,7 @@ pub(super) const MSG_SEND: &str = "/cosmos.bank.v1beta1.MsgSend";
 
 const DENOM: &str = "uosmo";
 
-// One bank policy for both native send messages. A present false
+// Use the same bank policy for both send messages. A present false
 // BoolValue has an empty encoding and must override a true default.
 fn enabled(store: &impl Store) -> Result<bool> {
     enabled_for(store, [DENOM])
@@ -81,8 +81,7 @@ pub(super) struct Send {
     pub(super) coins: Vec<Coin>,
 }
 
-/// Reuse the SDK balance/index updates used by swaps. Limit this path to
-/// uosmo so factory hooks and custom transfer rules cannot be overlooked.
+/// Reuse the SDK balance and index updates used by swaps.
 pub(super) fn apply(
     store: &impl Store,
     sender: &tx::Authenticated,
@@ -95,14 +94,18 @@ pub(super) fn apply(
 }
 
 impl Send {
-    pub(super) fn native_amount(&self) -> Result<cosmos_sdk_math::Int> {
-        ensure!(
-            self.coins.len() == 1 && self.coins[0].denom == DENOM,
-            "expected a single uosmo send"
-        );
-        let value = amount(&self.coins[0].amount)?;
-        ensure!(value.is_positive(), "nonpositive send amount");
-        Ok(value)
+    pub(super) fn payment(&self) -> Result<Vec<(&str, cosmos_sdk_math::Int)>> {
+        ensure!(!self.coins.is_empty(), "empty bank send");
+        let mut payment = Vec::new();
+        let mut previous = "";
+        for coin in &self.coins {
+            crate::fees::validate_next(previous, &coin.denom)?;
+            let value = amount(&coin.amount)?;
+            ensure!(value.is_positive(), "nonpositive send amount");
+            payment.push((coin.denom.as_str(), value));
+            previous = &coin.denom;
+        }
+        Ok(payment)
     }
 }
 
@@ -113,20 +116,31 @@ pub(super) fn pay(
     msg: &Send,
     changes: &mut Changes,
 ) -> Result<Vec<u8>> {
-    let value = msg.native_amount()?;
     let recipient = balances::address(&msg.to)?;
-    ensure!(enabled(store)?, "uosmo sends disabled");
+    let payment = msg.payment()?;
+    ensure!(
+        enabled_for(store, payment.iter().map(|(denom, _)| *denom))?,
+        "bank sends disabled"
+    );
     // The account check follows both balance writes. Publish the
     // payment only after every step succeeds, including self-sends.
     let mut writes = Changes::default();
     send_coins(crate::SDK_VERSION, |step| -> Result<()> {
         match step {
-            SendStep::BlockBeforeSend => check_hook(store)?,
+            SendStep::BlockBeforeSend => {
+                for (denom, _) in &payment {
+                    check_hook_for(store, denom)?;
+                }
+            }
             SendStep::Debit => {
-                balances::adjust(store, &mut writes, owner, DENOM, &value.neg())?;
+                for (denom, value) in &payment {
+                    balances::adjust(store, &mut writes, owner, denom, &value.neg())?;
+                }
             }
             SendStep::Credit => {
-                balances::adjust(store, &mut writes, &recipient, DENOM, &value)?;
+                for (denom, value) in &payment {
+                    balances::adjust(store, &mut writes, &recipient, denom, value)?;
+                }
             }
             SendStep::EnsureAccount => tx::ensure_recipient(store, &mut writes, &recipient)?,
             // No contract is registered for either hook. Messages are

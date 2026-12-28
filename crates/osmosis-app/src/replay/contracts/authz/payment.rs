@@ -22,7 +22,7 @@ pub(super) fn approve(
 ) -> Result<Changes> {
     let owner = balances::address(&msg.from)?;
     tx::existing_recipient(store, &owner)?;
-    let value = msg.native_amount()?;
+    let payment = msg.payment()?;
     let mut changes = Changes::default();
     if owner == delegate {
         return Ok(changes);
@@ -47,7 +47,7 @@ pub(super) fn approve(
         .collect::<Result<Vec<_>>>()?;
     let left = RemainingLimit::subtract(
         limit.iter().map(|(denom, amount)| (*denom, amount)),
-        std::iter::once((msg.coins[0].denom.as_str(), &value)),
+        payment.iter().map(|(denom, amount)| (*denom, amount)),
     )?;
     // Replay checks signed outcomes and state. It does not run a gas meter.
     match left.authorize(&msg.to, &auth.allow_list, |_| Ok::<_, anyhow::Error>(()))? {
