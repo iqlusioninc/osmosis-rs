@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context as _, Result};
 use flate2::Compression;
@@ -99,6 +100,59 @@ fn fixture() -> Result<(Vec<u8>, CommitId)> {
     extension(&mut items, "wasm", CONTRACT)?;
     extension(&mut items, "08-wasm", CLIENT)?;
     Ok((compressed(&items)?, commit))
+}
+
+#[test]
+fn export_preserves_every_root_and_both_wasm_inventories() -> Result<()> {
+    let (stream, commit) = fixture()?;
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("state");
+    let first = tmp.path().join("first");
+    let out = tmp.path().join("export");
+    let reopened = tmp.path().join("reopened");
+    dump(&first, &stream)?;
+    let before = restore(&first, 2, &commit.hash, &state)?;
+    let local = Local::open(&state)?;
+    let cancel = AtomicBool::new(false);
+    let snapshot = local.export(&state, &out, &cancel)?;
+    assert_eq!(snapshot.height, 2);
+    assert_eq!(snapshot.format, 3);
+    assert_eq!(snapshot.chunks, 1);
+    let descriptor = fs::read(out.join("_snapshot"))?;
+    assert!(local.export(&state, &out, &cancel).is_err());
+    assert_eq!(fs::read(out.join("_snapshot"))?, descriptor);
+    let after = restore(&out, 2, &commit.hash, &reopened)?;
+    assert_eq!(after.commit, commit);
+    assert_eq!(after.codes, before.codes);
+    assert_eq!(after.nodes, before.nodes);
+    assert_eq!(Local::open(&reopened)?.roots()?, local.roots()?);
+    for (name, bytes) in [("wasm", CONTRACT), ("08-wasm", CLIENT)] {
+        let file = Path::new(name).join(hex::encode(sha(bytes)));
+        assert_eq!(fs::read(reopened.join(file))?, bytes);
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_export_never_publishes_a_partial_dump() -> Result<()> {
+    let (stream, commit) = fixture()?;
+    let tmp = tempfile::tempdir()?;
+    let state = tmp.path().join("state");
+    let first = tmp.path().join("first");
+    let out = tmp.path().join("export");
+    dump(&first, &stream)?;
+    restore(&first, 2, &commit.hash, &state)?;
+    let local = Local::open(&state)?;
+    assert!(local.export(&state, &out, &AtomicBool::new(true)).is_err());
+    assert!(!out.exists());
+    fs::write(
+        state.join("wasm").join(hex::encode(sha(CONTRACT))),
+        b"wrong code",
+    )?;
+    assert!(local.export(&state, &out, &AtomicBool::new(false)).is_err());
+    assert!(!out.exists());
+    assert_eq!(local.commit_id()?, commit);
+    Ok(())
 }
 
 #[test]
