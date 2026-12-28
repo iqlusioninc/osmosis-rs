@@ -686,16 +686,27 @@ updated contract state. The combined response and all 129 writes in the
 block matched the signed commitments.
 
 With `wasm`, a signed `MsgExec` can dispatch up to eight messages. These can
-be exact-input poolmanager or GAMM swaps or Wasm contract executions.
-Each sender must be the signer or have an
-unexpired generic grant for that signer and the exact message type. Other
-authorizations and nested grants stop replay. The transaction at
+be exact-input poolmanager or GAMM swaps, Wasm contract executions or
+native bank sends between existing base accounts. Each sender must be
+the signer or have a current grant to that signer for the exact message
+type. Replay supports generic grants and the bank's spend-limited
+`SendAuthorization`. Other authorizations and nested grants stop replay.
+The transaction at
 79,255,183 spends the granter's tokens through pools 3497 and 3539. The
 outer response carries the final swap amount of 29,825,957. Full replay
 matched both the signed receipt and the next header's app hash.
 
 At 79,255,749 a signer pays the fee for a contract call with funds from
 the granter. A swap grant cannot authorize this call.
+
+At 79,257,818 the grantee pays the fee and receives 26,259,415 uosmo.
+The grant's remaining limit falls from 10,845,596,555 to 10,819,337,140
+uosmo, preserving the other denomination, seven allowed addresses and
+expiration. Full replay matched all 17 writes against the next signed
+app hash. The offline fixture checks the signed receipt, balances and
+grant with an explicit default for a bank override whose absence cannot
+be proved next to an empty reverse index. The database replay reads the
+override directly.
 
 At 79,255,111, the swap in pool 1339 changes the optimum to 5,000,000
 uosmo in and 5,003,144 out. The route consumes 11 points. The full
@@ -806,6 +817,7 @@ python3 scripts/record_axelar.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_failed_ack.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_factory.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_authz.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_authz_send.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_exact_out.py https://rpc.osmosis.zone
 python3 scripts/record_rewards.py https://rpc.osmosis.zone
 python3 scripts/record_withdraw.py https://rpc.osmosis.zone

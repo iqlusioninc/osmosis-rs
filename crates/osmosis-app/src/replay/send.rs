@@ -84,12 +84,29 @@ pub(super) fn apply(
 ) -> Result<Vec<u8>> {
     let msg: Send = decode(bytes)?;
     ensure!(msg.from == sender.sender, "bank send signer mismatch");
-    ensure!(
-        msg.coins.len() == 1 && msg.coins[0].denom == DENOM,
-        "expected a single uosmo send"
-    );
-    let value = amount(&msg.coins[0].amount)?;
-    ensure!(value.is_positive(), "nonpositive send amount");
+    pay(store, &sender.address, &msg, changes)
+}
+
+impl Send {
+    pub(super) fn native_amount(&self) -> Result<cosmos_sdk_math::Int> {
+        ensure!(
+            self.coins.len() == 1 && self.coins[0].denom == DENOM,
+            "expected a single uosmo send"
+        );
+        let value = amount(&self.coins[0].amount)?;
+        ensure!(value.is_positive(), "nonpositive send amount");
+        Ok(value)
+    }
+}
+
+/// Apply the bank policy once the caller has established the sender's authority.
+pub(super) fn pay(
+    store: &impl Store,
+    owner: &[u8],
+    msg: &Send,
+    changes: &mut Changes,
+) -> Result<Vec<u8>> {
+    let value = msg.native_amount()?;
     let recipient = balances::address(&msg.to)?;
     ensure!(enabled(store)?, "uosmo sends disabled");
     // The account check follows both balance writes. Publish the
@@ -99,7 +116,7 @@ pub(super) fn apply(
         match step {
             SendStep::BlockBeforeSend => check_hook(store)?,
             SendStep::Debit => {
-                balances::adjust(store, &mut writes, &sender.address, DENOM, &value.neg())?;
+                balances::adjust(store, &mut writes, owner, DENOM, &value.neg())?;
             }
             SendStep::Credit => {
                 balances::adjust(store, &mut writes, &recipient, DENOM, &value)?;
