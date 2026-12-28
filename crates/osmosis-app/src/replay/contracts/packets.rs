@@ -9,9 +9,9 @@ use celestia_proto::ibc::{
         ResponseResultType,
     },
 };
+use cosmos_sdk_ibc::transfer;
 use cosmos_sdk_store::wasmd;
 use cosmwasm_std::{Binary, Coin};
-use ibc_types::transfer;
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 use serde::{Deserialize, Serialize};
@@ -133,12 +133,12 @@ fn voucher(store: &impl Store, channel: &str, base: &str) -> Result<String> {
     };
     let key = [
         transfer::DENOM_TRACE_KEY,
-        &transfer::denom_trace_hash(&trace),
+        &transfer::denom_trace_hash(&trace.path, &trace.base_denom),
     ]
     .concat();
     let proven: DenomTrace = decode(&read(store, transfer::PORT_ID, &key)?)?;
     ensure!(proven == trace, "inbound denomination trace mismatch");
-    Ok(transfer::ibc_denom(&trace))
+    Ok(transfer::ibc_denom(&trace.path, &trace.base_denom))
 }
 
 fn limiter_message(packet: &Packet, data: &Transfer) -> Result<Vec<u8>> {

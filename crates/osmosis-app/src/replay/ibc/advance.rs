@@ -44,13 +44,7 @@ fn verifies_the_trusted_set_and_the_later_consensus_time() -> Result<()> {
     }
 
     let key = |revision_height| {
-        host::full_consensus_state_key(
-            &update.id,
-            &Height {
-                revision_number: 5,
-                revision_height,
-            },
-        )
+        host::full_consensus_state_key(&update.id, WireHeight::new(5, revision_height))
     };
     let replace = |height, state: Consensus| {
         let mut changes = Changes::default();

@@ -38,13 +38,8 @@ fn the_second_relayer_prunes_again_without_rewriting_the_client() -> Result<()> 
         assert_eq!(writes.iter().filter(|(_, _, v)| v.is_none()).count(), 4);
         if tx_index == 2 {
             assert_eq!(writes.iter().count(), 4);
-            let state_key = host::full_consensus_state_key(
-                &update.id,
-                &Height {
-                    revision_number: 1,
-                    revision_height: 30_821_356,
-                },
-            );
+            let state_key =
+                host::full_consensus_state_key(&update.id, WireHeight::new(1, 30_821_356));
             let mut existing = read(&changes.overlay(&parent), STORE, &state_key)?;
             *existing
                 .last_mut()

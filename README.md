@@ -722,9 +722,10 @@ so an ordered tick query uses neighbors from that same proof. Osmosis supplies
 its chain ID and trust settings. [celestia-rs](https://github.com/celestiaorg/celestia-rs) supplies
 CometBFT types, light verification and the IAVL database. The shared SDK
 supplies integer and decimal arithmetic, snapshot framing and the
-importer. Client and packet keys come from the standalone
-[IBC helpers](https://github.com/celestiaorg/celestia-rs/pull/1183).
-The Cargo patch aligns their generated types with the verifier.
+importer. The classic IBC adapter converts the
+application's heights and packet fields to `cosmos-sdk-ibc` values. This
+crate computes store keys, timeouts, packet commitments and ICS-20
+denomination hashes. Osmosis verifies proofs and handles the packets.
 
 The offline checkpoints matched both `rpc.osmosis.zone` and
 `osmosis-rpc.publicnode.com` at capture.

@@ -9,8 +9,8 @@ pub(super) mod transfer;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use celestia_proto::ibc::core::client::v1::Height;
+use cosmos_sdk_ibc::{Height as WireHeight, host, tendermint as tm_store};
 use ctypes::{Fraction, Header, SignedHeader, Time, ValidatorSet, proto::types as tm};
-use ibc_types::{height, host, tendermint as tm_store};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 use prost_types::{Duration, Timestamp};
@@ -23,6 +23,22 @@ const HEADER: &str = "/ibc.lightclients.tendermint.v1.Header";
 const CLIENT: &str = "/ibc.lightclients.tendermint.v1.ClientState";
 const CONSENSUS: &str = "/ibc.lightclients.tendermint.v1.ConsensusState";
 const STORE: &str = "ibc";
+
+fn wire_height(h: &Height) -> WireHeight {
+    WireHeight::new(h.revision_number, h.revision_height)
+}
+
+#[cfg(feature = "wasm")]
+fn packet_commitment(p: &celestia_proto::ibc::core::channel::v1::Packet) -> [u8; 32] {
+    cosmos_sdk_ibc::packet::commit_packet(
+        p.timeout_timestamp,
+        p.timeout_height
+            .as_ref()
+            .map(wire_height)
+            .unwrap_or_default(),
+        &p.data,
+    )
+}
 
 #[derive(Clone, Message)]
 struct Update {
@@ -122,11 +138,11 @@ impl Consensus {
 }
 
 fn verify(client: &Client, prior: &Consensus, update: &ClientHeader, now: Time) -> Result<Header> {
-    ensure!(height::is_zero(&client.frozen), "frozen IBC client");
+    ensure!(wire_height(&client.frozen).is_zero(), "frozen IBC client");
     ensure!(
         update.trusted_height.revision_number == client.latest.revision_number
             && update.trusted_height.revision_height > 0
-            && height::lte(&update.trusted_height, &client.latest),
+            && wire_height(&update.trusted_height) <= wire_height(&client.latest),
         "unsupported trusted height"
     );
     let validators = ValidatorSet::from_proto(&update.trusted_validators)
@@ -187,6 +203,7 @@ struct Keys {
 }
 
 fn keys(client_id: &str, height: &Height) -> Keys {
+    let height = wire_height(height);
     let key = |suffix: Vec<u8>| tm_store::client_key(client_id, &suffix);
     Keys {
         state: host::full_consensus_state_key(client_id, height),
@@ -226,7 +243,7 @@ fn prune(
         revision_height: u64::from_be_bytes(raw[8..].try_into()?),
     };
     ensure!(
-        first.value == tm_store::consensus_state_key(&oldest),
+        first.value == tm_store::consensus_state_key(wire_height(&oldest)),
         "consensus index value mismatch"
     );
     let keys = keys(client_id, &oldest);
@@ -267,7 +284,7 @@ pub(super) fn apply(
     let packet = ClientHeader::decode(update.message.value.as_slice())?;
     let prior = Consensus::load(
         store,
-        &host::full_consensus_state_key(&update.id, &packet.trusted_height),
+        &host::full_consensus_state_key(&update.id, wire_height(&packet.trusted_height)),
     )?;
     let header = verify(&client, &prior, &packet, host.time)?;
     let height = Height {
@@ -288,7 +305,10 @@ pub(super) fn apply(
         let existing = Consensus::load(store, &keys.state)?;
         ensure!(existing == state, "conflicting IBC consensus state");
     } else {
-        ensure!(height::gt(&height, &client.latest), "older IBC update");
+        ensure!(
+            wire_height(&height) > wire_height(&client.latest),
+            "older IBC update"
+        );
         // For an advance, the immediate predecessor in ibc-go's
         // CheckForMisbehaviour is the client tip. Light verification
         // checks time against the chosen trusted height, which can be
@@ -296,7 +316,7 @@ pub(super) fn apply(
         if packet.trusted_height != client.latest {
             let latest = Consensus::load(
                 store,
-                &host::full_consensus_state_key(&update.id, &client.latest),
+                &host::full_consensus_state_key(&update.id, wire_height(&client.latest)),
             )?;
             let time = latest.block_time()?.unix_nanos();
             ensure!(
@@ -336,7 +356,11 @@ pub(super) fn apply(
         keys.height,
         format!("1-{}", host.height).into_bytes(),
     );
-    changes.set(STORE, keys.index, tm_store::consensus_state_key(&height));
+    changes.set(
+        STORE,
+        keys.index,
+        tm_store::consensus_state_key(wire_height(&height)),
+    );
     Ok(Vec::new())
 }
 

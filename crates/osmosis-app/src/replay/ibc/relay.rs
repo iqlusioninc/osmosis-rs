@@ -6,13 +6,13 @@ use celestia_proto::ibc::core::{
     channel::v1::{MsgAcknowledgement, MsgRecvPacket, Packet},
     client::v1::Height,
 };
+use cosmos_sdk_ibc::{host, packet};
 use cosmos_sdk_proofs::verify_ibc_membership;
 use ctypes::Header;
-use ibc_types::{height, host, packet};
 use osmosis_state::{Changes, Store};
 
 use super::transfer::{HOOKS, PORT, active_client, endpoint};
-use super::{Consensus, STORE, read};
+use super::{Consensus, STORE, packet_commitment, read, wire_height};
 
 pub(in crate::replay) const RECV: &str = "/ibc.core.channel.v1.MsgRecvPacket";
 pub(in crate::replay) const ACK: &str = "/ibc.core.channel.v1.MsgAcknowledgement";
@@ -57,10 +57,10 @@ fn verify(
                 revision_height: u64::try_from(header.height)?,
             };
             ensure!(
-                !height::timeout_elapsed(
-                    &timeout,
+                !packet::timeout_elapsed(
+                    wire_height(&timeout),
                     packet.timeout_timestamp,
-                    &current,
+                    wire_height(&current),
                     u64::try_from(header.time.unix_nanos())?
                 ),
                 "packet timed out"
@@ -69,7 +69,7 @@ fn verify(
                 dst,
                 src,
                 host::packet_commitment_key(PORT, src, seq),
-                packet::commit_packet(packet),
+                packet_commitment(packet),
                 proof,
             )
         }
@@ -103,10 +103,13 @@ fn verify(
     ensure!(
         proof_height.revision_height != 0
             && proof_height.revision_number == client.latest.revision_number
-            && height::lte(proof_height, &client.latest),
+            && wire_height(proof_height) <= wire_height(&client.latest),
         "invalid proof height"
     );
-    let state = Consensus::load(store, &host::full_consensus_state_key(id, proof_height))?;
+    let state = Consensus::load(
+        store,
+        &host::full_consensus_state_key(id, wire_height(proof_height)),
+    )?;
     // Consensus decodes the MerkleRoot message into the hash itself.
     ensure!(state.root.len() == 32, "wrong IBC consensus root length");
     verify_ibc_membership(
@@ -159,7 +162,7 @@ pub(in crate::replay) fn receive(
 
 pub(in crate::replay) fn write_ack(changes: &mut Changes, packet: &Packet, data: &[u8]) {
     let key = host::packet_acknowledgement_key(PORT, &packet.destination_channel, packet.sequence);
-    changes.set(STORE, key, packet::commit_acknowledgement(data));
+    changes.set(STORE, key, packet::commit_acknowledgement(data).to_vec());
 }
 
 /// Authenticate both ends before the transfer application interprets the acknowledgement.
@@ -180,7 +183,7 @@ pub(in crate::replay) fn acknowledge(
     let channel = &packet.source_channel;
     let key = host::packet_commitment_key(PORT, channel, packet.sequence);
     ensure!(
-        read(store, STORE, &key)? == packet::commit_packet(&packet),
+        read(store, STORE, &key)? == packet_commitment(&packet),
         "packet commitment mismatch"
     );
     verify(

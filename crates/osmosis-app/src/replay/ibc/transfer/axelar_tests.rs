@@ -60,7 +60,7 @@ fn axelar_callback_keeps_the_remote_packet_commitment() -> Result<()> {
     };
     let after = VerifiedState::new(&rpc, &next);
     let key = host::packet_commitment_key(PORT, &packet.source_channel, packet.sequence);
-    assert_eq!(read(&after, STORE, &key)?, packet::commit_packet(&packet));
+    assert_eq!(read(&after, STORE, &key)?, packet_commitment(&packet));
     let callback = read(&after, HOOKS, b"channel-208::1744668")?;
     assert_eq!(callback, call.contract.as_bytes());
     Ok(())
