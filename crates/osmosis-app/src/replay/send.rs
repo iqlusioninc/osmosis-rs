@@ -3,12 +3,45 @@
 pub(super) mod multi;
 
 use anyhow::{Result, ensure};
+use celestia_proto::cosmos::bank::v1beta1::Params;
+use cosmos_sdk_coins::bank::{SendStep, first_disabled, send_coins};
+use cosmos_sdk_store::{bank, tokenfactory};
 use osmosis_state::{Changes, Store};
 use prost::Message;
 
-use super::{Coin, amount, balances, decode, tx};
+use super::{Coin, amount, balances, decode, read, tx};
 
 pub(super) const MSG_SEND: &str = "/cosmos.bank.v1beta1.MsgSend";
+
+const DENOM: &str = "uosmo";
+
+// One bank policy for both native send messages. A present false
+// BoolValue has an empty encoding and must override a true default.
+fn enabled(mut store: &impl Store) -> Result<bool> {
+    let disabled = first_disabled(
+        &mut store,
+        [DENOM],
+        |s| {
+            Ok::<_, anyhow::Error>(
+                decode::<Params>(&read(*s, "bank", bank::PARAMS)?)?.default_send_enabled,
+            )
+        },
+        |s, denom| {
+            let key = bank::denom_key(bank::SEND_ENABLED, denom.as_bytes());
+            s.get("bank", &key)?.as_deref().map(decode).transpose()
+        },
+    )?;
+    Ok(disabled.is_none())
+}
+
+fn check_hook(store: &impl Store) -> Result<()> {
+    let key = tokenfactory::before_send_hook_key(DENOM);
+    ensure!(
+        store.get(tokenfactory::STORE, &key)?.is_none(),
+        "native before-send hook unsupported"
+    );
+    Ok(())
+}
 
 #[derive(Clone, Message)]
 pub(super) struct Send {
@@ -31,14 +64,36 @@ pub(super) fn apply(
     let msg: Send = decode(bytes)?;
     ensure!(msg.from == sender.sender, "bank send signer mismatch");
     ensure!(
-        msg.coins.len() == 1 && msg.coins[0].denom == "uosmo",
+        msg.coins.len() == 1 && msg.coins[0].denom == DENOM,
         "expected a single uosmo send"
     );
     let value = amount(&msg.coins[0].amount)?;
     ensure!(value.is_positive(), "nonpositive send amount");
     let recipient = balances::address(&msg.to)?;
-    tx::existing_recipient(store, &recipient)?;
-    balances::transfer(store, changes, &sender.address, &recipient, "uosmo", &value)?;
+    ensure!(enabled(store)?, "uosmo sends disabled");
+    // The account check follows both balance writes. Publish the
+    // payment only after every step succeeds, including self-sends.
+    let mut writes = Changes::default();
+    send_coins(crate::SDK_VERSION, |step| -> Result<()> {
+        match step {
+            SendStep::BlockBeforeSend => check_hook(store)?,
+            SendStep::Debit => {
+                balances::adjust(store, &mut writes, &sender.address, DENOM, &value.neg())?;
+            }
+            SendStep::Credit => {
+                balances::adjust(store, &mut writes, &recipient, DENOM, &value)?;
+            }
+            SendStep::EnsureAccount => tx::existing_recipient(store, &recipient)?,
+            // No contract is registered for either hook. Messages are
+            // already validated and authentication checks sender locks.
+            SendStep::TrackBeforeSend
+            | SendStep::Restrict
+            | SendStep::Validate
+            | SendStep::Events => {}
+        }
+        Ok(())
+    })?;
+    changes.extend(writes);
     // MsgSendResponse has no fields.
     Ok(Vec::new())
 }

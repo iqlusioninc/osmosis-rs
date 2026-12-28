@@ -234,7 +234,26 @@ fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()>
     let next = follower.advance(&rpc, now)?;
     let parent = State::new(&rpc, &block);
     let after = State::new(&rpc, &next);
-    let transition = replay::execute(&parent, block.block(), block.previous_validators())?;
+    // The neighboring empty bank index prevents ICS-23 from verifying
+    // the absence of the override. Replay must propagate that failure.
+    let cause = parent
+        .get("bank", b"\x04uosmo")
+        .err()
+        .context("unverified override")?;
+    let failed = replay::execute(&parent, block.block(), block.previous_validators())
+        .err()
+        .context("ignored unavailable bank policy")?;
+    assert_eq!(
+        failed.root_cause().to_string(),
+        cause.root_cause().to_string()
+    );
+    let mut policy = osmosis_state::Changes::default();
+    policy.remove("bank", b"\x04uosmo".to_vec());
+    let transition = replay::execute(
+        &policy.overlay(&parent),
+        block.block(),
+        block.previous_validators(),
+    )?;
     transition.check_results(next.previous_results())?;
     check_writes(&transition.changes, &after, 14, 3, 6)?;
     let recipient = hex::decode("02142584d335c1e3504aff2ef6c3dc9709e92d5d97e3756f736d6f")?;
