@@ -1129,7 +1129,11 @@ Only use it to reproduce blocks already finalized by the chain.
 The verifier uses [cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs)
 for RPC decoding, adjacent header and block verification, result checks and
 authenticated state reads. The query adapter returns the checked operation
-so an ordered tick query uses neighbors from that same proof. Osmosis supplies
+so an ordered tick query uses neighbors from that same proof. When a
+pending insert or deletion changes those neighbors, local replay seeks
+in both directions across the pending writes and the IAVL tree. An
+archive proof alone cannot establish the new boundaries, so proof-only
+replay stops there. Osmosis supplies
 its chain ID and trust settings. [celestia-rs](https://github.com/celestiaorg/celestia-rs) supplies
 CometBFT types, light verification and the IAVL database. The shared SDK
 supplies integer and decimal arithmetic, snapshot framing and the

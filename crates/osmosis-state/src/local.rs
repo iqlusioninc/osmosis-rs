@@ -141,6 +141,15 @@ impl OrderedStore for Local {
         }))
     }
 
+    fn first_at_or_after(&self, store: &str, start: &[u8]) -> Result<Option<Leaf>> {
+        let tree = self.store.get_store(store)?.tree();
+        let first = tree.iter(Some(start), None).next().transpose()?;
+        Ok(first.map(|e| Leaf {
+            key: e.key,
+            value: e.value,
+        }))
+    }
+
     fn neighbors(&self, store: &str, key: &[u8]) -> Result<Neighbors> {
         let tree = self.store.get_store(store)?.tree();
         ensure!(
