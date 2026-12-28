@@ -116,6 +116,23 @@ fn bond_denom(store: &impl Store) -> Result<String> {
     Ok(params.bond_denom)
 }
 
+/// A missing primary removes every index. An empty index value still counts as a write.
+fn save_record<const N: usize>(
+    changes: &mut Changes,
+    keys: keys::RecordKeys<N>,
+    data: Option<Vec<u8>>,
+) {
+    if let Some(value) = data {
+        for (key, bytes) in keys.into_writes(value) {
+            changes.set(STORE, key, bytes);
+        }
+    } else {
+        for key in keys.into_keys() {
+            changes.remove(STORE, key);
+        }
+    }
+}
+
 fn unbond(
     store: &impl OrderedStore,
     changes: &mut Changes,
@@ -125,8 +142,8 @@ fn unbond(
     let delegator = balances::address(&pair.delegator_address)?;
     let del = length_prefixed(&delegator)?;
     let val = length_prefixed(&operator(&pair.validator_address)?)?;
-    let key = keys::unbonding(&del, &val);
-    let Some(raw) = changes.get(store, STORE, &key)? else {
+    let keys = keys::unbonding_keys(&del, &val);
+    let Some(raw) = changes.get(store, STORE, &keys.primary)? else {
         // A cancellation or a previous pair can already have removed it.
         return Ok(());
     };
@@ -162,14 +179,11 @@ fn unbond(
             )?;
         }
     }
-    let index = keys::unbonding_by_validator(&del, &val);
-    if record.entries.is_empty() {
-        changes.remove(STORE, key);
-        changes.remove(STORE, index);
-    } else {
-        changes.set(STORE, key, record.encode_to_vec());
-        changes.set(STORE, index, Vec::new());
-    }
+    save_record(
+        changes,
+        keys,
+        (!record.entries.is_empty()).then(|| record.encode_to_vec()),
+    );
     Ok(())
 }
 
@@ -177,8 +191,8 @@ fn redelegate(store: &impl Store, changes: &mut Changes, now: i128, t: &DvvTripl
     let del = length_prefixed(&balances::address(&t.delegator_address)?)?;
     let src = length_prefixed(&operator(&t.validator_src_address)?)?;
     let dst = length_prefixed(&operator(&t.validator_dst_address)?)?;
-    let key = keys::redelegation(&del, &src, &dst);
-    let Some(raw) = changes.get(store, STORE, &key)? else {
+    let keys = keys::redelegation_keys(&del, &src, &dst);
+    let Some(raw) = changes.get(store, STORE, &keys.primary)? else {
         return Ok(());
     };
     ensure!(raw.len() <= MAX_BYTES, "redelegation record too large");
@@ -204,21 +218,11 @@ fn redelegate(store: &impl Store, changes: &mut Changes, now: i128, t: &DvvTripl
         amount(entry.initial_balance.as_bytes())?;
         changes.remove(STORE, keys::unbonding_index(entry.unbonding_id));
     }
-    let indexes = [
-        keys::redelegation_by_source(&del, &src, &dst),
-        keys::redelegation_by_destination(&del, &src, &dst),
-    ];
-    if record.entries.is_empty() {
-        changes.remove(STORE, key);
-        for index in indexes {
-            changes.remove(STORE, index);
-        }
-    } else {
-        changes.set(STORE, key, record.encode_to_vec());
-        for index in indexes {
-            changes.set(STORE, index, Vec::new());
-        }
-    }
+    save_record(
+        changes,
+        keys,
+        (!record.entries.is_empty()).then(|| record.encode_to_vec()),
+    );
     Ok(())
 }
 

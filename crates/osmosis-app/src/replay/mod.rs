@@ -349,13 +349,9 @@ fn run_messages(
                 staking::delegate::UNDELEGATE => {
                     staking::delegate::undelegate(&parent, header, tx, &message.value, &mut writes)?
                 }
-                staking::delegate::REDELEGATE => staking::delegate::redelegate(
-                    &parent,
-                    header.height,
-                    tx,
-                    &message.value,
-                    &mut writes,
-                )?,
+                staking::delegate::REDELEGATE => {
+                    staking::delegate::redelegate(&parent, header, tx, &message.value, &mut writes)?
+                }
                 staking::delegate::DELEGATE => staking::delegate::apply(
                     &parent,
                     header.height,

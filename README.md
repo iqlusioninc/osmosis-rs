@@ -436,6 +436,16 @@ lookup and checks rejection when the delegator already has stake in
 transit. Database replay reads the index and reproduced the signed
 application hash including all 40 writes.
 
+A move between two bonded validators leaves the pool balance alone.
+At 79,238,156 the delegator moved 10,000,000 uosmo. The replay checks
+the result code, response and requested gas against the signed result.
+Post-state proofs cover both validators, the destination shares, the
+redelegation record, the unbonding ID and its indexes, and the completion
+queue. The test derives the two empty validator index entries from
+the primary record and models the incoming lookup as above. A synthetic
+second move checks that equal completion times keep separate entries.
+Sources already unbonding and validator removal remain unsupported.
+
 Native `MsgUndelegate` can withdraw all or part of a delegator's
 stake from a bonded validator or a jailed, unbonded validator. It settles
 rewards, moves any bonded payout into the unbonded pool and schedules
@@ -1202,6 +1212,7 @@ python3 scripts/record_position.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_position_exit.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_delegate.py https://rpc.osmosis.zone
 python3 scripts/record_redelegate.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_redelegate.py https://rpc.lavenderfive.com/osmosis --scheduled
 python3 scripts/record_undelegate.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_delegations.py https://rpc.osmosis.zone
 python3 scripts/record_delegation_rewards.py https://rpc.osmosis.zone

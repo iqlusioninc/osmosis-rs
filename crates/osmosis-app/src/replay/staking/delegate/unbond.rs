@@ -10,7 +10,7 @@ use celestia_proto::cosmos::staking::v1beta1::{
 use cosmos_sdk_types::time::unix_nanos;
 use ctypes::{Header, Time};
 
-fn completion(time: Time, params: &Params) -> Result<Time> {
+pub(super) fn completion(time: Time, params: &Params) -> Result<Time> {
     let duration = params
         .unbonding_time
         .as_ref()
@@ -28,8 +28,7 @@ fn completion(time: Time, params: &Params) -> Result<Time> {
 }
 
 struct Withdrawal {
-    primary: Vec<u8>,
-    reverse: Vec<u8>,
+    keys: keys::RecordKeys<1>,
     record: UnbondingDelegation,
 }
 
@@ -37,9 +36,9 @@ impl Withdrawal {
     fn load(store: &impl Store, sender: &tx::Authenticated, position: &Position) -> Result<Self> {
         let owner = length_prefixed(&sender.address)?;
         let op = length_prefixed(&position.operator)?;
-        let primary = keys::unbonding(&owner, &op);
+        let keys = keys::unbonding_keys(&owner, &op);
         let validator = &position.validator.operator_address;
-        let record = if let Some(bytes) = store.get(STORE, &primary)? {
+        let record = if let Some(bytes) = store.get(STORE, &keys.primary)? {
             ensure!(bytes.len() <= MAX_BYTES, "unbonding record too large");
             let existing: UnbondingDelegation = decode(&bytes)?;
             ensure!(
@@ -55,11 +54,7 @@ impl Withdrawal {
                 entries: Vec::new(),
             }
         };
-        Ok(Self {
-            primary,
-            reverse: keys::unbonding_by_validator(&owner, &op),
-            record,
-        })
+        Ok(Self { keys, record })
     }
 
     fn append(
@@ -110,31 +105,18 @@ impl Withdrawal {
         end: Time,
         payout: &Int,
     ) -> Result<()> {
-        let id = keys::UnbondingId::next(crate::SDK_VERSION.store_layout(), |key| -> Result<_> {
-            store
-                .get(STORE, key)?
-                .map(|b| Ok(u64::from_be_bytes(b.as_slice().try_into()?)))
-                .transpose()
-        })?;
-        let keys::UnbondingId::Indexed(counter) = id else {
-            anyhow::bail!("expected indexed unbondings")
-        };
-        changes.set(
-            STORE,
-            keys::UNBONDING_ID.to_vec(),
-            counter.to_be_bytes().to_vec(),
-        );
+        let id = allocate_id(store, changes)?;
         let added = self.append(id, height, end, payout)?;
         ensure!(
             self.record.encoded_len() <= MAX_BYTES,
             "unbonding record too large"
         );
-        changes.set(STORE, self.primary.clone(), self.record.encode_to_vec());
-        changes.set(STORE, self.reverse, Vec::new());
+        let primary = self.keys.primary.clone();
+        save_record(changes, self.keys, Some(self.record.encode_to_vec()));
         if added {
             id.write_indexes(
                 keys::UnbondingKind::Delegation,
-                self.primary,
+                primary,
                 |k, v| -> Result<()> {
                     changes.set(STORE, k, v);
                     Ok(())
@@ -262,7 +244,7 @@ pub(in crate::replay) fn cancel(
         &mut staged,
         header.height,
         sender.into(),
-        &balances::module("not_bonded_tokens_pool"),
+        Some(&balances::module("not_bonded_tokens_pool")),
         &value,
     )?;
     match change {
@@ -278,13 +260,11 @@ pub(in crate::replay) fn cancel(
             entries[index].balance = balance.to_string();
         }
     }
-    if entries.is_empty() {
-        staged.remove(STORE, withdrawal.primary);
-        staged.remove(STORE, withdrawal.reverse);
-    } else {
-        staged.set(STORE, withdrawal.primary, withdrawal.record.encode_to_vec());
-        staged.set(STORE, withdrawal.reverse, Vec::new());
-    }
+    save_record(
+        &mut staged,
+        withdrawal.keys,
+        (!entries.is_empty()).then(|| withdrawal.record.encode_to_vec()),
+    );
     changes.extend(staged);
     Ok(Vec::new())
 }
