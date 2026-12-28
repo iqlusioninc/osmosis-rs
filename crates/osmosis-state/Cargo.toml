@@ -17,12 +17,12 @@ rocksdb = ["kvdb/rocksdb"]
 [dependencies]
 anyhow.workspace = true
 celestia-proto.workspace = true
+cosmos-sdk-restore.workspace = true
 cosmos-sdk-capability.workspace = true
 prost.workspace = true
 cosmos-sdk-snapshots.workspace = true
 cosmos-sdk-version.workspace = true
 hex.workspace = true
-gaia-state.workspace = true
 kvdb.workspace = true
 multistore.workspace = true
 

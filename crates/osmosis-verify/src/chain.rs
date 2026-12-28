@@ -1,10 +1,10 @@
 //! The shared CometBFT follower with Osmosis mainnet trust parameters.
 
 use anyhow::Result;
+use cosmos_sdk_comet::chain::{self, Network};
+pub use cosmos_sdk_comet::chain::{Time, now};
 use ctypes::proto::abci::ExecTxResult;
 use ctypes::{Block, Header, ValidatorSet};
-use gaia_verify::chain::{self, Network};
-pub use gaia_verify::chain::{Time, now};
 
 use crate::{CHAIN_ID, source::Source};
 
