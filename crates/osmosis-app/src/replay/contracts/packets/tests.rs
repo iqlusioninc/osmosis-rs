@@ -1,5 +1,7 @@
 //! Check real transfer proofs and writes without requiring the Wasm artifacts.
 
+mod forward;
+
 use super::*;
 use celestia_proto::cosmos::tx::v1beta1::{TxBody, TxRaw};
 use celestia_proto::ibc::core::channel::v1::{MsgAcknowledgement, MsgRecvPacket};
