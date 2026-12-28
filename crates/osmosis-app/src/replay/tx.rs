@@ -3,7 +3,7 @@
 pub(super) mod amino;
 mod auction;
 #[cfg(feature = "wasm")]
-mod smart;
+pub(super) mod smart;
 #[cfg(all(test, feature = "wasm"))]
 mod smart_tests;
 

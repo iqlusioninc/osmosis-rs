@@ -262,6 +262,19 @@ fn run_messages(
                     &mut writes,
                 )?,
                 #[cfg(feature = "wasm")]
+                tx::smart::register::ADD => {
+                    writes = tx::smart::register::apply(
+                        &parent,
+                        &tx.sender,
+                        &message.value,
+                        vm.as_deref_mut()
+                            .context("registration requires a Wasm runtime")?,
+                        index,
+                    )?;
+                    // MsgAddAuthenticatorResponse.success
+                    true.encode_to_vec()
+                }
+                #[cfg(feature = "wasm")]
                 tx::amino::EXECUTE
                 | ibc::TRANSFER
                 | ibc::relay::RECV

@@ -404,6 +404,14 @@ supported configuration uses the account's existing key, one native fee
 coin and a CosmWasm authenticator with no submessages. Other compositions
 and failed smart-account transactions stop replay.
 
+An owner can also register this AllOf with a direct or legacy Amino
+signature. Replay validates every child, calls the second child's
+CosmWasm registration hook and writes the original configuration and
+next ID only after success. At 79,257,885 the offline test checks the
+owner signature, the 611200.1 hook request, the signed receipt and the
+record and ID counter against proofs. It uses a recording contract to
+check the request and exercise a rejected hook.
+
 The swaps at heights 79,256,432 and 79,256,549 use this path. The first
 charges 268,411 uosmo on a 33,551,318 uosmo input to pool 1635. The second
 uses a split route. Both resulting app hashes matched the next signed header.
@@ -797,6 +805,8 @@ python3 scripts/record_delegate.py https://rpc.osmosis.zone
 python3 scripts/record_multisend.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_twap.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_auction.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_smart.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_registration.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_spread.py https://osmosis-rpc.polkachu.com
 ```
 
