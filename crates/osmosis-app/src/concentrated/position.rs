@@ -12,6 +12,7 @@ pub(crate) struct Range {
     lower: BigUint,
     price: BigUint,
     upper: BigUint,
+    pub(crate) full: bool,
 }
 
 fn whole(value: BigUint) -> Result<Int> {
@@ -50,6 +51,7 @@ impl Range {
             lower,
             price,
             upper,
+            full: lo == math::MIN_TICK && hi == math::MAX_TICK,
         })
     }
 

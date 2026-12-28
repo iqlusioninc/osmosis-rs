@@ -514,6 +514,9 @@ then opens a new position. Both boundaries can be shared with other
 positions. The recorder for 79,255,798 includes the sender's Amino signature,
 the two rebuilt ticks and the six uptime records. The replay test checks
 the proposed writes and the response against the following header.
+For full-range replacements, v33 adds the full reopened liquidity to
+the pool's separate total. Block 79,258,458 exercises that write and
+a payment that removes the sender's last units of a denomination.
 Positions with contract hooks or forfeited rewards stop replay.
 
 Every 700 blocks, local replay queries registered alloy pools for their
