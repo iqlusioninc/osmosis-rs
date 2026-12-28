@@ -733,7 +733,7 @@ are outside this subset.
 For legacy Amino signatures, the inline message must use integers that
 survive Go's JSON number conversion. The test at
 79,255,003 checks a recorded signature and a modified payload. Replay supports replies to
-successful ICS-20 sends, exact-input swaps and Wasm self-calls. SDK
+successful bank sends, ICS-20 sends, exact-input swaps and Wasm self-calls. SDK
 replies include both the original protobuf data and its typed response. A self-call reply
 can carry up to 1,024 events, 8,192 attributes and 1 MiB of event text.
 Follow-up messages from a reply run before the next sibling. The last
@@ -742,6 +742,9 @@ to 64 messages in total and nest contract calls eight levels deep.
 The three swaps and Axelar transfer at 79,257,821 use successive
 self-calls and replies. Replay executed the stored contract and matched
 the receipt and all 70 writes against the next signed header.
+At 79,257,953 a multicall swaps twice and sends the proceeds to its caller.
+The bank reply carries an empty typed response and the enclosing call keeps
+the transfer events. Replay matched the receipt and 46 writes.
 
 Nested Wasm reply event collection, per-message gas limits, new contracts and
 account creation outside the intermediary path are unsupported. A transaction can

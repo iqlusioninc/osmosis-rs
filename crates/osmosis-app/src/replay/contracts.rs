@@ -139,6 +139,20 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         Ok(())
     }
 
+    fn bank_send(&mut self, sender: &str, to: &str, amount: &[Funds]) -> Result<()> {
+        // EncodeBankMsg skips dispatch for an empty amount. Other sends
+        // follow the same bank policy as an explicit SDK MsgSend.
+        if amount.is_empty() {
+            return Ok(());
+        }
+        ensure!(amount.len() <= MAX_FUNDS, "invalid coin count");
+        send::check_contract_denoms(
+            &self.changes.overlay(self.store),
+            amount.iter().map(|coin| coin.denom.as_str()),
+        )?;
+        self.send(sender, to, amount)
+    }
+
     fn execute(
         &mut self,
         sender: &str,
@@ -260,8 +274,19 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 Some(success_reply(
                     sub.id,
                     sub.payload,
-                    format!("{url}Response"),
+                    Some(format!("{url}Response")),
                     result,
+                    Vec::new(),
+                ))
+            } else if let CosmosMsg::Bank(BankMsg::Send { to_address, amount }) = &sub.msg {
+                self.bank_send(contract, to_address, amount)
+                    .map_err(child_error)?;
+                let response = (!amount.is_empty()).then(|| format!("{}Response", send::MSG_SEND));
+                Some(success_reply(
+                    sub.id,
+                    sub.payload,
+                    response,
+                    Vec::new(),
                     Vec::new(),
                 ))
             } else {
@@ -298,7 +323,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         }
         match message {
             CosmosMsg::Bank(BankMsg::Send { to_address, amount }) => {
-                self.send(sender, &to_address, &amount)
+                self.bank_send(sender, &to_address, &amount)
             }
             CosmosMsg::Wasm(cosmwasm_std::WasmMsg::Execute {
                 contract_addr,
@@ -349,9 +374,8 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 (1..=MAX_FUNDS).contains(&msg.coins.len()),
                 "invalid coin count"
             );
-            send::check_contract_coins(&self.changes.overlay(self.store), &msg.coins)?;
             let amount = msg.coins.iter().map(funds).collect::<Result<Vec<_>>>()?;
-            self.send(sender, &msg.to, &amount)?;
+            self.bank_send(sender, &msg.to, &amount)?;
             return Ok(Vec::new());
         }
         ensure!(
@@ -488,7 +512,7 @@ fn execute_reply(
     success_reply(
         id,
         payload,
-        "/cosmwasm.wasm.v1.MsgExecuteContractResponse".to_owned(),
+        Some("/cosmwasm.wasm.v1.MsgExecuteContractResponse".to_owned()),
         data.encode_to_vec(),
         events,
     )
@@ -503,7 +527,7 @@ fn execute_reply(
 fn success_reply(
     id: u64,
     payload: cosmwasm_std::Binary,
-    type_url: String,
+    type_url: Option<String>,
     value: Vec<u8>,
     events: Vec<cosmwasm_std::Event>,
 ) -> cosmwasm_std::Reply {
@@ -517,7 +541,10 @@ fn success_reply(
         result: SubMsgResult::Ok(SubMsgResponse {
             events,
             data: (!value.is_empty()).then(|| value.clone()),
-            msg_responses: vec![MsgResponse { type_url, value }],
+            msg_responses: type_url
+                .map(|type_url| MsgResponse { type_url, value })
+                .into_iter()
+                .collect(),
         }),
     }
 }

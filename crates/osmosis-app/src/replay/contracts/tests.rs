@@ -285,7 +285,7 @@ fn native_reply_uses_the_encoded_swap_response_without_wasm_events() -> Result<(
     let reply = success_reply(
         91,
         Binary::from(b"route"),
-        format!("{url}Response"),
+        Some(format!("{url}Response")),
         raw.clone(),
         Vec::new(),
     );
