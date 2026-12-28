@@ -151,6 +151,7 @@ pub(super) fn sign_bytes(
                     }
                 })
             }
+            crate::replay::join::JOIN => crate::replay::join::legacy(&entry.value)?,
             crate::replay::liquidity::position::spread::COLLECT => {
                 crate::replay::liquidity::position::spread::legacy(&entry.value)?
             }
@@ -432,7 +433,7 @@ mod tests {
             );
             count += 1;
         }
-        assert_eq!(count, 13);
+        assert_eq!(count, 15);
         Ok(())
     }
 

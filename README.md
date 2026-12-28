@@ -495,8 +495,9 @@ two-hop swap from block 79,255,089 checks the Amino name, memo and
 timeout height. Its fee balance is modeled in the test.
 The second transaction in 79,257,963 binds the minimum output of a
 split route. Replay matched both receipts and 124 writes for that block.
-The v33 Go transaction signing handler supplies thirteen examples covering
-GAMM and poolmanager swaps, split routes, concentrated liquidity withdrawals,
+The v33 Go transaction signing handler supplies fifteen examples covering
+proportional pool joins, GAMM and poolmanager swaps, split routes,
+concentrated liquidity withdrawals,
 opening or adding to a position and collecting spread rewards. At 79,259,145 the signed
 withdrawal uses the scaled integer string for liquidity. The handler reads
 that string from the protobuf field. To compare the fixtures, put an Osmosis
@@ -520,6 +521,13 @@ altogether.
 - Balancer pools must have fixed weights and two to eight assets. The
   four-asset pool 2477 case at 79,255,111 checks both changed reserves
   and the six updated price pairs, including pairs outside the trade.
+  A proportional `MsgJoinPool` rounds each required deposit up, checks
+  any supplied maxima, then derives the shares from the smallest funded
+  ratio. At 79,259,904 pool 976 minted 18,065,961,821,079,114,002,754
+  share units, 26,157 fewer than requested. The test checks the receipt,
+  supply, reserves, balances and both price records. Recreate the signed
+  fixture with `python3 scripts/record_join.py HTTPS_RPC_URL` using an
+  archive that serves those heights.
 - Stableswap pools preserve the stored scaling factors and governance
   fields. At 79,256,208 the test checks all four reserves of pool 3700
   and twelve signed price records. The keeper prices each direction
@@ -786,13 +794,13 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,259,001. The 943 transactions and block handlers produced
-50,818 writes across 4,000 consecutive blocks. Each commit matched the
+reached 79,260,001. The 1,174 transactions and block handlers produced
+64,514 writes across 5,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
-fixture in `osmosis-verify`. At 79,257,001, 79,258,001 and 79,259,001 all
-39 reopened store roots matched proofs from a second archive. The final
-app hash was
-`F109C1E6F904FC75C32B5492E11432CF78AC067DCA507D1E28AE8BE0A3CE2527`.
+fixture in `osmosis-verify`. At 79,257,001, 79,258,001, 79,259,001 and
+79,260,001 all 39 reopened store roots matched proofs from a second
+archive. The final app hash was
+`9A9B96BFDA0298E43DF1727D89A39C2F408EA86513A0880B0420CE506FE53FA4`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
