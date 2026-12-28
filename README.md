@@ -305,6 +305,17 @@ proofs and the refund inputs, then discards all message writes, including
 the client update. Only the seven ante writes survive. This case requires
 a positive gas limit below the callback charge. The code checks the
 signed result and app hash without estimating exact gas consumed.
+A direct exact-output swap can also begin with a CosmWasm pool. Replay
+quotes the route backwards using each pool's requested input and rounded
+taker fee. It sends the signed maximum to the first contract, checks the
+output credit and refunds unused input on success. Contract pools must
+report zero spread. A quote over the maximum and an explicit rejection
+by the contract together establish Wasm code 5. VM errors stop replay.
+
+At 79,255,264 a swap through pools 3497, 3502 and 1868 exceeds its signed
+maximum. Replay discards those message writes and keeps the ante charges.
+All three transaction receipts and the resulting app hash matched the
+commitments in the next header.
 Other execution failures stop replay.
 
 With the optional `wasm` feature, local replay can execute existing contracts

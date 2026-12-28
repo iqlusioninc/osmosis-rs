@@ -234,7 +234,31 @@ fn run_messages(
                 | swaps::SPLIT_OUT => {
                     let trade =
                         swaps::Trade::decode(&tx.sender, &message.type_url, &message.value)?;
-                    match trade.settle(&parent, &mut writes, &mut touched) {
+                    #[cfg(feature = "wasm")]
+                    let outcome = if matches!(
+                        message.type_url.as_str(),
+                        swaps::EXACT_OUT | swaps::GAMM_EXACT_OUT
+                    ) && let Some(vm) = vm.as_deref_mut()
+                        && let Some(path) = trade.contract_output(&parent)?
+                    {
+                        let mut dispatcher = contracts::Dispatch::new(
+                            &parent,
+                            &mut writes,
+                            vm,
+                            index,
+                            header,
+                            &mut touched,
+                        );
+                        match dispatcher.exact_out(&tx.sender, path)? {
+                            contracts::SwapResult::Data(data) => Ok(data),
+                            contracts::SwapResult::Rejected => return Ok(Delivery::failed(tx, 5)),
+                        }
+                    } else {
+                        trade.settle(&parent, &mut writes, &mut touched)
+                    };
+                    #[cfg(not(feature = "wasm"))]
+                    let outcome = trade.settle(&parent, &mut writes, &mut touched);
+                    match outcome {
                         Ok(data) => data,
                         Err(error)
                             if tx.messages.len() == 1
