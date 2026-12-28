@@ -266,12 +266,22 @@ impl Events {
                 input
             }
             (Estimate::Concentrated(result), Prices::Concentrated(_)) => {
-                // A reply can inspect cross_tick events. Stop until the
-                // contract event encoder can reproduce those attributes.
-                ensure!(
-                    result.ticks_crossed == 0,
-                    "crossing events in a Wasm reply unsupported"
-                );
+                // Keep swap traversal order, including zero-liquidity steps.
+                // The observer receives this hop's writes before the next hop.
+                for index in result.charges.iter().filter_map(|step| step.crossed) {
+                    let (spread, uptime) =
+                        crate::replay::liquidity::crossing_event(store, hop.pool_id, index)?;
+                    self.push(
+                        "cross_tick",
+                        [
+                            ("module", "concentratedliquidity"),
+                            ("pool_id", &hop.pool_id.to_string()),
+                            ("tick_idx", &index.to_string()),
+                            ("spread_reward_growth", &spread),
+                            ("uptime_growth", &uptime),
+                        ],
+                    )?;
+                }
                 let pool = pools::concentrated(store, hop.pool_id)?;
                 let spread = result.spread.ceil()?.truncate_int();
                 let input = format!("{}{denom}", net.checked_sub(&spread)?);
