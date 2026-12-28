@@ -240,18 +240,16 @@ impl Position {
             "uosmo",
             value,
         )?;
-        let issued = rate.issued(value)?;
-        ensure!(issued.is_positive(), "delegation issues no shares");
-        let tokens = self.tokens.checked_add(value)?;
-        let supply = self.supply.checked_add(&issued)?;
+        let bonded = rate.add_tokens_from_delegation(value)?;
+        ensure!(bonded.issued.is_positive(), "delegation issues no shares");
         let held = if let Some(old) = &self.held {
-            old.checked_add(&issued)?
+            old.checked_add(&bonded.issued)?
         } else {
-            issued
+            bonded.issued
         };
         let next = ExchangeRate {
-            tokens: &tokens,
-            shares: &supply,
+            tokens: &bonded.tokens,
+            shares: &bonded.shares,
         };
         delegator.initialize(changes, period, next, &held)?;
         self.write(changes, &sender.sender, next, &held);
