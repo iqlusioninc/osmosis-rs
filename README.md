@@ -420,7 +420,13 @@ quotes the route backwards using each pool's requested input and rounded
 taker fee. It sends the signed maximum to the first contract, checks the
 output credit and refunds unused input on success. Contract pools must
 report zero spread. A quote over the maximum and an explicit rejection
-by the contract together establish Wasm code 5. VM errors stop replay.
+by the contract together establish Wasm code 5. For exact input, replay queries
+the pool on its pre-swap state after an explicit contract rejection. It
+requires the quoted output denomination to match and the quoted amount
+to fall below the signed minimum before accepting code 5. The same typed
+price errors can terminate a single direct contract call
+or an authorized execution. If the parent requested an error callback,
+replay stops. VM errors also stop replay.
 
 At 79,255,264 a swap through pools 3497, 3502 and 1868 exceeds its signed
 maximum. Replay discards those message writes and keeps the ante charges.

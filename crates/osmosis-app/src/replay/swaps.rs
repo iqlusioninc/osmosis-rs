@@ -249,6 +249,8 @@ pub(super) enum MinimumOutput {
     Gamm,
     Split,
     #[cfg(feature = "wasm")]
+    Contract,
+    #[cfg(feature = "wasm")]
     UncheckedReturn,
 }
 
@@ -266,6 +268,8 @@ impl MinimumOutput {
             // poolmanager price protection errors are ordinary Go errors.
             Self::Gamm => Some(7),
             Self::Concentrated | Self::Split => Some(1),
+            #[cfg(feature = "wasm")]
+            Self::Contract => Some(5),
             #[cfg(feature = "wasm")]
             Self::UncheckedReturn => None,
         }

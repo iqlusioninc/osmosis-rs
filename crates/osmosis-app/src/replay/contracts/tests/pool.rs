@@ -7,6 +7,7 @@ use celestia_proto::cosmos::auth::v1beta1::BaseAccount;
 use cosmwasm_std::Binary;
 use fees::Int;
 use osmosis_state::{Neighbors, Store};
+use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 const TRADER: &str = "osmo1terperqs85x46axyye3k533894m8ute577tnju";
@@ -125,6 +126,22 @@ fn pool(dir: &std::path::Path) -> Result<Changes> {
         })
         .set_data(br#"{"token_in_amount":"7"}"#.as_slice());
     reply(sudo("12"), json!({"ok":response}))?;
+    let input = json!({"denom":"ucash","amount":"7"});
+    reply(
+        json!({"calc_out_amt_given_in":{
+            "token_in":input,"token_out_denom":"uout","swap_fee":"0.000000000000000000"
+        }}),
+        ok(json!({"token_out":output})),
+    )?;
+    let sudo_input = |minimum: &str| {
+        json!({"swap_exact_amount_in":{
+            "sender":TRADER,"token_in":input,"token_out_denom":"uout",
+            "token_out_min_amount":minimum,"swap_fee":"0.000000000000000000"
+        }})
+    };
+    for limit in ["3", "4"] {
+        reply(sudo_input(limit), json!({"error":"swap rejected"}))?;
+    }
     Ok(state)
 }
 
@@ -185,5 +202,54 @@ fn charged_input_refund_and_rejection_come_from_the_pool() -> Result<()> {
         balances::balance(&after, ADAPTER, "uout")?,
         Int::from_u64(2)
     );
+    Ok(())
+}
+
+#[test]
+fn input_below_minimum_needs_both_a_quote_and_a_contract_rejection() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut fixture = pool(dir.path())?;
+    fixture.set(
+        "params",
+        b"poolmanager/DefaultTakerFee".to_vec(),
+        br#""0.000000000000000000""#.to_vec(),
+    );
+    let store = fixture.overlay(&Empty);
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 1,
+        time: ctypes::Time::from_unix(1_798_380_000, 0),
+        ..Default::default()
+    };
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    for (min, expected) in [
+        (3, None),
+        (4, Some(swaps::MinimumOutput::Contract)),
+        (5, None),
+    ] {
+        let mut writes = Changes::default();
+        let mut activity = swaps::Activity::default();
+        let mut dispatch = Dispatch::new(&store, &mut writes, &mut vm, 0, &header, &mut activity);
+        let hop = Hop {
+            pool_id: 9,
+            token_out: "uout".into(),
+        };
+        let token = Coin {
+            denom: "ucash".into(),
+            amount: b"7".to_vec(),
+        };
+        let error = dispatch
+            .swap_input(TRADER, &hop, token, &Int::from_u64(min), 0)
+            .err()
+            .context("expected a rejected swap")?;
+        // Three meets the minimum. Five has no sudo reply. Neither
+        // result can certify a code 5 failure.
+        assert_eq!(
+            error.downcast_ref::<swaps::MinimumOutput>().copied(),
+            expected,
+            "{error:#}"
+        );
+        assert_eq!(writes.iter().count(), 0);
+    }
     Ok(())
 }
