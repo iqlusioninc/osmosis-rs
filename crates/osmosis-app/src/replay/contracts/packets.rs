@@ -9,7 +9,7 @@ use celestia_proto::ibc::{
         ResponseResultType,
     },
 };
-use cosmos_sdk_ibc::transfer;
+use cosmos_sdk_ibc::{IbcGo, transfer};
 use cosmos_sdk_store::wasmd;
 use cosmwasm_std::{Binary, Coin};
 use osmosis_state::{Changes, OrderedStore, Store};
@@ -121,15 +121,28 @@ fn intermediary(channel: &str, sender: &str) -> Result<String> {
     )?)
 }
 
-fn voucher(store: &impl Store, channel: &str, base: &str) -> Result<String> {
-    validate_denom(base)?;
+fn received_voucher(store: &impl Store, packet: &Packet, denom: &str) -> Result<String> {
     ensure!(
-        !base.contains('/'),
-        "only native inbound vouchers supported"
+        transfer::sender_chain_is_source(&packet.source_port, &packet.source_channel, denom),
+        "inbound unescrow unsupported"
     );
+    voucher(store, &packet.destination_channel, denom)
+}
+
+fn voucher(store: &impl Store, channel: &str, denom: &str) -> Result<String> {
+    // v8 splits only classic channel hops. For example, a client ID
+    // embedded in a Cosmos Hub transfer stays in the base denomination.
+    let full = format!("transfer/{channel}/{denom}");
+    let parsed = IbcGo::V8.parse_denom(&full);
+    ensure!(
+        !parsed.path.is_empty() && parsed.hops().all(|(port, _)| port == transfer::PORT_ID),
+        "unsupported transfer path"
+    );
+    validate_denom(parsed.base)?;
+    ensure!(!parsed.base.ends_with('/'), "blank transfer base");
     let trace = DenomTrace {
-        path: format!("transfer/{channel}"),
-        base_denom: base.to_owned(),
+        path: parsed.path.to_owned(),
+        base_denom: parsed.base.to_owned(),
     };
     let key = [
         transfer::DENOM_TRACE_KEY,
@@ -236,6 +249,7 @@ fn failed_callback(
         .denom
         .strip_prefix(&format!("transfer/{channel}/"))
         .context("expected a returning voucher")?;
+    ensure!(!base.contains('/'), "only direct voucher refunds supported");
     let denom = voucher(state, channel, base)?;
     let value = amount(data.amount.as_bytes())?;
     let module = bank::module(transfer::PORT_ID);
@@ -279,7 +293,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         ensure!(!data.sender.trim().is_empty(), "empty transfer sender");
         let channel = &packet.destination_channel;
         let call = data.prepare(channel)?;
-        let denom = voucher(self.store, channel, &data.denom)?;
+        let denom = received_voucher(self.store, &packet, &data.denom)?;
         let limiter: String =
             serde_json::from_slice(&read(self.store, "params", b"rate-limited-ibc/contract")?)?;
         if !limiter.is_empty() {

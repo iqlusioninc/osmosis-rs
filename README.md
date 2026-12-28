@@ -592,7 +592,13 @@ the packet commitment against the updated Tendermint client root using
 the shared SDK proof verifier. An empty memo or plain Axelar type-2
 metadata delivers the voucher directly to the receiver. At 79,255,722 the
 rate limiter saw the original recipient and the transfer credited 6,139,910,000
-units with a standard success acknowledgement. A Wasm hook instead mints
+units with a standard success acknowledgement. At 79,257,784 the
+incoming token name contained a transfer client ID. The ibc-go v8
+parser preserves that part of the name in the stored base denomination.
+The proof test checks all 401,589 units credited, the new supply and the
+acknowledgement. A returning packet that needs unescrow still stops replay.
+
+A Wasm hook instead mints
 to the sender's local intermediary and runs the contract. A new recipient
 gets a base account. The hook must return no data. Replay also supports
 successful acknowledgements with or without a local Wasm callback.

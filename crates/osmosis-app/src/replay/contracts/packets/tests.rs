@@ -120,7 +120,7 @@ fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Re
         1_798_466_498_871_400_200_u64
     );
     assert_eq!(
-        voucher(&state, &packet.destination_channel, &data.denom)?,
+        received_voucher(&state, &packet, &data.denom)?,
         "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4"
     );
     assert_eq!(
@@ -374,17 +374,45 @@ fn rejects_ambiguous_empty_and_noncanonical_acknowledgements() -> Result<()> {
 
 #[test]
 fn direct_voucher_credits_the_original_receiver_and_writes_the_plain_ack() -> Result<()> {
+    let (balance, supply) = direct_voucher(
+        include_str!("../../../../../osmosis-verify/tests/fixtures/direct-voucher-79255721.json"),
+        79_255_721,
+        "17F1BC9A0B2C98329E8D83A1943FCC3E7DB7D95519F224D438065BA55228A6AB",
+        "osmo199mfgsh9aw3jcq7gx223elu7p0fdsd5qcqeygm",
+    )?;
+    assert_eq!(balance, "6181733088");
+    assert_eq!(supply, "2852593012646");
+    Ok(())
+}
+
+#[test]
+fn the_inbound_client_identifier_stays_in_the_v8_base_denom() -> Result<()> {
+    let (balance, supply) = direct_voucher(
+        include_str!("../../../../../osmosis-verify/tests/fixtures/direct-voucher-79257783.json"),
+        79_257_783,
+        "3D4FD882A04760E9BAC1C5DB4F97EAAF3A37703B7FD04EA65C8B037E7C03E65E",
+        "osmo1psee0upxws59g0tct0a87ka7yp64ft9jmm75yk",
+    )?;
+    assert_eq!(balance, "401589");
+    assert_eq!(supply, "59794640");
+    Ok(())
+}
+
+fn direct_voucher(
+    fixture: &str,
+    height: i64,
+    hash: &str,
+    receiver: &str,
+) -> Result<(String, String)> {
     use crate::replay::recorded::Recording;
     use cosmos_sdk_store::{bank as keys, length_prefixed};
     use osmosis_verify::chain::{Config, Follower};
     use osmosis_verify::state::State;
 
-    let rpc = Recording(serde_json::from_str(include_str!(
-        "../../../../../osmosis-verify/tests/fixtures/direct-voucher-79255721.json"
-    ))?);
-    let anchor = hex::decode("17F1BC9A0B2C98329E8D83A1943FCC3E7DB7D95519F224D438065BA55228A6AB")?;
-    let mut follower = Follower::new(&rpc, 79_255_721, &anchor, Config::default())?;
-    let now = Time::from_unix(1_798_380_800, 0);
+    let rpc = Recording(serde_json::from_str(fixture)?);
+    let anchor = hex::decode(hash)?;
+    let mut follower = Follower::new(&rpc, height, &anchor, Config::default())?;
+    let now = Time::from_unix(1_798_383_660, 0);
     let block = follower.advance(&rpc, now)?;
     let next = follower.advance(&rpc, now)?;
     let state = State::new(&rpc, &block);
@@ -403,8 +431,16 @@ fn direct_voucher_credits_the_original_receiver_and_writes_the_plain_ack() -> Re
     let before = limiter_message(&packet, &data)?;
     assert!(data.prepare(channel)?.is_none());
     assert_eq!(limiter_message(&packet, &data)?, before);
-    assert_eq!(data.receiver, "osmo199mfgsh9aw3jcq7gx223elu7p0fdsd5qcqeygm");
-    let denom = voucher(&state, channel, &data.denom)?;
+    assert_eq!(data.receiver, receiver);
+    let returning = format!(
+        "{}/{}/{}",
+        packet.source_port, packet.source_channel, data.denom
+    );
+    let error = received_voucher(&state, &packet, &returning)
+        .err()
+        .context("accepted an escrowed return for minting")?;
+    assert!(error.to_string().contains("inbound unescrow"));
+    let denom = received_voucher(&state, &packet, &data.denom)?;
     let mut writes = data.issue(&state, &denom)?;
     relay::write_ack(&mut writes, &packet, relay::SUCCESS);
     let after = State::new(&rpc, &next);
@@ -430,12 +466,10 @@ fn direct_voucher_credits_the_original_receiver_and_writes_the_plain_ack() -> Re
             );
         }
     }
-    assert_eq!(
+    Ok((
         bank::balance(&after, &data.receiver, &denom)?.to_string(),
-        "6181733088"
-    );
-    assert_eq!(bank::supply(&after, &denom)?.to_string(), "2852593012646");
-    Ok(())
+        bank::supply(&after, &denom)?.to_string(),
+    ))
 }
 
 #[test]
