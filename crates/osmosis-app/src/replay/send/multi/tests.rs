@@ -63,8 +63,83 @@ fn signed_multi_send_pays_seven_existing_accounts() -> Result<()> {
             Int::from_u64(2_000_000)
         );
     }
+    check_single_payment(&state, &tx, &msg)?;
     check_rejections(&state, &tx, &msg)?;
     check_self_payment(&state, &tx, &msg)?;
+    Ok(())
+}
+
+fn check_single_payment(
+    store: &impl osmosis_state::OrderedStore,
+    tx: &tx::Authenticated,
+    original: &MsgMultiSend,
+) -> Result<()> {
+    use crate::replay::send::{Send, apply as single};
+    use anyhow::Context as _;
+    let recipient = &original.outputs[0].address;
+    let mut message = Send {
+        from: tx.sender.clone(),
+        to: recipient.clone(),
+        coins: vec![crate::codec::Coin {
+            denom: DENOM.to_owned(),
+            amount: b"1".to_vec(),
+        }],
+    };
+    let bytes = message.encode_to_vec();
+    let mut writes = Changes::default();
+    // A false BoolValue is present with zero bytes. Only an absent
+    // override may fall back to the bank's default.
+    for (name, key, value, reason) in [
+        ("bank", b"\x04uosmo".to_vec(), Vec::new(), "disabled"),
+        ("bank", vec![5], Vec::new(), "disabled"),
+        (
+            "tokenfactory",
+            b"denoms|uosmo|beforesendhook".to_vec(),
+            b"hook".to_vec(),
+            "hook",
+        ),
+    ] {
+        let mut policy = Changes::default();
+        policy.set(name, key, value);
+        let err = single(&policy.overlay(store), tx, &bytes, &mut writes)
+            .err()
+            .context("bank policy not enforced")?;
+        assert!(err.to_string().contains(reason), "{err:#}");
+        assert_eq!(writes.iter().count(), 0);
+    }
+    let mut policy = Changes::default();
+    policy.set("bank", vec![5], Vec::new());
+    policy.set("bank", b"\x04uosmo".to_vec(), true.encode_to_vec());
+    let enabled = policy.overlay(store);
+    let mut missing = Changes::default();
+    missing.remove(
+        "acc",
+        cosmos_sdk_store::auth::account_key(&bank::address(recipient)?),
+    );
+    assert!(single(&missing.overlay(&enabled), tx, &bytes, &mut writes).is_err());
+    assert_eq!(writes.iter().count(), 0);
+    single(&enabled, tx, &bytes, &mut writes)?;
+    assert_eq!(
+        bank::balance(&writes.overlay(store), recipient, DENOM)?,
+        bank::balance(store, recipient, DENOM)?.checked_add(&Int::from_u64(1))?
+    );
+
+    message.to = tx.sender.clone();
+    let balance = bank::balance(store, &tx.sender, DENOM)?;
+    let mut writes = Changes::default();
+    message.coins[0].amount = balance
+        .checked_add(&Int::from_u64(1))?
+        .to_string()
+        .into_bytes();
+    assert!(single(store, tx, &message.encode_to_vec(), &mut writes).is_err());
+    assert_eq!(writes.iter().count(), 0);
+    message.coins[0].amount = balance.to_string().into_bytes();
+    single(store, tx, &message.encode_to_vec(), &mut writes)?;
+    assert_eq!(
+        bank::balance(&writes.overlay(store), &tx.sender, DENOM)?,
+        balance
+    );
+    assert_eq!(writes.iter().count(), 2);
     Ok(())
 }
 

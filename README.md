@@ -375,14 +375,17 @@ Replay supports direct signatures and legacy Amino signatures for
 native bank sends, withdrawals, single-route exact-input swaps and
 ICS-20 transfers. A signed transfer of 50,000 uosmo at 79,255,633 checks
 the legacy bank field names, recipient and amount.
-Multi-send replay supports one native input and existing base accounts.
-It verifies the bank send flag and absence of a before-send hook, then
-uses the shared Osmosis keeper order. The seven outputs at 79,222,446
+Single and multi-send replay check the default bank policy, the uosmo
+override and the absence of a before-send hook. Each uses the shared
+Osmosis keeper order and publishes writes only after all checks pass.
+Multi-send accepts one native input and existing base accounts.
+The seven outputs at 79,222,446
 total 2,305,065 uosmo. Each recipient ends with 2,000,000 uosmo.
 The fixture checks the signed result and all eight account balances.
-It models the absence of a per-denomination override. The recorded
-absence proof borders an empty reverse-index entry that ICS-23 cannot
-authenticate. A proof-only read stops there. Database replay reads the
+Both this test and the single transfer at 79,255,337 model the absence
+of a per-denomination override after checking that proof-only replay
+stops. The recorded proofs border empty reverse-index entries that ICS-23 cannot
+authenticate. Database replay reads the
 actual override and rejects disabled sends.
 
 With Wasm enabled, a direct swap can use a single v33 smart-account
@@ -595,11 +598,13 @@ updated client state and selected archive records. Full replay from
 79,255,001 through 79,255,125 reproduced the signed results and app hashes,
 including the swap and return transfer triggered by the Noble receive.
 
-Starting with the verified state at 79,255,001, the local database replayed
-999 consecutive blocks through 79,256,000. The 299 transactions and block
-handlers produced 14,356 writes. Each commit verified against the next
-signed header. After reopening the database, the app hash matched the
-independent fixture for 79,256,000 in `osmosis-verify`.
+Starting from the verified state at 79,255,001, incremental replay
+reached 79,257,001. The 467 transactions and block handlers produced
+25,919 writes across 2,000 consecutive blocks. Each commit matched the
+next signed header. At 79,256,000 the app hash matched the independent
+fixture in `osmosis-verify`. At 79,257,001 all 39 reopened store roots
+matched proofs from a second archive. The final app hash was
+`2DD1571842A2658C9D904CB59B948F1670C344ACCC23BDA9397D746B0FDE63A0`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

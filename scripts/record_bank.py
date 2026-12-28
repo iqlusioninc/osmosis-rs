@@ -17,6 +17,9 @@ def main():
     recipient = bytes.fromhex("2584d335c1e3504aff2ef6c3dc9709e92d5d97e3")
     collector = bytes.fromhex("f1829676db577682e944fc3493d451b67ff3e29f")
     record.query("acc", b"\x01" + recipient)
+    record.query("bank", b"\x05")
+    record.query("bank", b"\x04uosmo")
+    record.query("tokenfactory", b"denoms|uosmo|beforesendhook")
     record.query("staking", b"\x51")
     for h in (HEIGHT, HEIGHT + 1):
         record.query("acc", b"\x01" + sender, h)

@@ -1,20 +1,16 @@
 //! Single-input native bank multi-sends to existing base accounts.
 
 use anyhow::{Result, ensure};
-use celestia_proto::cosmos::{
-    bank::v1beta1::{MsgMultiSend, Params},
-    base::v1beta1::Coin,
-};
+use celestia_proto::cosmos::{bank::v1beta1::MsgMultiSend, base::v1beta1::Coin};
 use cosmos_sdk_coins::bank::{MultiSendStep, multi_send};
 use cosmos_sdk_math::Int;
-use cosmos_sdk_store::tokenfactory;
 use osmosis_state::{Changes, Store};
 use serde_json::{Value, json};
 
-use crate::replay::{amount, balances, decode, read, tx};
+use super::{DENOM, check_hook, enabled};
+use crate::replay::{amount, balances, decode, tx};
 
 pub(in crate::replay) const MULTI_SEND: &str = "/cosmos.bank.v1beta1.MsgMultiSend";
-const DENOM: &str = "uosmo";
 
 fn native(coins: &[Coin]) -> Result<Int> {
     let [coin] = coins else {
@@ -44,16 +40,6 @@ pub(in crate::replay) fn legacy(bytes: &[u8]) -> Result<Value> {
         .map(|o| party(&o.address, &o.coins))
         .collect::<Result<Vec<_>>>()?;
     Ok(json!({"type":"cosmos-sdk/MsgMultiSend","value":{"inputs":inputs,"outputs":outputs}}))
-}
-
-fn enabled(store: &impl Store) -> Result<bool> {
-    let params: Params = decode(&read(store, "bank", &[5])?)?;
-    let Some(flag) = store.get("bank", b"\x04uosmo")? else {
-        return Ok(params.default_send_enabled);
-    };
-    // The bank keeper uses the protobuf BoolValue even after migrating
-    // the key to SDK collections.
-    decode(&flag)
 }
 
 struct Output {
@@ -87,16 +73,11 @@ pub(in crate::replay) fn apply(
 
     // All outputs use the same denomination and hooks cannot change
     // during this message. A configured hook needs a separate VM path.
-    let hook = store.get(
-        tokenfactory::STORE,
-        &tokenfactory::before_send_hook_key(DENOM),
-    )?;
+    check_hook(store)?;
     let mut writes = Changes::default();
     multi_send(crate::SDK_VERSION, &outputs, |step| -> Result<()> {
         match step {
-            MultiSendStep::BeforeSend(_) => {
-                ensure!(hook.is_none(), "native before-send hook unsupported");
-            }
+            MultiSendStep::BeforeSend(_) => {}
             MultiSendStep::Debit => {
                 balances::adjust(store, &mut writes, &sender.address, DENOM, &total.neg())?;
             }
