@@ -467,8 +467,11 @@ absences. Empty neighboring index values preclude direct ICS-23 proofs.
 On an open, unordered ICS-20 channel with zero connection delay, replay
 can also receive a voucher on an existing denomination trace. It checks
 the packet commitment against the updated Tendermint client root using
-the shared SDK proof verifier, mints the voucher for the sender's local
-intermediary and runs the synchronous Wasm hook. A new intermediary
+the shared SDK proof verifier. An empty memo or plain Axelar type-2
+metadata delivers the voucher directly to the receiver. At 79,255,722 the
+rate limiter saw the original recipient and the transfer credited 6,139,910,000
+units with a standard success acknowledgement. A Wasm hook instead mints
+to the sender's local intermediary and runs the contract. A new recipient
 gets a base account. The hook must return no data. Replay also supports
 successful acknowledgements with or without a local Wasm callback.
 It verifies the remote acknowledgement and local packet commitment
@@ -628,6 +631,7 @@ python3 scripts/record_unbonding.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_packets.py https://rpc.osmosis.zone
+python3 scripts/record_voucher.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_failed_ack.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_factory.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_authz.py https://osmosis-rpc.polkachu.com
