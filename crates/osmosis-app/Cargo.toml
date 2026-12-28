@@ -22,6 +22,7 @@ cosmos-sdk-proofs = { workspace = true, optional = true }
 cosmos-sdk-wasmd = { workspace = true, optional = true }
 cosmos-sdk-types.workspace = true
 cosmos-sdk-coins.workspace = true
+cosmos-sdk-gas.workspace = true
 cosmos-sdk-math.workspace = true
 cosmos-sdk-signing.workspace = true
 cosmos-sdk-slashing.workspace = true

@@ -49,16 +49,23 @@ fn release(store: &impl Store, changes: &mut Changes, val: &[u8], period: u64) -
     let bytes = changes
         .get(store, STORE, &k)?
         .context("missing historical rewards")?;
-    let mut history: ValidatorHistoricalRewards = decode(&bytes)?;
-    if let Some(count) = distribution::release_reference(history.reference_count)
-        .context("unreferenced reward period")?
-    {
-        history.reference_count = count.get();
-        changes.set(STORE, k, history.encode_to_vec());
+    if let Some(value) = release_record(&bytes)? {
+        changes.set(STORE, k, value);
     } else {
         changes.remove(STORE, k);
     }
     Ok(())
+}
+
+// Settlement and gas accounting see the same intermediate history.
+pub(in crate::replay) fn release_record(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let mut history: ValidatorHistoricalRewards = decode(bytes)?;
+    let count = distribution::release_reference(history.reference_count)
+        .context("unreferenced reward period")?;
+    Ok(count.map(|n| {
+        history.reference_count = n.get();
+        history.encode_to_vec()
+    }))
 }
 
 struct Period {
@@ -118,27 +125,19 @@ fn between(start: &[DecCoin], end: &[DecCoin], stake: &LegacyDec) -> Result<Vec<
     distribution::between(start, end, stake)?.context("negative reward or stake")
 }
 
-fn earned(
+// Keep proof validation and the event bound identical for reward
+// calculation and gas accounting. The gas iterator charges the encoded
+// key and value even when the period is too old to affect stake.
+pub(in crate::replay) fn visit_slashes(
     store: &impl OrderedStore,
-    val: &[u8],
-    start: &DelegatorStartingInfo,
-    end: &Period,
-    current_stake: &LegacyDec,
+    op: &[u8],
+    first_height: u64,
     height: u64,
-) -> Result<Vec<DecCoin>> {
-    ensure!(
-        start.height <= height && start.previous_period < end.number,
-        "invalid reward interval"
-    );
-    if start.height == height {
-        return Ok(Vec::<DecCoin>::new());
-    }
-    let mut stake = LegacyDec::unmarshal(start.stake.as_bytes())?;
-    let mut period = start.previous_period;
-    let mut prior = ratio(store, val, period)?;
-    let mut total = Vec::<DecCoin>::new();
-    let prefix = key(keys::SLASH_EVENT, val)?;
-    let mut seek = keys::slash_height(&length_prefixed(val)?, start.height);
+    end_period: u64,
+    mut visit: impl FnMut(ValidatorSlashEvent, (usize, usize)) -> Result<()>,
+) -> Result<()> {
+    let prefix = address_key(keys::SLASH_EVENT, op);
+    let mut seek = keys::slash_height(op, first_height);
     for count in 0..=MAX_SLASH_EVENTS {
         let Some(leaf) = store.neighbors(STORE, &seek)?.right else {
             break;
@@ -158,19 +157,52 @@ fn earned(
         let event: ValidatorSlashEvent = decode(&leaf.value)?;
         ensure!(
             event.validator_period == u64::from_be_bytes(suffix[8..].try_into()?)
-                && event.validator_period < end.number,
+                && event.validator_period < end_period,
             "invalid slash period"
         );
-        if event.validator_period > period {
-            period = event.validator_period;
-            let next = ratio(store, val, period)?;
-            total = coins::add(&total, &between(&prior, &next, &stake)?)?;
-            stake = distribution::after_slash(&stake, &fraction(&event.fraction)?)?;
-            prior = next;
-        }
+        visit(event, (leaf.key.len(), leaf.value.len()))?;
         seek = leaf.key;
         seek.push(0);
     }
+    Ok(())
+}
+
+fn earned(
+    store: &impl OrderedStore,
+    val: &[u8],
+    start: &DelegatorStartingInfo,
+    end: &Period,
+    current_stake: &LegacyDec,
+    height: u64,
+) -> Result<Vec<DecCoin>> {
+    ensure!(
+        start.height <= height && start.previous_period < end.number,
+        "invalid reward interval"
+    );
+    if start.height == height {
+        return Ok(Vec::<DecCoin>::new());
+    }
+    let mut stake = LegacyDec::unmarshal(start.stake.as_bytes())?;
+    let mut period = start.previous_period;
+    let mut prior = ratio(store, val, period)?;
+    let mut total = Vec::<DecCoin>::new();
+    visit_slashes(
+        store,
+        &length_prefixed(val)?,
+        start.height,
+        height,
+        end.number,
+        |event, _| {
+            if event.validator_period > period {
+                period = event.validator_period;
+                let next = ratio(store, val, period)?;
+                total = coins::add(&total, &between(&prior, &next, &stake)?)?;
+                stake = distribution::after_slash(&stake, &fraction(&event.fraction)?)?;
+                prior = next;
+            }
+            Ok(())
+        },
+    )?;
     let stake = distribution::reconcile_stake(stake, current_stake)?
         .context("delegation stake mismatch")?;
     Ok(coins::add(&total, &between(&prior, &end.ratio, &stake)?)?)
