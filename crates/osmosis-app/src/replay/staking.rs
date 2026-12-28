@@ -143,8 +143,7 @@ fn unbond(
         changes.remove(STORE, keys::unbonding_index(entry.unbonding_id));
         let value = amount(entry.balance.as_bytes())?;
         if !value.is_zero() {
-            // Vesting accounts need separate vesting and delegation accounting.
-            tx::existing_recipient(&changes.overlay(store), &delegator)?;
+            tx::track_undelegation(store, changes, &delegator, &denom, &value)?;
             balances::transfer(
                 store,
                 changes,

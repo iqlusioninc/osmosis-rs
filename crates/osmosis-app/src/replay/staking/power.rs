@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::base::v1beta1::IntProto;
 use celestia_proto::cosmos::staking::v1beta1::{BondStatus, Validator, ValidatorUpdates};
-use cosmos_sdk_coins::staking::DEFAULT_POWER_REDUCTION;
+use cosmos_sdk_coins::staking::PowerReduction;
 use cosmos_sdk_math::Int;
 use cosmos_sdk_store::{address_key, length_prefixed, staking as keys};
 use ctypes::{Header, PubKey, ValidatorSet, proto::abci::ValidatorUpdate};
@@ -31,9 +31,8 @@ fn consensus(val: &Validator) -> Result<ctypes::Validator> {
     );
     let raw: Vec<u8> = decode(&key.value)?;
     let key = PubKey::Ed25519(raw.as_slice().try_into()?);
-    let power = amount(val.tokens.as_bytes())?
-        .checked_quo(&Int::from_u64(DEFAULT_POWER_REDUCTION))?
-        .to_i64()
+    let power = PowerReduction::default()
+        .potential(&amount(val.tokens.as_bytes())?)
         .context("validator power overflow")?;
     ensure!(power > 0, "expected positive validator power");
     Ok(ctypes::Validator::new(key, power))
@@ -73,9 +72,8 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
                 store.get(STORE, &last_key)?.is_none(),
                 "jailed validator has voting power"
             );
-            let power = amount(old.tokens.as_bytes())?
-                .checked_quo(&Int::from_u64(DEFAULT_POWER_REDUCTION))?
-                .to_i64()
+            let power = PowerReduction::default()
+                .potential(&amount(old.tokens.as_bytes())?)
                 .context("validator power overflow")?;
             let rank = keys::power_index(power, &field);
             ensure!(

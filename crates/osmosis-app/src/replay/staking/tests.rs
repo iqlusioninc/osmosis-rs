@@ -177,3 +177,90 @@ fn queue_limits_stop_replay_before_decoding_unbounded_batches() {
         .is_err()
     );
 }
+
+// Complete two due entries and then see the same pair again. Use Go's
+// full periodic account before and after a five-unit refund.
+#[test]
+fn vesting_refunds_flow_through_the_maturity_queue_once() -> Result<()> {
+    use cosmos_sdk_store::auth;
+    let line = include_str!("../../../tests/fixtures/vesting-refunds.tsv")
+        .lines()
+        .find(|s| s.starts_with("periodic\t5\t"))
+        .context("periodic fixture")?;
+    let [_, _, before, after] = line.split('\t').collect::<Vec<_>>()[..] else {
+        anyhow::bail!("invalid refund fixture")
+    };
+    let mut db = records();
+    let address = [0x35u8; 20];
+    let owner = bech32::encode("osmo", address.to_base32(), Variant::Bech32)?;
+    let primary = keys::unbonding(
+        &length_prefixed(&address)?,
+        &length_prefixed(&operator(VALIDATOR)?)?,
+    );
+    let end = Time::from_unix(1, 0);
+    let entries = [(8, "2"), (9, "3")]
+        .into_iter()
+        .map(|(id, amount)| UnbondingDelegationEntry {
+            completion_time: Some(end.to_proto()),
+            initial_balance: amount.into(),
+            balance: amount.into(),
+            unbonding_id: id,
+            ..Default::default()
+        })
+        .collect();
+    let record = UnbondingDelegation {
+        delegator_address: owner.clone(),
+        validator_address: VALIDATOR.into(),
+        entries,
+    };
+    db.0.insert(primary.clone(), record.encode_to_vec());
+    let pair = DvPair {
+        delegator_address: owner,
+        validator_address: VALIDATOR.into(),
+    };
+    let queue = keys::unbonding_queue(begin::timestamp(end)?.as_bytes());
+    db.0.insert(
+        queue.clone(),
+        DvPairs {
+            pairs: vec![pair.clone(), pair],
+        }
+        .encode_to_vec(),
+    );
+
+    let mut changes = Changes::default();
+    let account = auth::account_key(&address);
+    changes.set("acc", account.clone(), hex::decode(before)?);
+    let balance = |addr: &[u8]| -> Result<Vec<u8>> {
+        let mut key = balances::prefix(addr)?;
+        key.extend_from_slice(b"uosmo");
+        Ok(key)
+    };
+    let user = balance(&address)?;
+    let pool = balance(&balances::module("not_bonded_tokens_pool"))?;
+    changes.set("bank", pool.clone(), b"12".to_vec());
+    changes.set("bank", user.clone(), b"8".to_vec());
+    complete(&db, end, &mut changes)?;
+    assert_eq!(
+        changes.get(&db, "acc", &account)?,
+        Some(hex::decode(after)?)
+    );
+    assert_eq!(
+        changes.get(&db, "acc", &auth::number_key(88))?,
+        Some(address.to_vec())
+    );
+    assert_eq!(changes.get(&db, "bank", &user)?, Some(b"13".to_vec()));
+    assert_eq!(changes.get(&db, "bank", &pool)?, Some(b"7".to_vec()));
+    for key in [
+        queue,
+        primary,
+        keys::unbonding_index(8),
+        keys::unbonding_index(9),
+    ] {
+        assert!(
+            changes
+                .iter()
+                .any(|(s, k, v)| s == STORE && k == key && v.is_none())
+        );
+    }
+    Ok(())
+}
