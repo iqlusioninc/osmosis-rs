@@ -13,6 +13,7 @@ mod liquidity;
 mod protocol;
 #[cfg(test)]
 mod recorded;
+mod restrictions;
 mod rewards;
 mod send;
 mod staking;
