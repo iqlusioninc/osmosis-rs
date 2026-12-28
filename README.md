@@ -621,7 +621,12 @@ Other execution failures stop replay.
 With the optional `wasm` feature, local replay can execute existing contracts
 and nested bank sends, contract calls and exact-input swaps. For an SDK
 `MsgSend` envelope the sender must be the emitting contract.
-Replay checks denomination overrides and stops on a before-send hook.
+Both kinds of bank payments use the SDK send path, including account
+creation, denomination overrides and the check for unsupported before-send
+hooks. Funds attached to a contract call require an existing contract.
+In block 79,259,256 the hook's swap paid 819,195,715 uosmo to a new base
+account numbered 4,735,540. Replay checked all 15 transaction results and
+302 writes against the next signed header.
 Contract messages and signed transactions can mix native pools with zero-spread
 CosmWasm pools in either order. For exact input, the router sends the
 directional taker fee to the collector and records the gross volume.

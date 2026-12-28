@@ -205,7 +205,7 @@ fn debit(
     value: &Int,
     action: SendAction,
 ) -> Result<Changes> {
-    crate::replay::send::check_contract_denoms(store, std::iter::once(denom))?;
+    crate::replay::send::check_transfer_denom(store, denom)?;
     let mut delta = Changes::default();
     match action {
         SendAction::Burn => {
