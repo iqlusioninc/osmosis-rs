@@ -1,4 +1,4 @@
-"""Record in-range and full-range liquidity additions and their next commitments."""
+"""Record position creation and liquidity additions and their next commitments."""
 
 import hashlib
 import json
@@ -110,8 +110,26 @@ def full_range():
     )
 
 
+def opening():
+    capture(
+        79_259_425, "919BC1CC0FE1C80C00F3D8E711D870B695458D2DB72D72DC8B7249F6FF7A14B5",
+        pool_id=3499,
+        owner=bytes.fromhex("8257dfc0ca94e619eba250b65394da3dfb99f2a5"),
+        account_number=700_605,
+        pool=bytes.fromhex("19d2df518a86f19b702485096a306e02ae45a050d89ae562d61f17c16f0b8caa"),
+        spread=bytes.fromhex("ae7829b31e14894ce1718572df5e31e51772fad4cdd8714388209f4119ff036f"),
+        denoms=(
+            b"uosmo",
+            b"factory/osmo147h5x9pcj7lm0cttlaefx6sqq5vdfnmwfcqxkmjd7exqm9gc7grqhr75m0/alloyed/allUSDC",
+        ),
+        ticks=(-16_796_000, -16_607_000),
+        positions=(15_546_102,),
+    )
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2 or not sys.argv[1].startswith("https://"):
         sys.exit("Usage: python3 scripts/record_position.py HTTPS_RPC_URL")
     active()
     full_range()
+    opening()

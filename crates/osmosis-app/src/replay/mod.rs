@@ -300,6 +300,13 @@ fn run_messages(
                     &decode(&message.value)?,
                     &mut writes,
                 )?,
+                liquidity::position::create::CREATE => liquidity::position::create::apply(
+                    &parent,
+                    header.time,
+                    tx,
+                    &message.value,
+                    &mut writes,
+                )?,
                 liquidity::position::ADD => liquidity::position::apply(
                     &parent,
                     header.time,

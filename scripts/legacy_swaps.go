@@ -53,6 +53,8 @@ func main() {
 		&cl.MsgWithdrawPosition{Sender: sender, PositionId: 15545153, LiquidityAmount: math.LegacyMustNewDecFromStr("199645509594559.299129470850801410")},
 		&cl.MsgWithdrawPosition{Sender: sender, PositionId: 9007199254740993, LiquidityAmount: math.LegacyNewDec(5)},
 		&cl.MsgWithdrawPosition{Sender: "osmo1sftalsx2jnnpn6az2zm989x68haenu49myd0g2", PositionId: 15546072, LiquidityAmount: math.LegacyMustNewDecFromStr("2031501294.112636287704667005")},
+		&cl.MsgCreatePosition{Sender: "osmo1sftalsx2jnnpn6az2zm989x68haenu49myd0g2", PoolId: 3499, LowerTick: -16796000, UpperTick: -16607000, TokensProvided: sdk.NewCoins(sdk.NewInt64Coin("uosmo", 128392494), sdk.NewInt64Coin("factory/osmo147h5x9pcj7lm0cttlaefx6sqq5vdfnmwfcqxkmjd7exqm9gc7grqhr75m0/alloyed/allUSDC", 6950000)), TokenMinAmount0: math.NewInt(121972869), TokenMinAmount1: math.NewInt(6602500)},
+		&cl.MsgCreatePosition{Sender: sender, PoolId: 9007199254740993, LowerTick: 0, UpperTick: 100, TokensProvided: sdk.NewCoins(input), TokenMinAmount0: minimum, TokenMinAmount1: math.ZeroInt()},
 		&cl.MsgAddToPosition{Sender: sender, PositionId: 15545153, Amount0: cap, Amount1: math.NewInt(7), TokenMinAmount0: minimum, TokenMinAmount1: math.ZeroInt()},
 		&cl.MsgCollectSpreadRewards{Sender: sender, PositionIds: []uint64{1, 9007199254740993}},
 	} {
@@ -65,8 +67,11 @@ func main() {
 			panic(err)
 		}
 		address := sender
-		if withdrawal, ok := msg.(*cl.MsgWithdrawPosition); ok {
-			address = withdrawal.Sender
+		switch position := msg.(type) {
+		case *cl.MsgWithdrawPosition:
+			address = position.Sender
+		case *cl.MsgCreatePosition:
+			address = position.Sender
 		}
 		doc, err := authsigning.GetSignBytesAdapter(context.Background(), cfg.SignModeHandler(), signing.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, authsigning.SignerData{Address: address, ChainID: "osmosis-1"}, builder.GetTx())
 		if err != nil {

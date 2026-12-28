@@ -1,4 +1,4 @@
-//! Execute each block's position addition without reading the
+//! Execute each block's position changes without reading the
 //! post-state until its proposed writes and response have been computed.
 
 use super::*;
@@ -7,7 +7,12 @@ use crate::replay::{Transition, run_messages};
 use osmosis_verify::chain::{Config, Follower};
 use osmosis_verify::state::State;
 
-fn check_writes(after: &State<'_>, changes: &Changes, balances: usize) -> Result<()> {
+fn check_writes(
+    after: &State<'_>,
+    changes: &Changes,
+    balances: usize,
+    records: usize,
+) -> Result<()> {
     check_balances(after, changes, balances)?;
     for (name, key, value) in changes.iter() {
         if name == "bank" {
@@ -20,8 +25,29 @@ fn check_writes(after: &State<'_>, changes: &Changes, balances: usize) -> Result
     }
     assert_eq!(
         changes.iter().filter(|(name, _, _)| *name == STORE).count(),
-        34
+        records
     );
+    Ok(())
+}
+
+#[test]
+fn opens_an_active_position_with_two_new_ticks() -> Result<()> {
+    let changes = replay(
+        include_str!("../../../../../osmosis-verify/tests/fixtures/position-79259425.json"),
+        79_259_425,
+        "919BC1CC0FE1C80C00F3D8E711D870B695458D2DB72D72DC8B7249F6FF7A14B5",
+        1_798_383_834,
+        5,
+    )?;
+    let (_, _, raw) = changes
+        .iter()
+        .find(|(s, k, _)| *s == STORE && *k == b"\x0815546102")
+        .context("missing position")?;
+    let position: Position = decode(raw.context("deleted position")?)?;
+    assert_eq!(position.pool, 3499);
+    assert_eq!(position.lower, -16_796_000);
+    assert_eq!(position.upper, -16_607_000);
+    assert_eq!(position.liquidity, b"1601540182146778833835105873");
     Ok(())
 }
 
@@ -96,7 +122,12 @@ fn replay(
     transition.changes.extend(delivery.changes);
     transition.check_results(next.previous_results())?;
     let after = State::new(&rpc, &next);
-    check_writes(&after, &transition.changes, balances)?;
+    if tx.messages[0].type_url == create::CREATE {
+        check_writes(&after, &transition.changes, balances, 23)?;
+        rejected_openings(&parent, header.time, &tx)?;
+        return Ok(transition.changes);
+    }
+    check_writes(&after, &transition.changes, balances, 34)?;
 
     let mut message: Add = decode(&tx.messages[0].value)?;
     let mut shadow = Changes::default();
@@ -125,4 +156,48 @@ fn replay(
     assert!(impossible.is_err_and(|e| e.to_string().contains("token1 minimum")));
     assert_eq!(writes.iter().count(), 0);
     Ok(transition.changes)
+}
+
+fn rejected_openings(store: &impl OrderedStore, now: Time, tx: &tx::Authenticated) -> Result<()> {
+    let original: create::Create = decode(&tx.messages[0].value)?;
+    let reject = |msg: &create::Create, shadow: &Changes, reason: &str| -> Result<()> {
+        let mut writes = Changes::default();
+        let error = create::apply(
+            &shadow.overlay(store),
+            now,
+            tx,
+            &msg.encode_to_vec(),
+            &mut writes,
+        )
+        .err()
+        .context("accepted invalid position")?;
+        assert!(format!("{error:#}").contains(reason), "{error:#}");
+        assert_eq!(writes.iter().count(), 0);
+        Ok(())
+    };
+    let mut shadow = Changes::default();
+    let mut invalid = original.clone();
+    invalid.sender.clear();
+    reject(&invalid, &shadow, "signer mismatch")?;
+    let mut invalid = original.clone();
+    invalid.lower += 1;
+    reject(&invalid, &shadow, "spacing")?;
+    let mut invalid = original.clone();
+    invalid.minimum0 = b"128392495".to_vec();
+    reject(&invalid, &shadow, "token0 minimum")?;
+    let mut invalid = original.clone();
+    invalid.provided[0].denom = "uatom".into();
+    reject(&invalid, &shadow, "unknown position denomination")?;
+
+    // A collision discovered after all six uptime records were prepared
+    // must leave both pool and bank state untouched.
+    shadow.set(
+        STORE,
+        b"accum||pos||\x0b/3499||\x0a|15546102".to_vec(),
+        vec![1],
+    );
+    reject(&original, &shadow, "accumulator already exists")?;
+    shadow.set(STORE, b"\x0815546102".to_vec(), vec![1]);
+    reject(&original, &shadow, "position index already exists")?;
+    Ok(())
 }

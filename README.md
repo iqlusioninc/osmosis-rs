@@ -479,9 +479,9 @@ two-hop swap from block 79,255,089 checks the Amino name, memo and
 timeout height. Its fee balance is modeled in the test.
 The second transaction in 79,257,963 binds the minimum output of a
 split route. Replay matched both receipts and 124 writes for that block.
-The v33 Go transaction signing handler supplies eleven examples covering
+The v33 Go transaction signing handler supplies thirteen examples covering
 GAMM and poolmanager swaps, split routes, concentrated liquidity withdrawals,
-adding to a position and collecting spread rewards. At 79,259,145 the signed
+opening or adding to a position and collecting spread rewards. At 79,259,145 the signed
 withdrawal uses the scaled integer string for liquidity. The handler reads
 that string from the protobuf field. To compare the fixtures, put an Osmosis
 v33.0.0 checkout in `../osmosis` and run
@@ -526,6 +526,14 @@ next one. Pool 3499 at 79,256,877 uses scaled rewards and discards the
 remainder. The fixtures check the positions, global growth, transfers
 and response under the following signed headers. A failed claim rolls
 back the whole message.
+
+Replay opens active two-asset positions in initialized pools with positive
+active liquidity. In block 79,259,426 the owner deposited 128,392,494
+uosmo and 6,950,000 units of alloyed allUSDC into pool 3499. Position
+15,546,102 created two new ticks. The fixture checks the signed result,
+five balances and all 23 concentrated liquidity writes, including growth
+at the new boundaries. Initializing empty pools and opening one-sided
+positions still stop replay.
 
 For unlocked positions inside the active price range, replay supports
 adding liquidity to a pool with other positions. Replay checks each

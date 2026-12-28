@@ -1,0 +1,145 @@
+//! Open an active position in an initialized concentrated-liquidity pool.
+
+use super::*;
+use crate::replay::Coin;
+
+pub(in crate::replay) const CREATE: &str =
+    "/osmosis.concentratedliquidity.v1beta1.MsgCreatePosition";
+
+#[derive(Clone, Message)]
+pub(super) struct Create {
+    #[prost(uint64, tag = "1")]
+    pub(super) pool: u64,
+    #[prost(string, tag = "2")]
+    pub(super) sender: String,
+    #[prost(int64, tag = "3")]
+    pub(super) lower: i64,
+    #[prost(int64, tag = "4")]
+    pub(super) upper: i64,
+    #[prost(message, repeated, tag = "5")]
+    pub(super) provided: Vec<Coin>,
+    #[prost(bytes, tag = "6")]
+    pub(super) minimum0: Vec<u8>,
+    #[prost(bytes, tag = "7")]
+    pub(super) minimum1: Vec<u8>,
+}
+
+pub(in crate::replay) fn legacy(bytes: &[u8]) -> Result<serde_json::Value> {
+    use serde_json::json;
+    let msg: Create = decode(bytes)?;
+    ensure!(
+        (1..=2).contains(&msg.provided.len()),
+        "expected one or two position coins"
+    );
+    let mut fields = json!({
+        "pool_id": msg.pool.to_string(),
+        "sender": msg.sender,
+        "tokens_provided":tx::amino::coins(&msg.provided)?,
+        "token_min_amount0":amount(&msg.minimum0)?.to_string(),
+        "token_min_amount1":amount(&msg.minimum1)?.to_string(),
+    });
+    // The v33 sign mode omits zero protobuf ticks. Custom integer
+    // minimums are strings and remain present when equal to zero.
+    for (key, tick) in [("lower_tick", msg.lower), ("upper_tick", msg.upper)] {
+        if tick != 0 {
+            fields[key] = json!(tick.to_string());
+        }
+    }
+    Ok(json!({"type":"osmosis/cl-create-position","value":fields}))
+}
+
+#[derive(Clone, Message)]
+struct Created {
+    #[prost(uint64, tag = "1")]
+    id: u64,
+    #[prost(bytes, tag = "2")]
+    amount0: Vec<u8>,
+    #[prost(bytes, tag = "3")]
+    amount1: Vec<u8>,
+    #[prost(bytes, tag = "5")]
+    liquidity: Vec<u8>,
+    #[prost(int64, tag = "6")]
+    lower: i64,
+    #[prost(int64, tag = "7")]
+    upper: i64,
+}
+
+// SDK Coins are sorted by denomination. Pool token order can be the reverse.
+fn desired(pool: &Concentrated, provided: &[Coin]) -> Result<[Int; 2]> {
+    ensure!(provided.len() == 2, "active position requires two coins");
+    let mut previous = "";
+    let mut result = [Int::zero(), Int::zero()];
+    for coin in provided {
+        fees::validate_next(previous, &coin.denom)?;
+        previous = &coin.denom;
+        let slot = if coin.denom == pool.token0 {
+            0
+        } else {
+            ensure!(coin.denom == pool.token1, "unknown position denomination");
+            1
+        };
+        result[slot] = amount(&coin.amount)?;
+    }
+    Ok(result)
+}
+
+pub(in crate::replay) fn apply(
+    store: &impl OrderedStore,
+    now: Time,
+    tx: &tx::Authenticated,
+    bytes: &[u8],
+    changes: &mut Changes,
+) -> Result<Vec<u8>> {
+    let msg: Create = decode(bytes)?;
+    ensure!(msg.sender == tx.sender, "liquidity signer mismatch");
+    ensure!(msg.pool != 0, "invalid position pool");
+    let (id, keys) = created(store, &tx.address, msg.pool, 0)?;
+    let mut position = Position {
+        id,
+        owner: msg.sender,
+        pool: msg.pool,
+        lower: msg.lower,
+        upper: msg.upper,
+        joined: now.to_proto().encode_to_vec(),
+        liquidity: Vec::new(),
+    };
+    check_pool(store, &position)?;
+    let (pool_key, pool) = pool_record(store, &position)?;
+    let remaining = decimal(pool.current_tick_liquidity.as_bytes())?;
+    ensure!(
+        remaining.is_positive(),
+        "opening in a pool without active liquidity unsupported"
+    );
+    let range = Range::active(&pool, msg.lower, msg.upper)?;
+    let (fresh, paid) = range.deposit(&desired(&pool, &msg.provided)?)?;
+    ensure!(paid[0] >= amount(&msg.minimum0)?, "token0 minimum");
+    ensure!(paid[1] >= amount(&msg.minimum1)?, "token1 minimum");
+    check_payout(store, &pool.token0)?;
+    check_payout(store, &pool.token1)?;
+    position.liquidity = fresh.marshal();
+    let mut pending = Changes::default();
+    accumulators::open(store, &mut pending, &pool, now, &position)?;
+    Deposit {
+        position: &position,
+        paid: &paid,
+        keys,
+        full: range.full,
+    }
+    .save(
+        store,
+        &mut pending,
+        &tx.address,
+        (pool_key, pool),
+        &remaining,
+    )?;
+    changes.extend(pending);
+    Ok(Created {
+        id,
+        amount0: paid[0].marshal(),
+        amount1: paid[1].marshal(),
+        liquidity: position.liquidity,
+        lower: msg.lower,
+        upper: msg.upper,
+    }
+    .encode_to_vec())
+}
