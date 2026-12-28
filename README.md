@@ -453,6 +453,9 @@ For a single exact-input message, replay distinguishes a missed minimum
 in the final concentrated pool (code 1) from the GAMM limit error in a
 Balancer or Stableswap pool (code 7). A split route checks the aggregate
 minimum in poolmanager (code 1). Both swap message names use these rules.
+An exact-input swap that exhausts the proven tick range also returns
+code 1. Quote requests and protocol arbitrage retain their own handling
+of that condition. A missing tick proof still stops replay.
 A supported generic grant can also dispatch a swap for another account.
 The fee and sequence update survive a failed delivery. Replay discards all
 message writes and checks the code, gas wanted and empty response against
