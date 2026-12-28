@@ -159,7 +159,7 @@ pub(in crate::replay) fn write_ack(changes: &mut Changes, packet: &Packet, data:
     changes.set(STORE, key, packet::commit_acknowledgement(data));
 }
 
-/// Authenticate both ends before scheduling a successful sender callback.
+/// Authenticate both ends before the transfer application interprets the acknowledgement.
 /// Refunds and duplicate acknowledgements require separate execution paths.
 pub(in crate::replay) fn acknowledge(
     store: &impl Store,
@@ -169,10 +169,7 @@ pub(in crate::replay) fn acknowledge(
     changes: &mut Changes,
 ) -> Result<(Packet, Option<String>)> {
     ensure!(msg.signer == sender, "acknowledgement signer mismatch");
-    ensure!(
-        msg.acknowledgement == SUCCESS,
-        "unsupported acknowledgement"
-    );
+    ensure!(!msg.acknowledgement.is_empty(), "empty acknowledgement");
     let packet = msg.packet.context("missing acknowledged packet")?;
     let height = msg
         .proof_height

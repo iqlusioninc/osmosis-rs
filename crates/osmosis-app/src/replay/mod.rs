@@ -115,8 +115,8 @@ fn execute_inner(
         .map(|path| crate::wasm::Runtime::new(path, &block.header))
         .transpose()?;
     let mut receipts = Vec::new();
-    let mut touched = swaps::Activity::default();
-    'transactions: for (index, raw) in block.data.txs.iter().enumerate() {
+    let mut block_prices = std::collections::BTreeMap::new();
+    for (index, raw) in block.data.txs.iter().enumerate() {
         let mut ante = Changes::default();
         let tx = tx::authenticate(
             &changes.overlay(store),
@@ -126,97 +126,18 @@ fn execute_inner(
             &mut ante,
         )?;
         changes.extend(ante);
-        let mut responses = Vec::with_capacity(tx.messages.len());
-        for message in &tx.messages {
-            let mut writes = Changes::default();
-            let value = {
-                let parent = changes.overlay(store);
-                match message.type_url.as_str() {
-                    rewards::withdraw::WITHDRAW => rewards::withdraw::apply(
-                        &parent,
-                        block.header.height,
-                        &tx,
-                        &message.value,
-                        &mut writes,
-                    )?,
-                    #[cfg(feature = "wasm")]
-                    tx::amino::EXECUTE | ibc::relay::RECV | ibc::relay::ACK | contracts::EXEC => {
-                        contracts::Dispatch::new(
-                            &parent,
-                            &mut writes,
-                            vm.as_mut()
-                                .context("contract execution needs a local code directory")?,
-                            u32::try_from(index)?,
-                            &block.header,
-                            &mut touched,
-                        )
-                        .apply_message(
-                            &tx.sender,
-                            &message.type_url,
-                            &message.value,
-                        )?
-                    }
-                    ibc::UPDATE => ibc::apply(
-                        &parent,
-                        &block.header,
-                        &tx.sender,
-                        &message.value,
-                        &mut writes,
-                    )?,
-                    send::MSG_SEND => send::apply(&parent, &tx, &message.value, &mut writes)?,
-                    swaps::EXACT_IN
-                    | swaps::GAMM_EXACT_IN
-                    | swaps::SPLIT_IN
-                    | swaps::EXACT_OUT
-                    | swaps::GAMM_EXACT_OUT
-                    | swaps::SPLIT_OUT => {
-                        let trade =
-                            swaps::Trade::decode(&tx.sender, &message.type_url, &message.value)?;
-                        match trade.settle(&parent, &mut writes, &mut touched) {
-                            Ok(data) => data,
-                            Err(error)
-                                if tx.messages.len() == 1
-                                    && message.type_url == swaps::GAMM_EXACT_IN
-                                    && error.is::<swaps::MinimumOutput>() =>
-                            {
-                                // The signed fee, key and sequence were applied in ante.
-                                // Discard the only message's writes. Trade publishes
-                                // its hooks and prices only after verifying the limit.
-                                receipts.push(Receipt {
-                                    code: 1,
-                                    gas_wanted: tx.gas_wanted,
-                                    data: Vec::new(),
-                                });
-                                continue 'transactions;
-                            }
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    other => anyhow::bail!("unsupported message {other}"),
-                }
-            };
-            changes.extend(writes);
-            responses.push(Any {
-                type_url: format!("{}Response", message.type_url),
-                value,
-            });
-        }
-        if !touched.swaps.is_empty() {
-            let swaps = std::mem::take(&mut touched.swaps);
-            let post = protocol::run(
-                &changes.overlay(store),
-                block.header.height,
-                &swaps,
-                &mut touched.prices,
-            )?;
-            changes.extend(post);
-        }
-        // Each response keeps the message's type URL prefix and wire order.
-        receipts.push(Receipt {
-            code: 0,
-            gas_wanted: tx.gas_wanted,
-            data: Responses { responses }.encode_to_vec(),
-        });
+        let delivered = run_messages(
+            &changes.overlay(store),
+            &block.header,
+            &tx,
+            #[cfg(feature = "wasm")]
+            vm.as_mut(),
+            #[cfg(feature = "wasm")]
+            u32::try_from(index)?,
+        )?;
+        changes.extend(delivered.changes);
+        block_prices.extend(delivered.touched.prices);
+        receipts.push(delivered.receipt);
     }
 
     // The supported blocks have a stable validator set. x/staking still
@@ -227,10 +148,133 @@ fn execute_inner(
         Vec::new(),
     );
     // TWAP's EndBlock writes once per pool at its final price.
-    for prices in touched.prices.into_values() {
+    for prices in block_prices.into_values() {
         twap::update(store, &mut changes, &block.header, prices)?;
     }
     Ok(Transition { changes, receipts })
+}
+
+// Ante writes are already in the parent store when messages start.
+// The SDK discards the whole message cache, including earlier successful
+// messages and their swap hooks, when one message fails.
+struct Delivery {
+    changes: Changes,
+    touched: swaps::Activity,
+    receipt: Receipt,
+}
+
+impl Delivery {
+    fn failed(tx: &tx::Authenticated, code: u32) -> Self {
+        Self {
+            changes: Changes::default(),
+            touched: swaps::Activity::default(),
+            receipt: Receipt {
+                code,
+                gas_wanted: tx.gas_wanted,
+                data: Vec::new(),
+            },
+        }
+    }
+}
+
+fn run_messages(
+    store: &impl OrderedStore,
+    header: &ctypes::Header,
+    tx: &tx::Authenticated,
+    #[cfg(feature = "wasm")] mut vm: Option<&mut crate::wasm::Runtime<'_>>,
+    #[cfg(feature = "wasm")] index: u32,
+) -> Result<Delivery> {
+    let mut changes = Changes::default();
+    let mut touched = swaps::Activity::default();
+    let mut responses = Vec::with_capacity(tx.messages.len());
+    for message in &tx.messages {
+        let mut writes = Changes::default();
+        let value = {
+            let parent = changes.overlay(store);
+            match message.type_url.as_str() {
+                rewards::withdraw::WITHDRAW => rewards::withdraw::apply(
+                    &parent,
+                    header.height,
+                    tx,
+                    &message.value,
+                    &mut writes,
+                )?,
+                #[cfg(feature = "wasm")]
+                tx::amino::EXECUTE | ibc::relay::RECV | ibc::relay::ACK | contracts::EXEC => {
+                    let mut dispatcher = contracts::Dispatch::new(
+                        &parent,
+                        &mut writes,
+                        vm.as_deref_mut()
+                            .context("contract execution needs a local code directory")?,
+                        index,
+                        header,
+                        &mut touched,
+                    );
+                    match dispatcher.apply_message(
+                        &tx.sender,
+                        &message.type_url,
+                        &message.value,
+                        tx.gas_wanted,
+                    )? {
+                        contracts::Outcome::Data(data) => data,
+                        contracts::Outcome::CallbackOutOfGas => {
+                            return Ok(Delivery::failed(tx, 11));
+                        }
+                    }
+                }
+                ibc::UPDATE => {
+                    ibc::apply(&parent, header, &tx.sender, &message.value, &mut writes)?
+                }
+                send::MSG_SEND => send::apply(&parent, tx, &message.value, &mut writes)?,
+                swaps::EXACT_IN
+                | swaps::GAMM_EXACT_IN
+                | swaps::SPLIT_IN
+                | swaps::EXACT_OUT
+                | swaps::GAMM_EXACT_OUT
+                | swaps::SPLIT_OUT => {
+                    let trade =
+                        swaps::Trade::decode(&tx.sender, &message.type_url, &message.value)?;
+                    match trade.settle(&parent, &mut writes, &mut touched) {
+                        Ok(data) => data,
+                        Err(error)
+                            if tx.messages.len() == 1
+                                && message.type_url == swaps::GAMM_EXACT_IN
+                                && error.is::<swaps::MinimumOutput>() =>
+                        {
+                            return Ok(Delivery::failed(tx, 1));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                other => anyhow::bail!("unsupported message {other}"),
+            }
+        };
+        changes.extend(writes);
+        responses.push(Any {
+            type_url: format!("{}Response", message.type_url),
+            value,
+        });
+    }
+    if !touched.swaps.is_empty() {
+        let swaps = std::mem::take(&mut touched.swaps);
+        let post = protocol::run(
+            &changes.overlay(store),
+            header.height,
+            &swaps,
+            &mut touched.prices,
+        )?;
+        changes.extend(post);
+    }
+    // Each response keeps the message's type URL prefix and wire order.
+    Ok(Delivery {
+        changes,
+        touched,
+        receipt: Receipt {
+            code: 0,
+            gas_wanted: tx.gas_wanted,
+            data: Responses { responses }.encode_to_vec(),
+        },
+    })
 }
 
 fn read(store: &impl Store, name: &str, key: &[u8]) -> Result<Vec<u8>> {

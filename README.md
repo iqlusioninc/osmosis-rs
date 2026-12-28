@@ -296,6 +296,15 @@ At 79,255,119 a legacy GAMM exact-input transaction misses its signed
 minimum. For that specific failure in a single-message transaction, replay
 keeps the fee, account and sequence updates, drops the swap writes and
 checks code 1, gas wanted and the empty response against the signed results.
+With the `wasm` feature, replay also recognizes the failed voucher
+acknowledgement at 79,255,192. The callback address has no Wasm contract.
+The [hooks module](https://github.com/osmosis-labs/osmosis/blob/x/ibc-hooks/v0.0.22/x/ibc-hooks/wasm_hook.go)
+charges 5,000,000 gas when a callback fails. This exceeds the signed
+transaction limit of 526,382. Replay checks the packet and acknowledgement
+proofs and the refund inputs, then discards all message writes, including
+the client update. Only the seven ante writes survive. This case requires
+a positive gas limit below the callback charge. The code checks the
+signed result and app hash without estimating exact gas consumed.
 Other execution failures stop replay.
 
 With the optional `wasm` feature, local replay can execute existing contracts
@@ -455,6 +464,7 @@ python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_packets.py https://rpc.osmosis.zone
+python3 scripts/record_failed_ack.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_factory.py https://rpc.osmosis.zone
 python3 scripts/record_authz.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_exact_out.py https://rpc.osmosis.zone

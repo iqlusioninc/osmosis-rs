@@ -5,7 +5,8 @@ use bech32::{ToBase32 as _, Variant};
 use celestia_proto::ibc::{
     applications::transfer::v1::{DenomTrace, Params},
     core::channel::v1::{
-        MsgAcknowledgementResponse, MsgRecvPacketResponse, Packet, ResponseResultType,
+        MsgAcknowledgement, MsgAcknowledgementResponse, MsgRecvPacketResponse, Packet,
+        ResponseResultType,
     },
 };
 use cosmwasm_std::{Binary, Coin};
@@ -110,20 +111,72 @@ fn empty_contract_ack() -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&json!({"result": Binary::from(inner)}))?)
 }
 
+pub(in crate::replay) enum Outcome {
+    Data(Vec<u8>),
+    CallbackOutOfGas,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ErrorAck {
+    error: String,
+}
+
+// x/ibc-hooks v0.0.22 charges the full CallbackGasLimit after a
+// failed sudo call. With a smaller total gas budget the whole transaction
+// must run out of gas, independent of its gas consumption so far.
+const CALLBACK_GAS_LIMIT: i64 = 5_000_000;
+
+fn failed_callback(
+    state: &impl Store,
+    packet: &Packet,
+    data: &Transfer,
+    contract: &str,
+    gas_wanted: i64,
+) -> Result<Outcome> {
+    ensure!(
+        (1..CALLBACK_GAS_LIMIT).contains(&gas_wanted),
+        "cannot establish callback gas exhaustion"
+    );
+    let owner = bank::address(contract)?;
+    ensure!(
+        state.get("wasm", &[&[2][..], &owner].concat())?.is_none(),
+        "error acknowledgement for a live contract unsupported"
+    );
+    // Support a direct refund of a voucher previously burned on return.
+    // Check the trace, recipient and bank operations in a throwaway cache.
+    // The transaction failure also discards the rate limiter's undo.
+    tx::existing_recipient(state, &owner)?;
+    let channel = &packet.source_channel;
+    let base = data
+        .denom
+        .strip_prefix(&format!("transfer/{channel}/"))
+        .context("expected a returning voucher")?;
+    let denom = voucher(state, channel, base)?;
+    let value = amount(data.amount.as_bytes())?;
+    let module = bank::module(transfer::PORT_ID);
+    let mut refund = Changes::default();
+    bank::mint(state, &mut refund, &module, &denom, &value)?;
+    bank::transfer(state, &mut refund, &module, &owner, &denom, &value)?;
+    Ok(Outcome::CallbackOutOfGas)
+}
+
 impl<S: OrderedStore> Dispatch<'_, '_, S> {
     pub(in crate::replay) fn apply_message(
         &mut self,
         sender: &str,
         url: &str,
         msg: &[u8],
-    ) -> Result<Vec<u8>> {
-        match url {
-            tx::amino::EXECUTE => self.apply(sender, msg),
-            super::EXEC => self.exec(sender, msg),
-            relay::RECV => self.receive(sender, msg),
-            relay::ACK => self.acknowledge(sender, msg),
+        gas_wanted: i64,
+    ) -> Result<Outcome> {
+        let data = match url {
+            tx::amino::EXECUTE => self.apply(sender, msg)?,
+            super::EXEC => self.exec(sender, msg)?,
+            relay::RECV => self.receive(sender, msg)?,
+            relay::ACK => return self.acknowledge(sender, msg, gas_wanted),
             _ => bail!("unsupported contract message"),
-        }
+        };
+        Ok(Outcome::Data(data))
     }
 
     fn receive(&mut self, signer: &str, msg: &[u8]) -> Result<Vec<u8>> {
@@ -191,12 +244,28 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         .encode_to_vec())
     }
 
-    fn acknowledge(&mut self, signer: &str, msg: &[u8]) -> Result<Vec<u8>> {
+    fn acknowledge(&mut self, signer: &str, msg: &[u8], gas_wanted: i64) -> Result<Outcome> {
+        let msg: MsgAcknowledgement = decode(msg)?;
+        let success = msg.acknowledgement == relay::SUCCESS;
+        if !success {
+            let ack: ErrorAck = serde_json::from_slice(&msg.acknowledgement)?;
+            ensure!(
+                !ack.error.trim().is_empty() && serde_json::to_vec(&ack)? == msg.acknowledgement,
+                "unsupported transfer acknowledgement"
+            );
+        }
         let (packet, callback) =
-            relay::acknowledge(self.store, self.header, signer, decode(msg)?, self.changes)?;
+            relay::acknowledge(self.store, self.header, signer, msg, self.changes)?;
         let data: Transfer = serde_json::from_slice(&packet.data)?;
+        ensure!(
+            success || callback.is_some(),
+            "refund without a callback unsupported"
+        );
         if let Some(contract) = callback {
             ensure!(data.sender == contract, "unexpected packet callback");
+            if !success {
+                return failed_callback(self.store, &packet, &data, &contract, gas_wanted);
+            }
             bank::address(&contract)?;
             let body = serde_json::to_vec(&json!({"ibc_lifecycle_complete":{"ibc_ack":{
                 "channel":packet.source_channel, "sequence":packet.sequence,
@@ -205,10 +274,12 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             self.call(&contract, None, &body, 0)
                 .context("processing acknowledgement callback")?;
         }
-        Ok(MsgAcknowledgementResponse {
-            result: ResponseResultType::Success as i32,
-        }
-        .encode_to_vec())
+        Ok(Outcome::Data(
+            MsgAcknowledgementResponse {
+                result: ResponseResultType::Success as i32,
+            }
+            .encode_to_vec(),
+        ))
     }
 }
 
