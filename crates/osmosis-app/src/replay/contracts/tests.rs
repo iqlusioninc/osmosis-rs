@@ -596,3 +596,101 @@ fn a_later_minimum_reverts_the_first_swap_and_both_hooks() -> Result<()> {
     assert!(bank::balance(&after, ADAPTER, OUTPUT)?.is_zero());
     Ok(())
 }
+
+// The smart-account post handler observes the message cache even when
+// GAMM rejects the minimum. Only the taker fee has moved at that point.
+#[test]
+fn smart_gamm_limit_confirms_after_the_fee_and_discards_the_cache() -> Result<()> {
+    use crate::pools::{Kind, quote};
+    use crate::replay::{Any, run_messages, tx};
+
+    let parent = Parent(serde_json::from_str(include_str!(
+        "../../../tests/fixtures/contract-route-79255110.json"
+    ))?);
+    let mut base = Changes::default();
+    let address = bank::address(ADAPTER)?;
+    let mut key = bank::prefix(&address)?;
+    key.extend_from_slice(INPUT.as_bytes());
+    let start = Int::from_u64(2_777_297);
+    base.set("bank", key, start.marshal());
+    let store = base.overlay(&parent);
+    let hop = quote(&store, 1339, INPUT, HOP, &start, Kind::ExactIn)?;
+    assert!(hop.input().fee.is_positive());
+    let min = hop.output().checked_add(&Int::from_u64(1))?;
+    let swap = swaps::ExactIn {
+        sender: ADAPTER.into(),
+        routes: vec![swaps::Route {
+            pool_id: 1339,
+            denom: HOP.into(),
+        }],
+        token_in: Coin {
+            denom: INPUT.into(),
+            amount: start.marshal(),
+        },
+        minimum_output: min.marshal(),
+    };
+    let tx = tx::Authenticated {
+        sender: ADAPTER.into(),
+        address,
+        messages: vec![Any {
+            type_url: swaps::EXACT_IN.into(),
+            value: swap.encode_to_vec(),
+        }],
+        gas_wanted: 500_000,
+    };
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 79_255_111,
+        time: ctypes::Time::from_unix(1_798_380_096, 35_861_320),
+        ..Default::default()
+    };
+    let mut expected = Changes::default();
+    bank::transfer(
+        &store,
+        &mut expected,
+        &tx.address,
+        &bank::module("taker_fee_collector"),
+        INPUT,
+        &hop.input().fee,
+    )?;
+    let failed = run_messages(&store, &header, &tx, None, 0)?;
+    assert_eq!(failed.receipt.code, 7);
+    assert_eq!(failed.changes.iter().count(), 0);
+    let mut called = false;
+    let confirmed = failed.confirm(|cache| {
+        called = true;
+        assert!(cache.iter().eq(expected.iter()));
+        let mut writes = Changes::default();
+        writes.set("wasm", vec![1], vec![2]);
+        Ok(writes)
+    })?;
+    assert!(called);
+    assert_eq!(confirmed.changes.iter().count(), 0);
+    assert!(confirmed.touched.swaps.is_empty());
+    assert!(confirmed.touched.prices.is_empty());
+
+    // A two-hop route has also settled its first pool. The final pool
+    // did not transfer its output and the first hop remains reversible.
+    let CosmosMsg::Any(route) = message("867147") else {
+        bail!("expected a poolmanager swap");
+    };
+    let mut tx = tx;
+    tx.messages[0].value = route.value.to_vec();
+    let last = quote(&store, 2477, HOP, OUTPUT, hop.output(), Kind::ExactIn)?;
+    let reverted = run_messages(&store, &header, &tx, None, 0)?;
+    assert_eq!(reverted.receipt.code, 7);
+    let confirmed = reverted.confirm(|cache| {
+        let overlay = cache.overlay(&store);
+        assert!(bank::balance(&overlay, ADAPTER, INPUT)?.is_zero());
+        assert_eq!(
+            bank::balance(&overlay, ADAPTER, HOP)?,
+            hop.output().checked_sub(&last.input().fee)?
+        );
+        assert!(bank::balance(&overlay, ADAPTER, OUTPUT)?.is_zero());
+        Ok(Changes::default())
+    })?;
+    assert_eq!(confirmed.changes.iter().count(), 0);
+    assert!(confirmed.touched.swaps.is_empty());
+    assert!(confirmed.touched.prices.is_empty());
+    Ok(())
+}

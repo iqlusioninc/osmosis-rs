@@ -208,7 +208,7 @@ struct Delivery {
     // A failed handler may have partial writes visible to the post
     // handler. Only confirm when we know the exact message cache.
     #[cfg(feature = "wasm")]
-    can_confirm: bool,
+    failed_cache: Option<Changes>,
     changes: Changes,
     touched: swaps::Activity,
     receipt: Receipt,
@@ -217,38 +217,47 @@ struct Delivery {
 impl Delivery {
     #[cfg(feature = "wasm")]
     fn confirm(mut self, run: impl FnOnce(&Changes) -> Result<Changes>) -> Result<Self> {
-        ensure!(
-            self.can_confirm,
-            "unsupported failed smart account transaction"
-        );
-        // BaseApp executes post handlers on both outcomes. Failed
-        // messages discard that whole cache, including confirmation.
-        let confirmed = run(&self.changes)?;
         if self.receipt.code == 0 {
-            self.changes.extend(confirmed);
+            self.changes.extend(run(&self.changes)?);
+        } else {
+            // BaseApp gives post handlers the failed message cache, then
+            // discards both message and post-handler writes.
+            let cache = self
+                .failed_cache
+                .take()
+                .context("unsupported failed smart account transaction")?;
+            run(&cache)?;
         }
         Ok(self)
     }
 
     fn failed_direct_swap(
         tx: &tx::Authenticated,
-        writes: &Changes,
+        writes: Changes,
         error: anyhow::Error,
     ) -> Result<Self> {
         if let [message] = tx.messages.as_slice()
-            && writes.iter().next().is_none()
             && matches!(
                 message.type_url.as_str(),
                 swaps::EXACT_IN | swaps::GAMM_EXACT_IN
             )
-            && error.is::<swaps::UnpaidTakerFee>()
         {
-            // The first debit failed before the pool or the fee
-            // collector saw any funds. Only ante writes are visible.
+            let code = if writes.iter().next().is_none() && error.is::<swaps::UnpaidTakerFee>() {
+                // The first debit failed. Only ante writes are visible.
+                5
+            } else if error.is::<swaps::BeforeGammSettlement>()
+                && error.downcast_ref() == Some(&swaps::MinimumOutput::Gamm)
+            {
+                // Earlier hops and the final fee remain visible to the
+                // post handler, before the message cache is discarded.
+                7
+            } else {
+                return Self::failed_swap(tx, error);
+            };
             return Ok(Self {
                 #[cfg(feature = "wasm")]
-                can_confirm: true,
-                ..Self::failed(tx, 5)
+                failed_cache: Some(writes),
+                ..Self::failed(tx, code)
             });
         }
         Self::failed_swap(tx, error)
@@ -279,7 +288,7 @@ impl Delivery {
     fn failed(tx: &tx::Authenticated, code: u32) -> Self {
         Self {
             #[cfg(feature = "wasm")]
-            can_confirm: false,
+            failed_cache: None,
             changes: Changes::default(),
             touched: swaps::Activity::default(),
             receipt: Receipt {
@@ -500,7 +509,7 @@ fn run_messages(
                     let outcome = trade.settle(&parent, &mut writes, header.time, &mut touched);
                     match outcome {
                         Ok(data) => data,
-                        Err(error) => return Delivery::failed_direct_swap(tx, &writes, error),
+                        Err(error) => return Delivery::failed_direct_swap(tx, writes, error),
                     }
                 }
                 other => anyhow::bail!("unsupported message {other}"),
@@ -520,7 +529,7 @@ fn run_messages(
     // Each response keeps the message's type URL prefix and wire order.
     Ok(Delivery {
         #[cfg(feature = "wasm")]
-        can_confirm: true,
+        failed_cache: None,
         changes,
         touched,
         receipt: Receipt {
@@ -719,7 +728,7 @@ mod tests {
                 .err()
                 .context("expected a failed transfer")?
                 .context("executing swap");
-            let failed = Delivery::failed_direct_swap(&tx, &Changes::default(), error)?;
+            let failed = Delivery::failed_direct_swap(&tx, Changes::default(), error)?;
             assert_eq!(failed.receipt.code, 5);
             assert_eq!(failed.receipt.gas_wanted, tx.gas_wanted);
             assert!(failed.receipt.data.is_empty());
@@ -743,7 +752,7 @@ mod tests {
             assert!(
                 Delivery::failed_direct_swap(
                     &tx,
-                    &Changes::default(),
+                    Changes::default(),
                     attempt(Some(value))
                         .err()
                         .context("expected a failed transfer")?
@@ -761,11 +770,11 @@ mod tests {
         )
         .err()
         .context("expected a failed transfer")?;
-        assert!(Delivery::failed_direct_swap(&tx, &Changes::default(), other).is_err());
+        assert!(Delivery::failed_direct_swap(&tx, Changes::default(), other).is_err());
         let mut earlier = Changes::default();
         earlier.set("bank", vec![7], vec![1]);
         let failure = attempt(None).err().context("expected a failed debit")?;
-        assert!(Delivery::failed_direct_swap(&tx, &earlier, failure).is_err());
+        assert!(Delivery::failed_direct_swap(&tx, earlier, failure).is_err());
         #[cfg(feature = "wasm")]
         assert!(
             Delivery::failed(&tx, 5)
@@ -776,7 +785,7 @@ mod tests {
         assert!(
             Delivery::failed_direct_swap(
                 &tx,
-                &Changes::default(),
+                Changes::default(),
                 attempt(None).err().context("expected a failed transfer")?
             )
             .is_err()
