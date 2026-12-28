@@ -8,7 +8,7 @@ pub(super) use auction::BID;
 const MAX_TX_BYTES: usize = 128 * 1024;
 
 use anyhow::{Context as _, Result, ensure};
-use cosmos_sdk_store::auth;
+use cosmos_sdk_store::{auth, wasmd};
 use ctypes::Header;
 use osmosis_state::{Changes, Store};
 use prost::Message;
@@ -301,8 +301,11 @@ pub(super) fn authenticate(
     write_account(changes, &address, &account);
     // The Wasm keeper counts delivered transactions per height even if the
     // tx has no contract messages.
-    let counter = [&header.height.to_be_bytes()[..], &count.to_be_bytes()].concat();
-    changes.set("wasm", vec![8], counter);
+    changes.set(
+        wasmd::STORE,
+        wasmd::TX_COUNTER.to_vec(),
+        wasmd::encode_count(header.height, count),
+    );
     Ok(Authenticated {
         sender: account.address,
         address,
