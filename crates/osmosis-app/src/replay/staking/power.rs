@@ -174,14 +174,47 @@ pub(in crate::replay) fn refresh(
     header: &Header,
     history: &mut Vec<Vec<u8>>,
 ) -> Result<()> {
-    let mut updates = replacements(store)?;
+    let mut updates = if header.validators_hash == header.next_validators_hash {
+        BTreeMap::new()
+    } else {
+        replacements(store)?
+    };
     let mut prior = Vec::with_capacity(history.len());
     let mut next = Vec::with_capacity(history.len());
-    for bytes in history.drain(..) {
-        let val = consensus(&decode(&bytes)?)?;
-        let record = updates.remove(&val.address).unwrap_or(bytes);
-        next.push((consensus(&decode(&record)?)?, record));
-        prior.push(val);
+    for bytes in history.iter() {
+        let old: Validator = decode(bytes)?;
+        let previous = consensus(&old)?;
+        // GetLastValidators reads each current operator record. The signed
+        // set only commits to keys and power, so ValidatorUpdates alone
+        // cannot tell us which token or share balances have changed.
+        let (current, record) = match updates.remove(&previous.address) {
+            Some(record) => {
+                let updated: Validator = decode(&record)?;
+                ensure!(
+                    updated.operator_address == old.operator_address,
+                    "validator operator changed"
+                );
+                (consensus(&updated)?, record)
+            }
+            None => {
+                let op = operator(&old.operator_address)?;
+                let key = address_key(keys::VALIDATORS, &length_prefixed(&op)?);
+                let record = read(store, STORE, &key)?;
+                if record != *bytes {
+                    let updated: Validator = decode(&record)?;
+                    let current = consensus(&updated)?;
+                    ensure!(
+                        updated.operator_address == old.operator_address
+                            && current.pub_key == previous.pub_key
+                            && current.voting_power == previous.voting_power,
+                        "validator changed without a power update"
+                    );
+                }
+                (previous.clone(), record)
+            }
+        };
+        next.push((current, record));
+        prior.push(previous);
     }
     ensure!(
         updates.is_empty(),

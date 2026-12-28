@@ -8,6 +8,14 @@ use osmosis_verify::state::State;
 
 const HEIGHT: i64 = 79_255_752;
 
+fn validator_proofs(rpc: &mut Recording) -> Result<()> {
+    let proofs: serde_json::Map<String, serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../../../osmosis-verify/tests/fixtures/validators-begin.json"
+    ))?;
+    rpc.0.extend(proofs);
+    Ok(())
+}
+
 fn check_writes(after: &State<'_>, changes: &Changes, sender: &[u8]) -> Result<()> {
     check_balances(after, changes, 3)?;
     let mut primary = None;
@@ -44,9 +52,10 @@ fn check_writes(after: &State<'_>, changes: &Changes, sender: &[u8]) -> Result<(
 
 #[test]
 fn settles_old_shares_and_updates_the_next_validator_set() -> Result<()> {
-    let rpc = Recording(serde_json::from_str(include_str!(
+    let mut rpc = Recording(serde_json::from_str(include_str!(
         "../../../../../osmosis-verify/tests/fixtures/delegate-79255752.json"
     ))?);
+    validator_proofs(&mut rpc)?;
     let anchor = hex::decode("25FC1457A5FA640CFF7F2ED15A6600E14B1322DE4C33F47EF45FAC833C3178A9")?;
     let mut follower = Follower::new(&rpc, HEIGHT, &anchor, Config::default())?;
     let now = Time::from_unix(1_798_380_800, 0);
@@ -344,9 +353,10 @@ fn undelegating_the_last_share_moves_the_payout_into_the_queue() -> Result<()> {
 #[test]
 fn undelegations_merge_without_replacing_the_index_or_the_hold() -> Result<()> {
     use celestia_proto::cosmos::staking::v1beta1::{DvPairs, UnbondingDelegation};
-    let rpc = Recording(serde_json::from_str(include_str!(
+    let mut rpc = Recording(serde_json::from_str(include_str!(
         "../../../../../osmosis-verify/tests/fixtures/undelegate-79260989.json"
     ))?);
+    validator_proofs(&mut rpc)?;
     let anchor = hex::decode("F50CB9A5E0843BB8CDEFDEDF1E69D2C9233CD6580F1B582BB9D59B42133D910B")?;
     let mut follower = Follower::new(&rpc, 79_260_989, &anchor, Config::default())?;
     let block = follower.advance(&rpc, Time::from_unix(1_798_386_000, 0))?;
@@ -420,5 +430,35 @@ fn undelegations_merge_without_replacing_the_index_or_the_hold() -> Result<()> {
     );
     assert!(!ante.iter().any(|(name, k, _)| name == STORE
         && (k == keys::LAST_TOTAL_POWER || k == keys::last_validator_power(&op))));
+
+    // These synthetic withdrawals leave the consensus set unchanged.
+    // BeginBlock at H records the parent. H+1 must see the new staking
+    // balances even though EndBlock produced no validator updates.
+    let mut before = Changes::default();
+    begin::history(&parent, header, &mut before)?;
+    ante.extend(before);
+    let staged = ante.overlay(&parent);
+    let mut following = header.clone();
+    following.height += 1;
+    following
+        .validators_hash
+        .clone_from(&header.next_validators_hash);
+    let mut next = Changes::default();
+    begin::history(&staged, &following, &mut next)?;
+    let validator = address_key(keys::VALIDATORS, &op);
+    let old: Validator = decode(&read(&parent, STORE, &validator)?)?;
+    let current: Validator = decode(&read(&staged, STORE, &validator)?)?;
+    assert_ne!(old.tokens, current.tokens);
+    assert_ne!(old.delegator_shares, current.delegator_shares);
+    let history = keys::historical_info(crate::SDK_VERSION.store_layout(), following.height);
+    let record = read(&next.overlay(&staged), STORE, &history)?;
+    let info = celestia_proto::cosmos::staking::v1beta1::HistoricalInfo::decode(record.as_slice())?;
+    let stored = info
+        .valset
+        .iter()
+        .find(|v| v.operator_address == msg.validator_address)
+        .context("missing validator in history")?;
+    assert_eq!(stored.tokens, current.tokens);
+    assert_eq!(stored.delegator_shares, current.delegator_shares);
     Ok(())
 }
