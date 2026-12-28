@@ -1,6 +1,11 @@
 //! A bounded subset of direct and legacy Amino Cosmos SDK transactions.
 
 pub(super) mod amino;
+mod auction;
+
+pub(super) use auction::BID;
+
+const MAX_TX_BYTES: usize = 128 * 1024;
 
 use anyhow::{Context as _, Result, ensure};
 use cosmos_sdk_store::auth;
@@ -178,6 +183,24 @@ pub(super) fn receive_account(
     Ok(address)
 }
 
+pub(super) fn authenticate_at(
+    store: &impl Store,
+    block: &ctypes::Block,
+    index: usize,
+    changes: &mut Changes,
+) -> Result<Authenticated> {
+    let raw = block.data.txs.get(index).context("missing transaction")?;
+    let tx = authenticate(
+        store,
+        &block.header,
+        &raw.0,
+        u32::try_from(index + 1)?,
+        changes,
+    )?;
+    auction::apply(store, block, index, &tx, changes)?;
+    Ok(tx)
+}
+
 pub(super) fn authenticate(
     store: &impl Store,
     header: &Header,
@@ -186,7 +209,7 @@ pub(super) fn authenticate(
     changes: &mut Changes,
 ) -> Result<Authenticated> {
     ensure!(
-        bytes.len() <= 128 * 1024,
+        bytes.len() <= MAX_TX_BYTES,
         "transaction outside replay size limit"
     );
     let raw: Raw = decode(bytes)?;
