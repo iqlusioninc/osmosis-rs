@@ -386,6 +386,10 @@ in pool 3497 and traverses nine hops altogether.
 - Balancer pools must have fixed weights and two to eight assets. The
   four-asset pool 2477 case at 79,255,111 checks both changed reserves
   and the six updated price pairs, including pairs outside the trade.
+- Stableswap pools preserve the stored scaling factors and governance
+  fields. At 79,256,208 the test checks all four reserves of pool 3700
+  and twelve signed price records. The keeper prices each direction
+  separately with a fee-free swap of one base unit.
 - Concentrated liquidity swaps accrue spread per price range and update
   the six uptime accumulators on the first crossing at a new block time.
   At 79,255,665 the split route crossed tick −41,320,000 in pool 1090.
@@ -679,6 +683,7 @@ python3 scripts/record_gamm.py https://rpc.osmosis.zone https://lcd.osmosis.zone
 python3 scripts/record_routes.py https://rpc.osmosis.zone
 python3 scripts/record_bank.py https://rpc.osmosis.zone
 python3 scripts/record_balancer.py https://rpc.osmosis.zone
+python3 scripts/record_stableswap.py https://rpc.osmosis.zone
 python3 scripts/record_contract_route.py https://rpc.osmosis.zone
 python3 scripts/record_return.py https://rpc.osmosis.zone
 python3 scripts/record_limits.py https://rpc.osmosis.zone

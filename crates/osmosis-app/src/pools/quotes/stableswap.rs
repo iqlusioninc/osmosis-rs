@@ -6,7 +6,7 @@ use num_bigint::BigInt;
 use num_integer::Integer as _;
 use num_traits::{Signed as _, Zero as _};
 
-use super::{Kind, Stableswap};
+use super::{Kind, NoQuote, Stableswap};
 use crate::fees::{Int, LegacyDec};
 use crate::fixed::{BIG, DEC, Precision};
 use crate::pools::positive;
@@ -72,7 +72,7 @@ fn solve(x: &BigInt, y: &BigInt, rest: &BigInt, delta: &BigInt) -> Result<BigInt
         x.is_positive() && y.is_positive() && !rest.is_negative(),
         "invalid Stableswap reserves"
     );
-    ensure!(delta.abs() < *y, "trade exceeds Stableswap reserve");
+    ensure!(delta.abs() < *y, NoQuote::StableswapReserve);
     let after = y + delta;
     let original = invariant(x, y, rest);
     let ratio = quotient(&invariant(x, &after, rest), &original)?;
@@ -107,14 +107,7 @@ struct Reserve {
     factor: BigInt,
 }
 
-pub(super) fn calculate(
-    pool: &Stableswap,
-    input: &str,
-    output: &str,
-    amount: &Int,
-    kind: Kind,
-    retain: &LegacyDec,
-) -> Result<Int> {
+fn reserves(pool: &Stableswap, input: &str, output: &str) -> Result<(Reserve, Reserve, BigInt)> {
     ensure!(
         pool.pool_liquidity.len() == pool.scaling_factors.len(),
         "Stableswap scaling factor count"
@@ -150,6 +143,31 @@ pub(super) fn calculate(
     }
     let from = from.context("missing Stableswap input")?;
     let to = to.context("missing Stableswap output")?;
+    Ok((from, to, rest))
+}
+
+impl Stableswap {
+    // v33 approximates the spot price with a fee-free trade of one
+    // base unit. Keep the fractional output until BigDec.Dec truncates it.
+    pub(crate) fn spot(&self, quote: &str, base: &str) -> Result<LegacyDec> {
+        let (from, to, rest) = reserves(self, base, quote)?;
+        let principal = unit() / from.factor;
+        let out = solve(&to.balance, &from.balance, &rest, &principal)?;
+        Ok(LegacyDec::from_scaled(
+            out * to.factor / BigInt::from(DEC.clone()),
+        )?)
+    }
+}
+
+pub(super) fn calculate(
+    pool: &Stableswap,
+    input: &str,
+    output: &str,
+    amount: &Int,
+    kind: Kind,
+    retain: &LegacyDec,
+) -> Result<Int> {
+    let (from, to, rest) = reserves(pool, input, output)?;
     let budget = amount.as_bigint() * unit();
     let retain = retain.as_scaled() * BigInt::from(DEC.clone());
     ensure!(retain.is_positive(), "invalid Stableswap spread");

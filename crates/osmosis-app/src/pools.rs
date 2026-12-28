@@ -8,9 +8,10 @@ use serde::Serialize;
 use crate::Store;
 
 mod settlement;
-pub(crate) use settlement::update_balancer;
+pub(crate) use settlement::{Gamm, update_gamm};
 mod quotes;
 mod routes;
+pub(crate) use quotes::NoQuote;
 pub use quotes::{Estimate, GammQuote, Kind, quote};
 pub(crate) use routes::route_with_fee;
 pub use routes::{Hop, MAX_HOPS, route};
@@ -249,7 +250,7 @@ pub(crate) struct Balancer {
 }
 
 #[derive(Clone, Message, Serialize)]
-struct Stableswap {
+pub(crate) struct Stableswap {
     #[prost(string, tag = "1")]
     address: String,
     #[prost(uint64, tag = "2")]
@@ -257,6 +258,9 @@ struct Stableswap {
     id: u64,
     #[prost(message, required, tag = "3")]
     pool_params: Params,
+    #[prost(string, tag = "4")]
+    #[serde(skip)]
+    future_pool_governor: String,
     #[prost(message, required, tag = "5")]
     total_shares: Coin,
     #[prost(message, repeated, tag = "6")]
@@ -303,16 +307,6 @@ pub(crate) struct Concentrated {
 }
 
 impl Balancer {
-    pub(crate) fn id(&self) -> u64 {
-        self.id
-    }
-
-    pub(crate) fn denoms(&self) -> impl Iterator<Item = &str> {
-        self.pool_assets
-            .iter()
-            .map(|asset| asset.token.denom.as_str())
-    }
-
     fn asset(&self, denom: &str) -> Result<(crate::fees::LegacyDec, crate::fees::LegacyDec)> {
         ensure!(
             self.pool_params.smooth_weight_change.is_none(),
@@ -366,8 +360,8 @@ fn positive(s: &str) -> Result<crate::fees::Int> {
     Ok(value)
 }
 
-/// GAMM keeper spot price of a Balancer reference pool for volume tracking.
-pub(crate) fn balancer_spot(
+/// GAMM keeper spot price of a reference pool for volume tracking.
+pub(crate) fn gamm_spot(
     store: &impl Store,
     id: u64,
     quote: &str,
@@ -376,8 +370,10 @@ pub(crate) fn balancer_spot(
     let Some(record) = gamm_record(store, id)? else {
         return Ok(None);
     };
-    let Fields::Balancer(pool) = record else {
-        bail!("reference pool is not Balancer");
+    let pool = match record {
+        Fields::Balancer(pool) => Gamm::Balancer(pool),
+        Fields::Stableswap(pool) => Gamm::Stableswap(pool),
+        _ => bail!("unexpected GAMM record"),
     };
     pool.spot(quote, base).map(Some)
 }

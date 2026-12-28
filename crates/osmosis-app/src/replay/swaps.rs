@@ -583,11 +583,11 @@ pub(super) fn apply_hop(
         &quote.input().fee,
     )?;
     let (module, address, prices) = match quote {
-        Estimate::Balancer(result) => {
-            let pool = pools::update_balancer(store, changes, id, input, output, result)?;
-            let address = balances::address(&pool.address)?;
+        Estimate::Balancer(_) | Estimate::Stableswap(_) => {
+            let pool = pools::update_gamm(store, changes, id, input, output, quote)?;
+            let address = balances::address(pool.address())?;
             balances::transfer(store, changes, sender, &address, input, net)?;
-            (GAMM, address, Prices::Balancer(pool))
+            (GAMM, address, Prices::Gamm(pool))
         }
         Estimate::Concentrated(result) => {
             let mut pool = pools::concentrated(store, id)?;
@@ -606,7 +606,6 @@ pub(super) fn apply_hop(
             changes.set(CL, key, pool.encode_to_vec());
             (CL, address, Prices::concentrated(&pool)?)
         }
-        Estimate::Stableswap(_) => bail!("Stableswap execution unsupported"),
     };
     balances::transfer(store, changes, &address, sender, output, quote.output())?;
     update_liquidity(store, changes, module, input, net, true)?;
@@ -674,7 +673,7 @@ pub(super) fn update_volume(
             prices
                 .context("contract pool cannot provide its own reference price")?
                 .osmo_spot(denom)?
-        } else if let Some(price) = pools::balancer_spot(store, reference, "uosmo", denom)? {
+        } else if let Some(price) = pools::gamm_spot(store, reference, "uosmo", denom)? {
             price
         } else {
             Prices::concentrated(&pools::concentrated(store, reference)?)?.osmo_spot(denom)?

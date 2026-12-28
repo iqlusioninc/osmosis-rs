@@ -7,9 +7,9 @@
 use anyhow::{Context as _, Result, ensure};
 use osmosis_state::OrderedStore;
 
-use crate::concentrated::{NoQuote, max_input_for_ticks};
+use crate::concentrated::max_input_for_ticks;
 use crate::fees::{Int, TakerFee};
-use crate::pools::{self, Estimate, Hop, Kind};
+use crate::pools::{self, Estimate, Hop, Kind, NoQuote};
 
 const INITIAL: u64 = 16_384;
 const EXTENDED: u64 = 131_072;
@@ -62,9 +62,8 @@ pub fn search(
             quotes,
         })
     };
-    // IterateRoutes skips a first probe with no position, no further
-    // ticks, or zero output. No points have been charged yet. A failed
-    // read or missing proof still stops replay.
+    // IterateRoutes skips unusable probes before charging points.
+    // A failed state read or missing proof still stops replay.
     let first = match price(1) {
         Err(error) if error.is::<NoQuote>() => return Ok(Search::Unprofitable),
         result => result?,
@@ -77,8 +76,9 @@ pub fn search(
         hops.iter().all(|hop| seen.insert(hop.pool_id)),
         "profitable protocol trade reuses a pool"
     );
-    let bound = upper_bound(store, base, hops, &first.quotes, step, max_ticks)?;
-    let selection = match select(bound, price) {
+    let selected = upper_bound(store, base, hops, &first.quotes, step, max_ticks)
+        .and_then(|bound| select(bound, price));
+    let selection = match selected {
         Err(error) if error.is::<NoQuote>() => return Ok(Search::NoTrade),
         result => result?,
     };

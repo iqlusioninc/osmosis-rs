@@ -9,7 +9,7 @@ use prost::Message;
 
 use crate::fees::LegacyDec;
 use crate::fixed::{BIG, DEC, Precision};
-use crate::pools::{Balancer, Concentrated};
+use crate::pools::{Concentrated, Gamm};
 
 use super::{begin::timestamp, decode, read};
 
@@ -101,10 +101,10 @@ fn accumulate(previous: &[u8], value: &LegacyDec, ms: i64) -> Result<Vec<u8>> {
 }
 
 // Each changed pool contributes its last prices in this block. A
-// Balancer pool can have up to eight assets. Retain its final reserves
+// GAMM pool can have up to eight assets. Retain its final reserves
 // and compute the full set of pairs only once during EndBlock.
 pub(super) enum Prices {
-    Balancer(Balancer),
+    Gamm(Gamm),
     Concentrated(Pair),
 }
 
@@ -115,7 +115,7 @@ impl Prices {
 
     pub(super) fn osmo_spot(&self, denom: &str) -> Result<LegacyDec> {
         match self {
-            Self::Balancer(pool) => pool.spot("uosmo", denom),
+            Self::Gamm(pool) => pool.spot("uosmo", denom),
             Self::Concentrated(pair) => pair.osmo_spot(denom),
         }
     }
@@ -182,8 +182,8 @@ pub(super) fn update(
 ) -> Result<()> {
     match prices {
         Prices::Concentrated(pair) => update_pair(store, changes, header, pair),
-        Prices::Balancer(pool) => {
-            let denoms: Vec<_> = pool.denoms().collect();
+        Prices::Gamm(pool) => {
+            let denoms = pool.denoms();
             for (i, &a) in denoms.iter().enumerate() {
                 for &b in &denoms[i + 1..] {
                     // Go rounds the two directions independently. Even
@@ -245,6 +245,8 @@ fn update_pair(
 
 #[cfg(test)]
 mod balancer;
+#[cfg(test)]
+mod stableswap;
 
 #[cfg(test)]
 mod tests {

@@ -10,6 +10,28 @@ use crate::fees::{self, Int, LegacyDec};
 use anyhow::{Context as _, Result, bail, ensure};
 use osmosis_state::OrderedStore;
 
+/// Ordinary pool states that make a v33 protocol probe unusable. Keep
+/// these separate from errors reading a proof or decoding a pool.
+#[derive(Debug)]
+pub(crate) enum NoQuote {
+    NoPosition(u64),
+    NoTicks(u64),
+    ZeroOutput,
+    StableswapReserve,
+}
+impl std::fmt::Display for NoQuote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoPosition(id) => write!(f, "pool {id} has no position"),
+            Self::NoTicks(id) => write!(f, "no further initialized tick in pool {id}"),
+            Self::StableswapReserve => f.write_str("trade exceeds Stableswap reserve"),
+            Self::ZeroOutput => f.write_str("swap rounds to zero"),
+        }
+    }
+}
+
+impl std::error::Error for NoQuote {}
+
 /// The pool-manager fee split, final token amount and GAMM spread factor.
 #[derive(Debug)]
 pub struct GammQuote {

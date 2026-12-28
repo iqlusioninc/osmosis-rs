@@ -82,7 +82,7 @@ fn comparison_value(store: &impl OrderedStore, base: &str, profit: &Int) -> Resu
         Kind::ExactIn,
         TakerFee::Protocol,
     ) {
-        Err(error) if error.is::<crate::concentrated::NoQuote>() => return Ok(None),
+        Err(error) if error.is::<crate::pools::NoQuote>() => return Ok(None),
         result => result?,
     };
     Ok(quote.first().map(|q| q.output().clone()))
