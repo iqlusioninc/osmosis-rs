@@ -106,11 +106,10 @@ impl Range {
         ensure!(!liquidity.is_zero(), "zero deposit liquidity");
         let (first, _) = math::deltas(Direction::Decreasing, &self.price, &self.upper, &liquidity);
         let (second, _) = math::deltas(Direction::Increasing, &self.lower, &self.price, &liquidity);
+        // v33 CreatePosition uses desired to size liquidity. It checks
+        // minimums and transfers the rounded deltas, which can be one
+        // unit higher. The bank checks the full debit against the balance.
         let paid = [whole(first / &*DEC)?, whole(second / &*DEC)?];
-        ensure!(
-            paid[0] <= desired[0] && paid[1] <= desired[1],
-            "deposit exceeds available tokens"
-        );
         Ok((decimal(&liquidity)?, paid))
     }
 }
@@ -118,6 +117,25 @@ impl Range {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pool_1267_rounds_token_zero_up_past_the_liquidity_input() -> Result<()> {
+        // Parent at 79,262,574 and MsgCreatePosition response from the
+        // following block. The actual transfer is one unit above desired.
+        let pool = Concentrated {
+            current_sqrt_price: "346776908365335088639706729339107".into(),
+            current_tick: -62_797_458,
+            tick_spacing: 100,
+            ..Default::default()
+        };
+        let range = Range::active(&pool, -67_588_400, -60_336_100)?;
+        let desired = [5_402_844_348_461_419, 500_740_198].map(Int::from_u64);
+        let (liquidity, paid) = range.deposit(&desired)?;
+        assert_eq!(liquidity.marshal(), b"4386745517620350557585588745221");
+        assert_eq!(paid[0], Int::from_u64(5_402_844_348_461_420));
+        assert_eq!(paid[1], desired[1]);
+        Ok(())
+    }
 
     #[test]
     fn withdrawing_and_reopening_at_the_recorded_tick() -> Result<()> {
