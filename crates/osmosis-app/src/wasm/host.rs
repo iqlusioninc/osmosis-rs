@@ -225,7 +225,20 @@ impl<'a> Host<'a> {
             QueryRequest::Stargate { path, data }
                 if path == "/osmosis.poolmanager.v1beta1.Query/EstimateSwapExactAmountIn" =>
             {
-                crate::pools::stargate_estimate(&self.changes.overlay(self.base), &data)?
+                crate::pools::stargate_estimate(
+                    &self.changes.overlay(self.base),
+                    &data,
+                    crate::pools::Kind::ExactIn,
+                )?
+            }
+            QueryRequest::Stargate { path, data }
+                if path == "/osmosis.poolmanager.v1beta1.Query/EstimateSwapExactAmountOut" =>
+            {
+                crate::pools::stargate_estimate(
+                    &self.changes.overlay(self.base),
+                    &data,
+                    crate::pools::Kind::ExactOut,
+                )?
             }
             QueryRequest::Stargate { path, data }
                 if path == "/osmosis.twap.v1beta1.Query/ArithmeticTwapToNow" =>

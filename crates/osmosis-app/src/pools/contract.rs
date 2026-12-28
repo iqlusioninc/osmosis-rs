@@ -210,27 +210,70 @@ struct EstimateIn {
     routes: Vec<super::Hop>,
 }
 
-#[derive(Serialize)]
-struct AmountOut {
-    token_out_amount: String,
+#[derive(Clone, Message)]
+struct EstimateOut {
+    #[prost(string, tag = "1")]
+    sender: String,
+    #[prost(uint64, tag = "2")]
+    pool_id: u64,
+    #[prost(message, repeated, tag = "3")]
+    routes: Vec<super::Route>,
+    #[prost(string, tag = "4")]
+    token_out: String,
 }
 
-/// MultihopEstimateOutGivenExactAmountIn charges the directional taker
-/// fee on every leg. Support integer coins in base denominations.
-pub(crate) fn stargate_estimate(store: &impl OrderedStore, data: &[u8]) -> Result<Vec<u8>> {
-    ensure!(data.len() <= 2048, "oversized exact input quote");
-    let req: EstimateIn = decode(data)?;
-    let split = req
-        .token_in
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum EstimateAmount {
+    TokenInAmount(String),
+    TokenOutAmount(String),
+}
+
+fn quoted_coin(coin: &str) -> Result<(crate::fees::Int, &str)> {
+    let split = coin
         .find(|c: char| !c.is_ascii_digit())
         .context("missing quote denom")?;
-    let (amount, denom) = req.token_in.split_at(split);
-    let amount = crate::codec::amount(amount.as_bytes())?;
-    let legs = super::route(store, denom, &req.routes, &amount, super::Kind::ExactIn)?;
-    let output = legs.last().context("empty quote route")?.output();
-    Ok(serde_json::to_vec(&AmountOut {
-        token_out_amount: output.to_string(),
-    })?)
+    let (amount, denom) = coin.split_at(split);
+    let value = crate::codec::amount(amount.as_bytes())?;
+    ensure!(value.is_positive(), "expected positive quote amount");
+    Ok((value, denom))
+}
+
+/// The v33 querier ignores the legacy sender and pool_id. The route
+/// determines the pools and each leg includes its directional taker fee.
+pub(crate) fn stargate_estimate(
+    store: &impl OrderedStore,
+    data: &[u8],
+    kind: super::Kind,
+) -> Result<Vec<u8>> {
+    ensure!(data.len() <= 2048, "oversized swap quote");
+    let amount = match kind {
+        super::Kind::ExactIn => {
+            let req: EstimateIn = decode(data)?;
+            let (value, denom) = quoted_coin(&req.token_in)?;
+            let legs = super::route(store, denom, &req.routes, &value, kind)?;
+            EstimateAmount::TokenOutAmount(
+                legs.last()
+                    .context("empty quote route")?
+                    .output()
+                    .to_string(),
+            )
+        }
+        super::Kind::ExactOut => {
+            let req: EstimateOut = decode(data)?;
+            let (value, denom) = quoted_coin(&req.token_out)?;
+            let (input, hops) = super::trading_order(&req.routes, denom, kind)?;
+            let legs = super::route(store, input, &hops, &value, kind)?;
+            EstimateAmount::TokenInAmount(
+                legs.first()
+                    .context("empty quote route")?
+                    .input()
+                    .gross
+                    .to_string(),
+            )
+        }
+    };
+    Ok(serde_json::to_vec(&amount)?)
 }
 
 #[cfg(test)]

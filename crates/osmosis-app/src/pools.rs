@@ -18,8 +18,8 @@ mod quotes;
 mod routes;
 pub(crate) use quotes::NoQuote;
 pub use quotes::{Estimate, GammQuote, Kind, quote};
-pub(crate) use routes::route_with_fee;
 pub use routes::{Hop, MAX_HOPS, route};
+pub(crate) use routes::{Route, route_with_fee, trading_order};
 
 const BALANCER: &str = "/osmosis.gamm.v1beta1.Pool";
 const STABLESWAP: &str = "/osmosis.gamm.poolmodels.stableswap.v1beta1.Pool";
