@@ -1,11 +1,15 @@
-//! Delegated swaps, liquidity withdrawals, contract calls and SDK bank sends.
+//! Delegated swaps, liquidity withdrawals, contract calls, staking and bank sends.
 //! The signed grantee pays fees. The child message names the account acting.
 
+use crate::replay::staking::delegate as staking;
 use anyhow::{Context as _, Result, ensure};
+use celestia_proto::cosmos::authz::v1beta1::GrantQueueItem;
 use celestia_proto::cosmos::authz::v1beta1::{
     GenericAuthorization, Grant, MsgExec, MsgExecResponse,
 };
+use celestia_proto::cosmos::staking::v1beta1::MsgDelegate;
 use cosmos_sdk_store::{grants, length_prefixed};
+use cosmos_sdk_types::time::sortable;
 use ctypes::Time;
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::{Message, Name as _};
@@ -15,6 +19,7 @@ use super::{Dispatch, balances, decode, read, send, swaps, tx::amino};
 use crate::replay::liquidity::position::withdraw;
 
 mod payment;
+mod stake;
 
 pub(in crate::replay) const EXEC: &str = "/cosmos.authz.v1beta1.MsgExec";
 const MAX_ACTIONS: usize = 8;
@@ -57,6 +62,32 @@ fn load_grant(
     Ok((key, grant))
 }
 
+/// Exhausting a grant can leave other message types at this expiry.
+fn delete_grant(
+    store: &impl Store,
+    changes: &mut Changes,
+    key: Vec<u8>,
+    grant: &Grant,
+    owner: &[u8],
+    delegate: &[u8],
+    url: &str,
+) -> Result<()> {
+    if let Some(expires) = &grant.expiration {
+        let queue = grants::authorization_expiry(
+            sortable(expires.seconds, expires.nanos).as_bytes(),
+            &length_prefixed(owner)?,
+            &length_prefixed(delegate)?,
+        );
+        let mut item: GrantQueueItem = decode(&read(store, "authz", &queue)?)?;
+        if grants::remove_from_queue(&mut item.msg_type_urls, url, |_| Ok::<_, anyhow::Error>(()))?
+        {
+            changes.set("authz", queue, item.encode_to_vec());
+        }
+    }
+    changes.remove("authz", key);
+    Ok(())
+}
+
 fn check_generic(grant: &Grant, url: &str) -> Result<()> {
     let permission = grant
         .authorization
@@ -75,6 +106,7 @@ enum Authorized {
     Swap(swaps::Trade),
     Contract(amino::Execute),
     Payment(send::Send),
+    Delegate(MsgDelegate),
     Withdrawal(withdraw::Withdraw),
 }
 
@@ -91,7 +123,7 @@ fn authorize(store: &impl OrderedStore, now: Time, signer: &str, bytes: &[u8]) -
         (1..=MAX_ACTIONS).contains(&request.msgs.len()),
         "invalid delegated message count"
     );
-    // Earlier delegated sends can spend or delete the grant used by later
+    // Earlier messages can spend or delete the grant used by later
     // messages. This overlay stays private until the entire batch succeeds.
     let mut grants = Changes::default();
     let actions = request
@@ -117,6 +149,12 @@ fn authorize(store: &impl OrderedStore, now: Time, signer: &str, bytes: &[u8]) -
                     let owner = balances::address(&msg.sender)?;
                     check_grant(store, now, &owner, &delegate, url)?;
                     Ok(Authorized::Withdrawal(msg))
+                }
+                staking::DELEGATE => {
+                    let msg: MsgDelegate = decode(&child.value)?;
+                    let edits = stake::approve(&grants.overlay(store), now, &delegate, &msg)?;
+                    grants.extend(edits);
+                    Ok(Authorized::Delegate(msg))
                 }
                 send::MSG_SEND => {
                     let msg: send::Send = decode(&child.value)?;
@@ -152,6 +190,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                 Authorized::Swap(trade) => trade.sender(),
                 Authorized::Contract(exec) => &exec.sender,
                 Authorized::Payment(msg) => &msg.from,
+                Authorized::Delegate(msg) => &msg.delegator_address,
                 Authorized::Withdrawal(msg) => &msg.sender,
             };
             crate::replay::restrictions::check_signer(self.header, &balances::address(owner)?)?;
@@ -165,6 +204,17 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                     &self.changes.overlay(self.store),
                     self.header.time,
                     &msg.sender,
+                    msg,
+                    &mut writes,
+                )?;
+                self.changes.extend(writes);
+                Ok(result)
+            }
+            Authorized::Delegate(msg) => {
+                let mut writes = Changes::default();
+                let result = staking::authorized(
+                    &self.changes.overlay(self.store),
+                    self.header.height,
                     msg,
                     &mut writes,
                 )?;
@@ -187,6 +237,9 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod stake_tests;
 
 #[cfg(test)]
 mod send_tests;

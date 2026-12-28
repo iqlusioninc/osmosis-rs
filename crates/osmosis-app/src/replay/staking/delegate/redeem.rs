@@ -110,9 +110,9 @@ pub(in crate::replay) fn redelegate(
     changes: &mut Changes,
 ) -> Result<Vec<u8>> {
     let msg: MsgBeginRedelegate = decode(bytes)?;
-    let (value, params) = request(store, sender, &msg.delegator_address, msg.amount)?;
-    let source = Position::load(store, sender, &msg.validator_src_address)?;
-    let target = Position::load(store, sender, &msg.validator_dst_address)?;
+    let (value, params) = request(store, sender.into(), &msg.delegator_address, msg.amount)?;
+    let source = Position::load(store, sender.into(), &msg.validator_src_address)?;
+    let target = Position::load(store, sender.into(), &msg.validator_dst_address)?;
     ensure!(
         source.validator.status == BondStatus::Unbonded as i32 && source.validator.jailed,
         "expected a jailed unbonded source"
@@ -125,7 +125,7 @@ pub(in crate::replay) fn redelegate(
         &debit.overlay(store),
         &mut credit,
         height,
-        sender,
+        sender.into(),
         &balances::module("not_bonded_tokens_pool"),
         &payout,
     )?;

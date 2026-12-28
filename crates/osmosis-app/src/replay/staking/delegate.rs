@@ -83,6 +83,23 @@ pub(in crate::replay) fn legacy(entry: &crate::replay::Any) -> Result<Value> {
     Ok(json!({"type":name,"value":value}))
 }
 
+/// A signed direct message and a checked grant identify the same
+/// position by its owner. The grantee's fee account is separate.
+#[derive(Clone, Copy)]
+struct Owner<'a> {
+    sender: &'a str,
+    address: &'a [u8],
+}
+
+impl<'a> From<&'a tx::Authenticated> for Owner<'a> {
+    fn from(tx: &'a tx::Authenticated) -> Self {
+        Self {
+            sender: &tx.sender,
+            address: &tx.address,
+        }
+    }
+}
+
 pub(in crate::replay) fn apply(
     store: &impl OrderedStore,
     height: i64,
@@ -91,15 +108,40 @@ pub(in crate::replay) fn apply(
     changes: &mut Changes,
 ) -> Result<Vec<u8>> {
     let msg: MsgDelegate = decode(bytes)?;
-    let (value, _) = request(store, sender, &msg.delegator_address, msg.amount)?;
+    delegate(store, height, sender.into(), &msg, changes)
+}
+
+#[cfg(feature = "wasm")]
+pub(in crate::replay) fn authorized(
+    store: &impl OrderedStore,
+    height: i64,
+    msg: &MsgDelegate,
+    changes: &mut Changes,
+) -> Result<Vec<u8>> {
+    let address = balances::address(&msg.delegator_address)?;
+    let owner = Owner {
+        sender: &msg.delegator_address,
+        address: &address,
+    };
+    delegate(store, height, owner, msg, changes)
+}
+
+fn delegate(
+    store: &impl OrderedStore,
+    height: i64,
+    sender: Owner<'_>,
+    msg: &MsgDelegate,
+    changes: &mut Changes,
+) -> Result<Vec<u8>> {
+    let (value, _) = request(store, sender, &msg.delegator_address, msg.amount.clone())?;
     let stake = Position::load(store, sender, &msg.validator_address)?;
-    stake.bond(store, changes, height, sender, &sender.address, &value)?;
+    stake.bond(store, changes, height, sender, sender.address, &value)?;
     Ok(Vec::new())
 }
 
 fn request(
     store: &impl Store,
-    sender: &tx::Authenticated,
+    sender: Owner<'_>,
     delegator: &str,
     coin: Option<celestia_proto::cosmos::base::v1beta1::Coin>,
 ) -> Result<(Int, Params)> {
@@ -129,7 +171,7 @@ struct Position {
 }
 
 impl Position {
-    fn load(store: &impl Store, sender: &tx::Authenticated, address: &str) -> Result<Self> {
+    fn load(store: &impl Store, sender: Owner<'_>, address: &str) -> Result<Self> {
         let op = operator(address)?;
         let field = length_prefixed(&op)?;
         let validator_key = address_key(keys::VALIDATORS, &field);
@@ -146,7 +188,7 @@ impl Position {
         );
         let keys = keys::delegation_keys(
             crate::SDK_VERSION.store_layout(),
-            &length_prefixed(&sender.address)?,
+            &length_prefixed(sender.address)?,
             &field,
         );
         let held = store
@@ -211,7 +253,7 @@ impl Position {
         store: &impl OrderedStore,
         changes: &mut Changes,
         height: i64,
-        sender: &tx::Authenticated,
+        sender: Owner<'_>,
         from: &[u8],
         value: &Int,
     ) -> Result<()> {
@@ -220,7 +262,7 @@ impl Position {
             "expected a bonded validator"
         );
         let delegator = Delegator {
-            owner: &sender.address,
+            owner: sender.address,
             operator: &self.operator,
             height: u64::try_from(height)?,
         };
@@ -252,7 +294,7 @@ impl Position {
             shares: &bonded.shares,
         };
         delegator.initialize(changes, period, next, &held)?;
-        self.write(changes, &sender.sender, next, &held);
+        self.write(changes, sender.sender, next, &held);
         Ok(())
     }
 }

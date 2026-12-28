@@ -991,11 +991,19 @@ block matched the signed commitments.
 
 With `wasm`, a signed `MsgExec` can dispatch up to eight messages. These can
 be exact-input poolmanager swaps (single or split), single-route GAMM swaps,
-full position withdrawals, Wasm contract executions or native bank sends
-to base accounts. Each sender must be
+full position withdrawals, Wasm contract executions, native bank sends
+to base accounts or delegations from base accounts. Each sender must be
 the signer or have a current grant to that signer for the exact message
-type. Replay supports generic grants and the bank's spend-limited
-`SendAuthorization`. Other authorizations and nested grants stop replay.
+type. Replay supports generic grants, the bank's spend-limited
+`SendAuthorization` and `StakeAuthorization` for `MsgDelegate`. Other
+authorizations and nested grants stop replay.
+
+A staking grant selects validators by allow or deny list. Delegations
+within a batch share the remaining token limit. Spending the last token
+removes the grant and updates its expiry queue. An unlimited grant still
+gets written back. The owner supplies stake and receives rewards, while
+the grantee pays the transaction fee.
+
 The transaction at
 79,255,183 spends the granter's tokens through pools 3497 and 3539. The
 outer response carries the final swap amount of 29,825,957. Full replay
