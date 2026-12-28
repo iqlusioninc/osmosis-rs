@@ -533,3 +533,49 @@ fn capability_index_tracks_its_own_candidate() -> Result<()> {
     assert_eq!(db.transfer_capability_hint(name)?, Some(110_000));
     Ok(())
 }
+
+#[test]
+fn historical_replay_uses_the_selected_roots_and_leaves_the_tip_intact() -> Result<()> {
+    use osmosis_state::Changes;
+
+    let (stream, parent) = fixture()?;
+    let tmp = tempfile::tempdir()?;
+    let dump_dir = tmp.path().join("dump");
+    let dest = tmp.path().join("state");
+    dump(&dump_dir, &stream)?;
+    restore(&dump_dir, 2, &parent.hash, &dest)?;
+    let mut local = Local::open(&dest)?;
+    let key = 8u32.to_be_bytes();
+    let mut writes = Changes::default();
+    writes.remove("bank", key.to_vec());
+    writes.set("poolmanager", vec![7], vec![8]);
+    let next = local.prepare(3, &parent.hash, &writes)?;
+    let expected = next.hash()?;
+    let roots = next.view().roots()?;
+    let tip = next.commit(&expected)?;
+    drop(local);
+
+    let mut local = Local::open(&dest)?;
+    assert!(local.retained(0, &parent.hash).is_err());
+    assert!(local.retained(1, &parent.hash).is_err());
+    assert!(local.retained(2, &tip.hash).is_err());
+    assert!(local.retained(4, &tip.hash).is_err());
+    assert!(local.prepare(3, &parent.hash, &writes).is_err());
+    {
+        let mut old = local.retained(2, &parent.hash)?;
+        assert_eq!(old.view().get("bank", &key)?, Some(vec![42]));
+        let preview = old.preview(&writes)?;
+        assert_eq!(preview.hash()?, expected);
+        assert_eq!(preview.view().roots()?, roots);
+        assert_eq!(preview.view().get("bank", &key)?, None);
+        drop(preview);
+        let no_writes = old.preview(&Changes::default())?;
+        assert_eq!(no_writes.hash()?, parent.hash);
+        assert_eq!(local.commit_id()?, tip);
+    }
+    assert_eq!(local.get("bank", &key)?, None);
+    assert_eq!(local.roots()?, roots);
+    drop(local);
+    assert_eq!(Local::open(&dest)?.commit_id()?, tip);
+    Ok(())
+}

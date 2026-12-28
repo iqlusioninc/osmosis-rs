@@ -60,10 +60,10 @@ enum Command {
     },
     /// Execute finalized blocks and check each resulting root against its signed successor.
     Replay {
-        /// Local database at the trusted height.
+        /// Local database retaining the trusted height. Commits require the latest height.
         #[arg(long)]
         database: PathBuf,
-        /// Persist each block after its results and app hash match.
+        /// Extend the latest state after each block's results and app hash match.
         #[arg(long)]
         commit: bool,
         /// Include each proposed IAVL root on stderr for diagnosis.
@@ -284,22 +284,29 @@ fn run(cli: Cli) -> Result<()> {
             let mut local = Local::open(&database)?;
             let mut current = block;
             for _ in 0..blocks {
+                let height = current.height();
+                let parent = height - 1;
                 let prior = local.commit_id()?;
-                ensure!(
-                    prior.version == current.height() - 1 && prior.hash == current.app_hash(),
-                    "database must match the verified parent state at {}",
-                    current.height() - 1
-                );
+                let retained = if !commit && parent < prior.version {
+                    Some(local.retained(parent, current.app_hash())?)
+                } else {
+                    ensure!(
+                        prior.version == parent && prior.hash == current.app_hash(),
+                        "database must match the verified parent state at {parent}"
+                    );
+                    None
+                };
+                let source = retained.as_ref().map_or(&local, |old| old.view());
                 #[cfg(feature = "wasm")]
                 let transition = osmosis_app::replay::execute_with_contracts(
-                    &local,
+                    source,
                     current.block(),
                     current.previous_validators(),
                     &database,
                 );
                 #[cfg(not(feature = "wasm"))]
                 let transition = osmosis_app::replay::execute(
-                    &local,
+                    source,
                     current.block(),
                     current.previous_validators(),
                 );
@@ -307,24 +314,30 @@ fn run(cli: Cli) -> Result<()> {
                     transition.with_context(|| format!("executing block {}", current.height()))?;
                 let next = follower.advance(&rpc, now())?;
                 transition.check_results(next.previous_results())?;
-                let candidate =
-                    local.prepare(current.height(), current.app_hash(), &transition.changes)?;
-                let hash = candidate.hash()?;
-                if trace_roots {
-                    for (name, root) in candidate.view().roots()? {
-                        eprintln!("{} {name} {}", current.height(), hex::encode_upper(root));
+                let hash = if let Some(mut old) = retained {
+                    let preview = old.preview(&transition.changes)?;
+                    checked_root(
+                        height,
+                        preview.hash()?,
+                        next.app_hash(),
+                        preview.view(),
+                        trace_roots,
+                    )?
+                } else {
+                    let candidate =
+                        local.prepare(height, current.app_hash(), &transition.changes)?;
+                    let hash = checked_root(
+                        height,
+                        candidate.hash()?,
+                        next.app_hash(),
+                        candidate.view(),
+                        trace_roots,
+                    )?;
+                    if commit {
+                        candidate.commit(next.app_hash())?;
                     }
-                }
-                ensure!(
-                    hash == next.app_hash(),
-                    "app hash mismatch at {}: computed {}, expected {}",
-                    current.height(),
-                    hex::encode_upper(hash),
-                    hex::encode_upper(next.app_hash())
-                );
-                if commit {
-                    candidate.commit(next.app_hash())?;
-                }
+                    hash
+                };
                 let mut report = summary(&current);
                 report["parent_app_hash"] = json!(hex::encode_upper(current.app_hash()));
                 report["app_hash"] = json!(hex::encode_upper(hash));
@@ -338,6 +351,27 @@ fn run(cli: Cli) -> Result<()> {
         command => return query(&state, command, result),
     }
     Ok(())
+}
+
+fn checked_root(
+    height: i64,
+    hash: [u8; 32],
+    expected: &[u8],
+    proposed: &impl View,
+    trace_roots: bool,
+) -> Result<[u8; 32]> {
+    if trace_roots {
+        for (name, root) in proposed.roots()? {
+            eprintln!("{height} {name} {}", hex::encode_upper(root));
+        }
+    }
+    ensure!(
+        hash == expected,
+        "app hash mismatch at {height}: computed {}, expected {}",
+        hex::encode_upper(hash),
+        hex::encode_upper(expected)
+    );
+    Ok(hash)
 }
 
 fn query(state: &impl View, command: Command, mut result: Value) -> Result<()> {

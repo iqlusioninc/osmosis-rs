@@ -6,7 +6,7 @@ mod local;
 mod restore;
 
 pub use capabilities::MAX_OWNER_BYTES;
-pub use changes::{Candidate, Changes, Overlay};
+pub use changes::{Candidate, Changes, Overlay, Preview, Retained};
 pub use local::Local;
 pub use restore::{Restored, read_contract, restore};
 
