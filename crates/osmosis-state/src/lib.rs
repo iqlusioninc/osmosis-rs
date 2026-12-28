@@ -76,6 +76,12 @@ pub trait OrderedStore: Store {
         Ok(next.filter(|row| row.key.as_slice() < end))
     }
 
+    /// First record at or above a lower bound, without an upper bound.
+    /// Only a local ordered view can continue beyond an erased leaf.
+    fn first_at_or_after(&self, _store: &str, _start: &[u8]) -> anyhow::Result<Option<Leaf>> {
+        anyhow::bail!("unbounded iteration requires a local database")
+    }
+
     /// Return both neighbors of an absent key. Reject a present key.
     fn neighbors(&self, store: &str, key: &[u8]) -> anyhow::Result<Neighbors>;
 }

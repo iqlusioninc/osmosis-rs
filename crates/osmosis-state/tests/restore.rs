@@ -381,7 +381,7 @@ fn candidate_isolated_until_verified_and_survives_reopen() -> Result<()> {
 }
 
 #[test]
-fn neighbor_reads_see_replacements_and_reject_changed_boundaries() -> Result<()> {
+fn neighbor_reads_see_local_insertions_and_reject_present_keys() -> Result<()> {
     use osmosis_state::Changes;
     let (stream, commit) = fixture()?;
     let tmp = tempfile::tempdir()?;
@@ -410,11 +410,16 @@ fn neighbor_reads_see_replacements_and_reject_changed_boundaries() -> Result<()>
         child.set("bank", probe.clone(), vec![1]);
         assert!(child.overlay(&view).neighbors("bank", &probe).is_err());
         let mut child = Changes::default();
-        child.set("bank", [probe.as_slice(), &[1]].concat(), vec![2]);
-        assert!(child.overlay(&view).neighbors("bank", &probe).is_err());
+        let inside = [probe.as_slice(), &[1]].concat();
+        child.set("bank", inside.clone(), vec![2]);
+        let gap = child.overlay(&view).neighbors("bank", &probe)?;
+        assert_eq!(gap.right.context("inserted neighbor")?.key, inside);
     }
     pending.remove("bank", 11u32.to_be_bytes().to_vec());
-    assert!(pending.overlay(&parent).neighbors("bank", &probe).is_err());
+    let next = pending.overlay(&parent).neighbors("bank", &probe)?;
+    let right = next.right.context("next undeleted neighbor")?;
+    assert_eq!(right.key, 12u32.to_be_bytes());
+    assert_eq!(right.value, vec![77]);
     assert_eq!(
         pending.overlay(&parent).get("bank", &11u32.to_be_bytes())?,
         None
@@ -577,5 +582,74 @@ fn historical_replay_uses_the_selected_roots_and_leaves_the_tip_intact() -> Resu
     assert_eq!(local.roots()?, roots);
     drop(local);
     assert_eq!(Local::open(&dest)?.commit_id()?, tip);
+    Ok(())
+}
+
+// A local transition can delete a tick and insert a new one before a
+// later message reads the same pool. Compare the stacked views with
+// the IAVL tree obtained by applying the merged changes.
+#[test]
+fn neighbor_reads_match_the_working_tree_across_deletions() -> Result<()> {
+    use osmosis_state::{Changes, OrderedStore, Store};
+    let (stream, commit) = fixture()?;
+    let tmp = tempfile::tempdir()?;
+    let (dir, dest) = (tmp.path().join("dump"), tmp.path().join("state"));
+    dump(&dir, &stream)?;
+    restore(&dir, 2, &commit.hash, &dest)?;
+    let parent = Local::open(&dest)?;
+    let mut combined = Changes::default();
+    let mut outer = Changes::default();
+    let mut inner = Changes::default();
+    for edits in [&mut outer, &mut combined] {
+        for i in [9u32, 10, 11, 13, 14] {
+            edits.remove("bank", i.to_be_bytes().into());
+        }
+        edits.set("bank", 8u32.to_be_bytes().into(), vec![81]);
+        edits.set("bank", vec![255; 5], vec![1]);
+    }
+    let probe = [&10u32.to_be_bytes()[..], &[0]].concat();
+    for edits in [&mut inner, &mut combined] {
+        edits.remove("bank", 12u32.to_be_bytes().into());
+        edits.remove("bank", vec![255; 5]);
+        edits.set("bank", [probe.as_slice(), &[0]].concat(), vec![]);
+        edits.set("bank", vec![255; 7], vec![2]);
+    }
+    let base = outer.overlay(&parent);
+    let view = inner.overlay(&base);
+    let probes = [
+        probe,
+        11u32.to_be_bytes().into(),
+        12u32.to_be_bytes().into(),
+        vec![0],
+        vec![255; 5],
+        vec![255; 8],
+    ];
+    let mut actual = Vec::new();
+    for key in &probes {
+        actual.push(view.neighbors("bank", key)?);
+    }
+    let mut parent = parent;
+    let candidate = parent.prepare(3, &commit.hash, &combined)?;
+    for (key, gap) in probes.into_iter().zip(actual) {
+        assert_eq!(gap, candidate.view().neighbors("bank", &key)?, "{key:?}");
+    }
+
+    // An absence proof alone cannot provide the record beyond a
+    // removed neighbor. Keep the verified point-proof path strict.
+    struct GapOnly<'a>(&'a Local);
+    impl Store for GapOnly<'_> {
+        fn get(&self, name: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            self.0.get(name, key)
+        }
+    }
+    impl OrderedStore for GapOnly<'_> {
+        fn neighbors(&self, name: &str, key: &[u8]) -> Result<osmosis_state::Neighbors> {
+            self.0.neighbors(name, key)
+        }
+    }
+    drop(candidate);
+    let gap = GapOnly(&parent);
+    let key = [&10u32.to_be_bytes()[..], &[0]].concat();
+    assert!(outer.overlay(&gap).neighbors("bank", &key).is_err());
     Ok(())
 }

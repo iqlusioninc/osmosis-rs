@@ -247,25 +247,34 @@ impl<S: Store + ?Sized> Store for Overlay<'_, S> {
     }
 }
 
-impl<S: OrderedStore + ?Sized> OrderedStore for Overlay<'_, S> {
-    fn first_in_range(
+impl<S: OrderedStore + ?Sized> Overlay<'_, S> {
+    // Merge the nearest parent and pending records in the same interval.
+    // A missing upper bound includes every possible extension of a key.
+    fn scan(
         &self,
         store: &str,
         start: &[u8],
-        end: &[u8],
+        end: Option<&[u8]>,
         reverse: bool,
     ) -> Result<Option<Leaf>> {
+        use std::ops::Bound::{Excluded, Included, Unbounded};
+
+        let first = |start: &[u8], end: Option<&[u8]>| match end {
+            Some(limit) => self.parent.first_in_range(store, start, limit, reverse),
+            None => self.parent.first_at_or_after(store, start),
+        };
         let Some(writes) = self.changes.0.get(store) else {
-            return self.parent.first_in_range(store, start, end, reverse);
+            return first(start, end);
         };
         let mut start = start.to_vec();
-        let mut end = end.to_vec();
+        let mut end = end.map(<[u8]>::to_vec);
         for _ in 0..=writes.len() {
-            if start >= end {
+            if end.as_ref().is_some_and(|limit| &start >= limit) {
                 return Ok(None);
             }
-            let base = self.parent.first_in_range(store, &start, &end, reverse)?;
-            let mut pending = writes.range(start.clone()..end.clone());
+            let base = first(&start, end.as_deref())?;
+            let upper = end.as_deref().map_or(Unbounded, Excluded);
+            let mut pending = writes.range::<[u8], _>((Included(start.as_slice()), upper));
             let Some((key, value)) = (if reverse {
                 pending.next_back()
             } else {
@@ -291,7 +300,7 @@ impl<S: OrderedStore + ?Sized> OrderedStore for Overlay<'_, S> {
             // A deleted key masks its parent entry. Skip it even if the
             // deletion did not have a matching key in the parent.
             if reverse {
-                end.clone_from(key);
+                end = Some(key.clone());
             } else {
                 start.clone_from(key);
                 start.push(0);
@@ -300,35 +309,66 @@ impl<S: OrderedStore + ?Sized> OrderedStore for Overlay<'_, S> {
         anyhow::bail!("ordered scan failed to advance")
     }
 
+    // A single non-membership proof cannot establish both neighbors
+    // once a boundary changes. Re-seek on a backend with ordered scans.
+    fn edited_neighbors(&self, store: &str, key: &[u8]) -> Result<Neighbors> {
+        ensure!(!key.is_empty(), "expected a nonempty key");
+        let left = self.first_in_range(store, &[], key, true)?;
+        // The first strictly greater byte string is key followed by 0.
+        let mut next = key.to_vec();
+        next.push(0);
+        let right = self.first_at_or_after(store, &next)?;
+        Ok(Neighbors { left, right })
+    }
+}
+
+impl<S: OrderedStore + ?Sized> OrderedStore for Overlay<'_, S> {
+    fn first_in_range(
+        &self,
+        store: &str,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+    ) -> Result<Option<Leaf>> {
+        self.scan(store, start, Some(end), reverse)
+    }
+
+    fn first_at_or_after(&self, store: &str, start: &[u8]) -> Result<Option<Leaf>> {
+        self.scan(store, start, None, false)
+    }
+
     fn neighbors(&self, store: &str, key: &[u8]) -> Result<Neighbors> {
         use std::ops::Bound::{Excluded, Unbounded};
 
+        let Some(pending) = self.changes.0.get(store) else {
+            return self.parent.neighbors(store, key);
+        };
+        if let Some(value) = pending.get(key) {
+            ensure!(value.is_none(), "expected an absent key");
+            return self.edited_neighbors(store, key);
+        }
         let mut gap = self.parent.neighbors(store, key)?;
-        if let Some(pending) = self.changes.0.get(store) {
-            let left = gap.left.as_ref().map(|leaf| leaf.key.as_slice());
-            let right = gap.right.as_ref().map(|leaf| leaf.key.as_slice());
-            ensure!(
-                left.is_none_or(|k| k < key) && right.is_none_or(|k| k > key),
-                "invalid parent gap"
-            );
-            let interior = (
-                left.map_or(Unbounded, Excluded),
-                right.map_or(Unbounded, Excluded),
-            );
-            ensure!(
-                pending.range::<[u8], _>(interior).next().is_none(),
-                "pending writes overlap the requested gap"
-            );
-            // Crossing a tick changes its reward trackers. A later swap
-            // can reuse the proven adjacent keys but must see those writes.
-            // Removing a neighbor would require a new proof beyond it.
-            for leaf in [&mut gap.left, &mut gap.right].into_iter().flatten() {
-                if let Some(update) = pending.get(&leaf.key) {
-                    let Some(bytes) = update else {
-                        anyhow::bail!("pending deletion invalidates neighbor proof");
-                    };
-                    leaf.value.clone_from(bytes);
-                }
+        let left = gap.left.as_ref().map(|leaf| leaf.key.as_slice());
+        let right = gap.right.as_ref().map(|leaf| leaf.key.as_slice());
+        ensure!(
+            left.is_none_or(|k| k < key) && right.is_none_or(|k| k > key),
+            "invalid parent gap"
+        );
+        let interior = (
+            left.map_or(Unbounded, Excluded),
+            right.map_or(Unbounded, Excluded),
+        );
+        if pending.range::<[u8], _>(interior).next().is_some() {
+            return self.edited_neighbors(store, key);
+        }
+        // Crossing a tick changes its trackers without moving the
+        // boundary. Reuse the proven keys for value-only changes.
+        for leaf in [&mut gap.left, &mut gap.right].into_iter().flatten() {
+            if let Some(update) = pending.get(&leaf.key) {
+                let Some(bytes) = update else {
+                    return self.edited_neighbors(store, key);
+                };
+                leaf.value.clone_from(bytes);
             }
         }
         Ok(gap)
