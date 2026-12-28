@@ -3,11 +3,17 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 
 	"cosmossdk.io/math"
 	"github.com/cosmos/cosmos-sdk/codec"
+	"github.com/cosmos/cosmos-sdk/codec/testutil"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	signing "github.com/cosmos/cosmos-sdk/types/tx/signing"
+	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
+	"github.com/cosmos/cosmos-sdk/x/auth/tx"
 	"github.com/cosmos/gogoproto/proto"
 	cl "github.com/osmosis-labs/osmosis/v33/x/concentrated-liquidity/types"
 	gamm "github.com/osmosis-labs/osmosis/v33/x/gamm/types"
@@ -15,10 +21,13 @@ import (
 )
 
 func main() {
-	cdc := codec.NewLegacyAmino()
-	gamm.RegisterLegacyAminoCodec(cdc)
-	pm.RegisterLegacyAminoCodec(cdc)
-	cl.RegisterCodec(cdc)
+	// Mirror app/params.MakeEncodingConfig. The legacy Amino sign mode
+	// uses the protobuf descriptors and can differ from LegacyAmino JSON.
+	registry := testutil.CodecOptions{AccAddressPrefix: "osmo", ValAddressPrefix: "osmovaloper"}.NewInterfaceRegistry()
+	gamm.RegisterInterfaces(registry)
+	pm.RegisterInterfaces(registry)
+	cl.RegisterInterfaces(registry)
+	cfg := tx.NewTxConfig(codec.NewProtoCodec(registry), tx.DefaultSignModes)
 	const sender = "osmo1mc36ksav9622w3taareeeqsqzp348rysk4e507"
 	input := sdk.NewInt64Coin("uosmo", 123)
 	output := sdk.NewInt64Coin("uatom", 456)
@@ -43,12 +52,36 @@ func main() {
 		&pm.MsgSplitRouteSwapExactAmountOut{Sender: sender, Routes: pathsOut, TokenOutDenom: output.Denom, TokenInMaxAmount: cap},
 		&cl.MsgWithdrawPosition{Sender: sender, PositionId: 15545153, LiquidityAmount: math.LegacyMustNewDecFromStr("199645509594559.299129470850801410")},
 		&cl.MsgWithdrawPosition{Sender: sender, PositionId: 9007199254740993, LiquidityAmount: math.LegacyNewDec(5)},
+		&cl.MsgWithdrawPosition{Sender: "osmo1sftalsx2jnnpn6az2zm989x68haenu49myd0g2", PositionId: 15546072, LiquidityAmount: math.LegacyMustNewDecFromStr("2031501294.112636287704667005")},
+		&cl.MsgAddToPosition{Sender: sender, PositionId: 15545153, Amount0: cap, Amount1: math.NewInt(7), TokenMinAmount0: minimum, TokenMinAmount1: math.ZeroInt()},
+		&cl.MsgCollectSpreadRewards{Sender: sender, PositionIds: []uint64{1, 9007199254740993}},
 	} {
 		wire, err := proto.Marshal(msg)
 		if err != nil {
 			panic(err)
 		}
-		formatted := sdk.MustSortJSON(cdc.MustMarshalJSON(msg))
+		builder := cfg.NewTxBuilder()
+		if err := builder.SetMsgs(msg); err != nil {
+			panic(err)
+		}
+		address := sender
+		if withdrawal, ok := msg.(*cl.MsgWithdrawPosition); ok {
+			address = withdrawal.Sender
+		}
+		doc, err := authsigning.GetSignBytesAdapter(context.Background(), cfg.SignModeHandler(), signing.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, authsigning.SignerData{Address: address, ChainID: "osmosis-1"}, builder.GetTx())
+		if err != nil {
+			panic(err)
+		}
+		var fields struct {
+			Messages []json.RawMessage `json:"msgs"`
+		}
+		if err := json.Unmarshal(doc, &fields); err != nil {
+			panic(err)
+		}
+		if len(fields.Messages) != 1 {
+			panic("expected one signed message")
+		}
+		formatted := fields.Messages[0]
 		fmt.Printf("/%s\t%x\t%s\n", proto.MessageName(msg), wire, formatted)
 	}
 }

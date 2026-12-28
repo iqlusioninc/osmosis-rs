@@ -36,7 +36,9 @@ pub(in crate::replay) fn legacy(bytes: &[u8]) -> Result<serde_json::Value> {
         "value": {
             "position_id": msg.id.to_string(),
             "sender": msg.sender,
-            "liquidity_amount": decimal(&msg.liquidity)?.to_string(),
+            // v33's aminojson handler sees a protobuf string with a Go
+            // customtype. It signs the scaled integer from the wire.
+            "liquidity_amount": decimal(&msg.liquidity)?.as_scaled().to_string(),
         }
     }))
 }

@@ -474,9 +474,12 @@ two-hop swap from block 79,255,089 checks the Amino name, memo and
 timeout height. Its fee balance is modeled in the test.
 The second transaction in 79,257,963 binds the minimum output of a
 split route. Replay matched both receipts and 124 writes for that block.
-The v33 Go codec supplies eight signing examples covering GAMM and
-poolmanager swaps in both directions, both poolmanager split routes and
-two concentrated liquidity withdrawals. To compare them, put an Osmosis v33.0.0 checkout in `../osmosis` and run
+The v33 Go transaction signing handler supplies eleven examples covering
+GAMM and poolmanager swaps, split routes, concentrated liquidity withdrawals,
+adding to a position and collecting spread rewards. At 79,259,145 the signed
+withdrawal uses the scaled integer string for liquidity. The handler reads
+that string from the protobuf field. To compare the fixtures, put an Osmosis
+v33.0.0 checkout in `../osmosis` and run
 
 ```sh
 root=$PWD
