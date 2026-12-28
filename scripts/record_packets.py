@@ -51,11 +51,45 @@ def capture(height, block_hash, owner, channel, conn, client, proof_height, sequ
         inputs.append(("transfer", b"params"))
         inputs.append(("transfer", b"\x02" + hashlib.sha256(b"transfer/channel-750/uusdc").digest()))
     writes = list(packet_keys(channel, sequence, receive))
+    before = record.state_entries(inputs + writes, height - 1)
+    if not receive and any(store == "hooks-for-ibc" and raw is None for store, _, raw in before):
+        # No ibc_callback was registered. The hook key remains absent.
+        writes = [item for item in writes if item[0] != "hooks-for-ibc"]
     return {
         "height": height,
         "time": [int(seconds), int(fraction.ljust(9, "0"))],
         "transaction": base64.b64decode(tx, validate=True).hex(),
-        "before": record.state_entries(inputs + writes, height - 1) + record.state_entries(updates, height),
+        "before": before + record.state_entries(updates, height),
+        "expected": record.state_entries(writes, height),
+    }
+
+
+def fee_case():
+    """Ante state for the public transfer acknowledged at 79,255,436."""
+    height = 79_255_430
+    block = record.fetch(f"/block?height={height}")
+    if block["block_id"]["hash"] != "3FD60280EDC1A102C14945F15AB07647C9F76E69DBC2EF39E62D5DD9680523C8":
+        raise ValueError(f"wrong block at height {height}")
+    tx, = block["block"]["data"]["txs"]
+    iso, fraction = block["block"]["header"]["time"].removesuffix("Z").split(".")
+    seconds = datetime.datetime.fromisoformat(iso + "+00:00").timestamp()
+    payer = bytes.fromhex("dd1fc035a3bced262913ed2fa219d79c0f8bf063")
+    collector = hashlib.sha256(b"non_native_fee_collector").digest()[:20]
+    denom = b"ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2"
+    inputs = [("txfees", b"base_denom"), ("txfees", b"fee_tokens" + denom)]
+    writes = [
+        ("acc", b"\x01" + payer),
+        ("acc", b"accountNumber" + (1_321_549).to_bytes(8, "big")),
+        ("wasm", b"\x08"),
+    ]
+    for address in (payer, collector):
+        writes.append(("bank", b"\x02\x14" + address + denom))
+        writes.append(("bank", b"\x03" + denom + b"\x00\x14" + address))
+    return {
+        "height": height,
+        "time": [int(seconds), int(fraction.ljust(9, "0"))],
+        "transaction": base64.b64decode(tx, validate=True).hex(),
+        "before": record.state_entries(inputs + writes, height - 1),
         "expected": record.state_entries(writes, height),
     }
 
@@ -68,6 +102,8 @@ def cases():
                 124, 122, 1298, 1703, "1-197849583", 804_955, 0),
         capture(79_255_125, "B9E236816632662D67A73FB72415B7EA295655676A6CF618892AEC6DC3D98FA7",
                 2, 0, 1, 1, "4-34526494", 4_667_860, 0),
+        capture(79_255_436, "24732823D7F9E1026AA914958A354456434A5952C89FAEAC83C0B3A3338DDD35",
+                124, 122, 1298, 1703, "1-197850035", 804_956, 0),
     ]
 
 
@@ -76,3 +112,4 @@ if __name__ == "__main__":
         sys.exit("Usage: python3 scripts/record_packets.py HTTPS_RPC_URL")
     dest = record.ROOT / "crates/osmosis-app/tests/fixtures/packets-v33.json"
     dest.write_text(json.dumps(cases(), indent=2) + "\n")
+    dest.with_name("fee-79255430.json").write_text(json.dumps(fee_case(), indent=2) + "\n")

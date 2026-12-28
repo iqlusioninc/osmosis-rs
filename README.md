@@ -273,7 +273,10 @@ described below. Misbehaviour and client upgrades are outside this subset.
 
 Replay supports empty blocks and up to 64
 single-signer transactions of at most 128 KiB each. Each transaction must
-use secp256k1 signing, native fees and up to eight ordered messages.
+use secp256k1 signing and up to eight ordered messages. Fees may use
+uosmo or a single registered fee token. Replay verifies the registration
+before paying the non-native fee collector in the original denomination.
+Epoch conversion is outside this path.
 Replay supports direct signatures and legacy Amino signatures for
 withdrawals, single-route exact-input swaps and ICS-20 transfers.
 The shared `cosmos-sdk-signing` crate writes the outer sign document.
@@ -382,9 +385,16 @@ the packet commitment against the updated Tendermint client root using
 the shared SDK proof verifier, mints the voucher for the sender's local
 intermediary and runs the synchronous Wasm hook. A new intermediary
 gets a base account. The hook must return no data. Replay also supports
-successful acknowledgements for transfers with a local Wasm callback.
+successful acknowledgements with or without a local Wasm callback.
 It verifies the remote acknowledgement and local packet commitment
-before deleting the commitment and dispatching the callback.
+before deleting the commitment. A registered callback receives the original
+acknowledgement. A remote memo up to 4 KiB without a top-level
+`ibc_callback` keeps its bytes. Local callback metadata is limited to 256 bytes.
+
+The transfer to Injective at 79,255,430 uses 323 units of a registered
+ATOM voucher for fees. Its offline test checks all seven ante writes. At
+79,255,436 a Wasm acknowledgement returns for packet 804,956. The test
+checks the original remote memo and a single commitment deletion.
 
 The packet fixtures cover a Noble receive at 79,255,119 and Injective and
 Cosmos Hub acknowledgements at 79,255,124 and 79,255,125. They use the
