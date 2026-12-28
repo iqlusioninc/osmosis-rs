@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, ensure};
-use gaia_verify::state;
+use cosmos_sdk_query as state;
 use osmosis_state::{Leaf, Neighbors, OrderedStore, Store, View};
 use prost::Message as _;
 
