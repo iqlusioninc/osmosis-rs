@@ -335,3 +335,48 @@ fn bank_supply_checks_the_commitment_for_issued_and_missing_denominations() -> R
     assert!(bank::supply(&State::new(&rpc, &block), "uosmo").is_err());
     Ok(())
 }
+
+#[test]
+fn replay_uses_only_the_rpc_data_needed_for_the_signed_transition() -> Result<()> {
+    use std::cell::RefCell;
+
+    let rpc = Recorded::load()?;
+    let paths = RefCell::new(Vec::new());
+    let counted = |path: &str| {
+        paths.borrow_mut().push(path.to_owned());
+        rpc.get(path)
+    };
+    let mut full = rpc.start()?;
+    let mut replay =
+        Follower::for_replay(&counted, HEIGHT, &hex::decode(TRUSTED)?, Config::default())?;
+    for _ in 0..2 {
+        let expected = full.advance(&rpc, NOW)?;
+        let checked = replay.advance(&counted, NOW)?;
+        assert_eq!(checked.hash, expected.hash);
+        assert_eq!(checked.app_hash(), expected.app_hash());
+        assert_eq!(checked.block(), expected.block());
+        assert_eq!(
+            checked.previous_validators().hash(),
+            expected.previous_validators().hash()
+        );
+        // record_chain retains exactly the signed fields.
+        assert_eq!(checked.previous_results(), expected.previous_results());
+    }
+    let paths = paths.into_inner();
+    assert_eq!(paths.len(), 8);
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|p| p.starts_with("/validators?"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        paths
+            .iter()
+            .filter(|p| p.starts_with("/block_results?"))
+            .collect::<Vec<_>>(),
+        ["/block_results?height=79256001"]
+    );
+    Ok(())
+}
