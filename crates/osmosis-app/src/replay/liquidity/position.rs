@@ -1,0 +1,248 @@
+//! v33 MsgAddToPosition closes the old position and opens a new one
+//! in the same range. The recorded deltas for withdrawal are negative,
+//! even though the bank sends positive amounts back to the owner.
+
+mod accumulators;
+
+use anyhow::{Context as _, Result, ensure};
+use ctypes::Time;
+use osmosis_state::{Changes, OrderedStore, Store};
+use prost::Message;
+
+use super::{STORE, decimal};
+use crate::concentrated::Range;
+use crate::fees::{self, Int};
+use crate::pools::Concentrated;
+use crate::replay::{amount, balances, decode, read, swaps, tx};
+
+const NEXT_ID: &[u8] = &[7];
+pub(in crate::replay) const ADD: &str = "/osmosis.concentratedliquidity.v1beta1.MsgAddToPosition";
+
+#[derive(Clone, Message)]
+struct Add {
+    #[prost(uint64, tag = "1")]
+    id: u64,
+    #[prost(string, tag = "2")]
+    sender: String,
+    #[prost(bytes, tag = "3")]
+    amount0: Vec<u8>,
+    #[prost(bytes, tag = "4")]
+    amount1: Vec<u8>,
+    #[prost(bytes, tag = "5")]
+    minimum0: Vec<u8>,
+    #[prost(bytes, tag = "6")]
+    minimum1: Vec<u8>,
+}
+
+#[derive(Clone, Message)]
+struct Response {
+    #[prost(uint64, tag = "1")]
+    id: u64,
+    #[prost(bytes, tag = "2")]
+    amount0: Vec<u8>,
+    #[prost(bytes, tag = "3")]
+    amount1: Vec<u8>,
+}
+
+#[derive(Clone, Message)]
+struct Position {
+    #[prost(uint64, tag = "1")]
+    id: u64,
+    #[prost(string, tag = "2")]
+    owner: String,
+    #[prost(uint64, tag = "3")]
+    pool: u64,
+    #[prost(int64, tag = "4")]
+    lower: i64,
+    #[prost(int64, tag = "5")]
+    upper: i64,
+    #[prost(bytes, tag = "6")]
+    joined: Vec<u8>,
+    #[prost(bytes, tag = "7")]
+    liquidity: Vec<u8>,
+}
+
+pub(in crate::replay) fn legacy(bytes: &[u8]) -> Result<serde_json::Value> {
+    let msg: Add = decode(bytes)?;
+    Ok(serde_json::json!({
+        "type": "osmosis/cl-add-to-position",
+        "value": {
+            "position_id": msg.id.to_string(),
+            "sender": msg.sender,
+            "amount0": amount(&msg.amount0)?.to_string(),
+            "amount1": amount(&msg.amount1)?.to_string(),
+            "token_min_amount0": amount(&msg.minimum0)?.to_string(),
+            "token_min_amount1": amount(&msg.minimum1)?.to_string(),
+        }
+    }))
+}
+
+struct Keys {
+    position: Vec<u8>,
+    owner: Vec<u8>,
+    pool: Vec<u8>,
+}
+
+impl Keys {
+    fn unlocked(store: &impl Store, owner: &[u8], pool: u64, id: u64) -> Result<Self> {
+        ensure!(
+            store.get(STORE, format!("\x0d{id}").as_bytes())?.is_none(),
+            "locked position"
+        );
+        Ok(Self {
+            position: format!("\x08{id}").into_bytes(),
+            owner: format!("\x02|{}|{pool}|{id}", hex::encode(owner)).into_bytes(),
+            pool: [&[9][..], &pool.to_be_bytes(), b"|", &id.to_be_bytes()].concat(),
+        })
+    }
+
+    fn replace(self, changes: &mut Changes, new: Self, value: &Position) {
+        for key in [self.position, self.owner, self.pool] {
+            changes.remove(STORE, key);
+        }
+        changes.set(STORE, new.position, value.encode_to_vec());
+        changes.set(STORE, new.owner, vec![1]);
+        changes.set(STORE, new.pool, vec![1]);
+    }
+}
+
+fn check_pool(store: &impl OrderedStore, position: &Position) -> Result<()> {
+    let pool = position.pool;
+    let hooks = format!("\x14{pool}|");
+    ensure!(
+        !store
+            .neighbors(STORE, hooks.as_bytes())?
+            .right
+            .is_some_and(|row| row.key.starts_with(hooks.as_bytes())),
+        "contract hooks on positions unsupported"
+    );
+    // Look past our own index if it is first. Removing the last position
+    // would uninitialize the pool and cannot be followed by an addition.
+    let mut seek = [&[9][..], &pool.to_be_bytes()].concat();
+    for _ in 0..2 {
+        let row = store
+            .neighbors(STORE, &seek)?
+            .right
+            .context("missing position index")?;
+        let key = &row.key;
+        ensure!(
+            key.len() == 18 && key[..9] == seek[..9] && key[9] == b'|' && row.value == [1],
+            "cannot add to last position"
+        );
+        if key[10..] != position.id.to_be_bytes() {
+            return Ok(());
+        }
+        seek = row.key;
+        seek.push(0);
+    }
+    anyhow::bail!("missing other pool position")
+}
+
+fn load(store: &impl OrderedStore, tx: &tx::Authenticated, id: u64) -> Result<(Position, Keys)> {
+    let position: Position = decode(&read(store, STORE, format!("\x08{id}").as_bytes())?)?;
+    ensure!(
+        position.id == id && id != 0 && position.pool != 0,
+        "invalid position ID"
+    );
+    ensure!(position.owner == tx.sender, "sender does not own position");
+    let keys = Keys::unlocked(store, &tx.address, position.pool, id)?;
+    ensure!(
+        read(store, STORE, &keys.owner)? == [1],
+        "missing position owner"
+    );
+    ensure!(
+        read(store, STORE, &keys.pool)? == [1],
+        "missing pool position"
+    );
+    check_pool(store, &position)?;
+    Ok((position, keys))
+}
+
+fn created(store: &impl Store, addr: &[u8], old: &Position) -> Result<(u64, Keys)> {
+    let id: u64 = decode(&read(store, STORE, NEXT_ID)?)?;
+    ensure!(id > old.id && id < u64::MAX, "invalid next position ID");
+    let new = Keys::unlocked(store, addr, old.pool, id)?;
+    for key in [&new.position, &new.pool, &new.owner] {
+        ensure!(
+            store.get(STORE, key)?.is_none(),
+            "position index already exists"
+        );
+    }
+    Ok((id, new))
+}
+
+pub(in crate::replay) fn apply(
+    store: &impl OrderedStore,
+    now: Time,
+    tx: &tx::Authenticated,
+    bytes: &[u8],
+    changes: &mut Changes,
+) -> Result<Vec<u8>> {
+    let msg: Add = decode(bytes)?;
+    ensure!(msg.sender == tx.sender, "liquidity signer mismatch");
+    let (position, prior) = load(store, tx, msg.id)?;
+    let (next, new) = created(store, &tx.address, &position)?;
+    let pool_key = format!("\x03{}", position.pool).into_bytes();
+    let mut pool: Concentrated = decode(&read(store, STORE, &pool_key)?)?;
+    ensure!(
+        pool.id == position.pool && pool.token0 != pool.token1,
+        "invalid concentrated pool"
+    );
+    let range = Range::active(&pool, position.lower, position.upper)?;
+    let old = decimal(&position.liquidity)?;
+    let withdrawn = range.withdraw(&old)?;
+    let deposits = [amount(&msg.amount0)?, amount(&msg.amount1)?];
+    ensure!(deposits.iter().any(Int::is_positive), "no added tokens");
+    let desired = [
+        withdrawn[0].checked_add(&deposits[0])?,
+        withdrawn[1].checked_add(&deposits[1])?,
+    ];
+    let (fresh, paid) = range.deposit(&desired)?;
+    ensure!(
+        paid[0] >= withdrawn[0].checked_add(&amount(&msg.minimum0)?)?,
+        "token0 minimum"
+    );
+    ensure!(
+        paid[1] >= withdrawn[1].checked_add(&amount(&msg.minimum1)?)?,
+        "token1 minimum"
+    );
+
+    let new_position = Position {
+        id: next,
+        joined: now.to_proto().encode_to_vec(),
+        liquidity: fresh.marshal(),
+        ..position.clone()
+    };
+    let liquidity = decimal(pool.current_tick_liquidity.as_bytes())?;
+    ensure!(liquidity >= old, "position exceeds active liquidity");
+    accumulators::replace(store, changes, &pool, now, &position, &new_position)?;
+    let owner = &tx.address;
+    let address = balances::address(&pool.address)?;
+    for (i, denom) in [&pool.token0, &pool.token1].into_iter().enumerate() {
+        fees::validate_denom(denom)?;
+        balances::transfer(store, changes, &address, owner, denom, &withdrawn[i])?;
+        balances::transfer(store, changes, owner, &address, denom, &paid[i])?;
+        // v33 WithdrawPosition adds only *positive* deltas to tokensRemoved.
+        // Its two deltas here are nonpositive. CreatePosition then records
+        // the full redeposit in KeyTotalLiquidity.
+        swaps::update_liquidity(store, changes, STORE, denom, &paid[i], true)?;
+    }
+    pool.current_tick_liquidity = liquidity
+        .checked_sub(&old)?
+        .checked_add(&fresh)?
+        .as_scaled()
+        .to_string();
+    pool.last_liquidity_update = new_position.joined.clone();
+    changes.set(STORE, pool_key, pool.encode_to_vec());
+    changes.set(STORE, NEXT_ID.to_vec(), (next + 1).encode_to_vec());
+    prior.replace(changes, new, &new_position);
+    Ok(Response {
+        id: next,
+        amount0: paid[0].marshal(),
+        amount1: paid[1].marshal(),
+    }
+    .encode_to_vec())
+}
+
+#[cfg(test)]
+mod tests;

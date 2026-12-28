@@ -144,6 +144,9 @@ pub(super) fn sign_bytes(
                     }
                 })
             }
+            crate::replay::liquidity::position::ADD => {
+                crate::replay::liquidity::position::legacy(&entry.value)?
+            }
             WITHDRAW => {
                 let msg: MsgWithdrawDelegatorReward = decode(&entry.value)?;
                 // The Amino name uses Delegation, the proto uses Delegator.

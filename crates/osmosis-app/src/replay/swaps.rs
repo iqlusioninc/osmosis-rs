@@ -621,7 +621,7 @@ pub(super) fn apply_hop(
     Ok(prices)
 }
 
-fn update_liquidity(
+pub(super) fn update_liquidity(
     store: &impl Store,
     changes: &mut Changes,
     module: &str,

@@ -5,7 +5,10 @@
 //! calculations leave the underlying store unchanged.
 
 mod math;
+mod position;
 mod tick;
+
+pub(crate) use position::Range;
 pub(crate) use tick::key as tick_key;
 
 use anyhow::{Result, bail, ensure};

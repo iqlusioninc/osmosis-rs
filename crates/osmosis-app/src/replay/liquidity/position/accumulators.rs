@@ -1,0 +1,263 @@
+//! Settle the v33 growth intervals before closing a position. The old
+//! uptime records survive with zero shares. A spread claim at zero shares
+//! deletes its record. Reinitializing an empty tick resets its outside growth.
+
+use anyhow::{Context as _, Result, ensure};
+use celestia_proto::cosmos::base::v1beta1::DecCoin as RawCoin;
+use cosmos_sdk_coins::{self as coins, DecCoin};
+use prost::Message;
+
+use super::super::{
+    Accumulator, Changes, Concentrated, Growth, Int, OrderedStore, STORE, Store, Tick, Time, age,
+    decimal, decode, encode,
+    incentives::{self, UPTIMES},
+    parse, tick_key, time,
+};
+use super::{Position, balances, read};
+
+const SECOND: i64 = 1_000_000_000;
+const DURATIONS: [i64; UPTIMES] = [
+    1,
+    60 * SECOND,
+    3_600 * SECOND,
+    86_400 * SECOND,
+    7 * 86_400 * SECOND,
+    14 * 86_400 * SECOND,
+];
+
+#[derive(Clone, Message)]
+struct Record {
+    #[prost(bytes, tag = "1")]
+    shares: Vec<u8>,
+    #[prost(message, repeated, tag = "2")]
+    initial: Vec<RawCoin>,
+    #[prost(message, repeated, tag = "3")]
+    earned: Vec<RawCoin>,
+    #[prost(bytes, optional, tag = "4")]
+    options: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Uptime(usize),
+    Spread,
+}
+
+impl Kind {
+    fn name(self, pool: u64) -> String {
+        match self {
+            Self::Uptime(i) => format!("\x0c/{pool}/{i}"),
+            Self::Spread => format!("\x0b/{pool}"),
+        }
+    }
+
+    fn key(self, pos: &Position) -> Vec<u8> {
+        let prefix = match self {
+            Self::Uptime(_) => "\x08",
+            Self::Spread => "\x0a|",
+        };
+        format!("accum||pos||{}||{prefix}{}", self.name(pos.pool), pos.id).into_bytes()
+    }
+}
+
+struct Boundary {
+    key: Vec<u8>,
+    tick: Tick,
+    reset: bool,
+    lower: bool,
+}
+
+impl Boundary {
+    fn update(store: &impl Store, old: &Position, new: &Position, lower: bool) -> Result<Self> {
+        let index = if lower { old.lower } else { old.upper };
+        let key = tick_key(old.pool, index).to_vec();
+        let mut tick: Tick = decode(&read(store, STORE, &key)?)?;
+        ensure!(tick.uptimes.values.len() == UPTIMES, "wrong uptime count");
+        let before = decimal(&old.liquidity)?;
+        let after = decimal(&new.liquidity)?;
+        let remaining = decimal(&tick.gross)?.checked_sub(&before)?;
+        ensure!(!remaining.is_negative(), "position exceeds tick liquidity");
+        let net = decimal(&tick.net)?;
+        let rest = if lower {
+            net.checked_sub(&before)?
+        } else {
+            net.checked_add(&before)?
+        };
+        ensure!(rest.abs() <= remaining, "inconsistent net tick liquidity");
+        tick.gross = remaining.checked_add(&after)?.marshal();
+        tick.net = if lower {
+            rest.checked_add(&after)?
+        } else {
+            rest.checked_sub(&after)?
+        }
+        .marshal();
+        Ok(Self {
+            key,
+            tick,
+            reset: remaining.is_zero(),
+            lower,
+        })
+    }
+
+    fn outside(&mut self, kind: Kind) -> &mut Vec<RawCoin> {
+        match kind {
+            Kind::Uptime(i) => &mut self.tick.uptimes.values[i].value,
+            Kind::Spread => &mut self.tick.spread,
+        }
+    }
+
+    fn reopen(&mut self, kind: Kind, global: &[DecCoin]) -> Result<Vec<DecCoin>> {
+        if self.reset {
+            let fresh = if self.lower {
+                encode(global)
+            } else {
+                Vec::new()
+            };
+            *self.outside(kind) = fresh;
+        }
+        parse(self.outside(kind))
+    }
+}
+
+struct Replacement<'a> {
+    pool: &'a Concentrated,
+    before: &'a Position,
+    after: &'a Position,
+    lower: Boundary,
+    upper: Boundary,
+    age: i64,
+    uptime_scale: Int,
+    spread_scale: Int,
+}
+
+impl Replacement<'_> {
+    fn settle(
+        &mut self,
+        store: &impl Store,
+        changes: &mut Changes,
+        kind: Kind,
+        emitted: &[DecCoin],
+    ) -> Result<()> {
+        let key = format!("accum||acc||{}", kind.name(self.pool.id)).into_bytes();
+        let mut global: Accumulator = decode(&read(store, STORE, &key)?)?;
+        let old_key = kind.key(self.before);
+        let mut prior: Record = decode(&read(store, STORE, &old_key)?)?;
+        let next_key = kind.key(self.after);
+        ensure!(
+            store.get(STORE, &next_key)?.is_none(),
+            "position accumulator already exists"
+        );
+        ensure!(
+            prior.shares == self.before.liquidity,
+            "wrong position shares"
+        );
+        let options = match kind {
+            Kind::Uptime(_) => Some(Vec::new()),
+            Kind::Spread => None,
+        };
+        ensure!(prior.options == options, "unsupported position options");
+
+        let old = decimal(&prior.shares)?;
+        let fresh = decimal(&self.after.liquidity)?;
+        let remaining = decimal(&global.shares)?.checked_sub(&old)?;
+        ensure!(!remaining.is_negative(), "insufficient accumulator shares");
+        let value = coins::add(&parse(&global.value)?, emitted)?;
+        let outside = coins::add(
+            &parse(self.lower.outside(kind))?,
+            &parse(self.upper.outside(kind))?,
+        )?;
+        // The interval itself may be negative. Growth since the previous
+        // claim must be nonnegative for every denomination.
+        let (inside, _) = coins::safe_sub(&value, &outside)?;
+        let (growth, negative) = coins::safe_sub(&inside, &parse(&prior.initial)?)?;
+        ensure!(!negative, "negative reward growth");
+        let earned = coins::add(&parse(&prior.earned)?, &coins::mul(&growth, &old)?)?;
+        self.pay(store, changes, kind, &earned)?;
+
+        match kind {
+            Kind::Uptime(_) => {
+                prior.shares = b"0".to_vec();
+                prior.initial = encode(&inside);
+                prior.earned.clear();
+                changes.set(STORE, old_key, prior.encode_to_vec());
+            }
+            Kind::Spread => changes.remove(STORE, old_key),
+        }
+
+        let outside = coins::add(
+            &self.lower.reopen(kind, &value)?,
+            &self.upper.reopen(kind, &value)?,
+        )?;
+        let (initial, _) = coins::safe_sub(&value, &outside)?;
+        let next = Record {
+            shares: self.after.liquidity.clone(),
+            initial: encode(&initial),
+            earned: Vec::new(),
+            options,
+        };
+        changes.set(STORE, next_key, next.encode_to_vec());
+        global.value = encode(&value);
+        global.shares = remaining.checked_add(&fresh)?.marshal();
+        changes.set(STORE, key, global.encode_to_vec());
+        Ok(())
+    }
+
+    fn pay(
+        &self,
+        store: &impl Store,
+        changes: &mut Changes,
+        kind: Kind,
+        earned: &[DecCoin],
+    ) -> Result<()> {
+        let (scaled, _) = coins::truncate(earned, |d, n| (d.to_owned(), n))?;
+        let (address, scale) = match kind {
+            Kind::Uptime(i) => {
+                ensure!(
+                    scaled.is_empty() || self.age >= DURATIONS[i],
+                    "forfeiting unvested incentives unsupported"
+                );
+                (&self.pool.incentives_address, &self.uptime_scale)
+            }
+            Kind::Spread => (&self.pool.spread_rewards_address, &self.spread_scale),
+        };
+        let from = balances::address(address)?;
+        let to = balances::address(&self.before.owner)?;
+        for (denom, units) in scaled {
+            ensure!(units.is_positive(), "negative accumulated rewards");
+            let amount = units.checked_quo(scale)?;
+            balances::transfer(store, changes, &from, &to, &denom, &amount)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn replace(
+    store: &impl OrderedStore,
+    changes: &mut Changes,
+    pool: &Concentrated,
+    now: Time,
+    before: &Position,
+    after: &Position,
+) -> Result<()> {
+    let mut position = Replacement {
+        pool,
+        before,
+        after,
+        uptime_scale: Growth::Uptime.scale(store, pool.id)?,
+        spread_scale: Growth::Spread.scale(store, pool.id)?,
+        age: age(now, time(&before.joined)?)?,
+        lower: Boundary::update(store, before, after, true)?,
+        upper: Boundary::update(store, before, after, false)?,
+    };
+    let emitted = incentives::accrue(store, changes, pool, now, &position.uptime_scale)?;
+    for (index, rewards) in emitted.iter().enumerate() {
+        position
+            .settle(store, changes, Kind::Uptime(index), rewards)
+            .with_context(|| format!("uptime accumulator {index}"))?;
+    }
+    position.settle(store, changes, Kind::Spread, &[])?;
+    for boundary in [position.lower, position.upper] {
+        changes.set(STORE, boundary.key, boundary.tick.encode_to_vec());
+    }
+    Ok(())
+}
