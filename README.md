@@ -495,8 +495,8 @@ two-hop swap from block 79,255,089 checks the Amino name, memo and
 timeout height. Its fee balance is modeled in the test.
 The second transaction in 79,257,963 binds the minimum output of a
 split route. Replay matched both receipts and 124 writes for that block.
-The v33 Go transaction signing handler supplies fifteen examples covering
-proportional pool joins, GAMM and poolmanager swaps, split routes,
+The v33 Go transaction signing handler supplies seventeen examples covering
+proportional joins and exits, GAMM and poolmanager swaps, split routes,
 concentrated liquidity withdrawals,
 opening or adding to a position and collecting spread rewards. At 79,259,145 the signed
 withdrawal uses the scaled integer string for liquidity. The handler reads
@@ -528,6 +528,11 @@ altogether.
   supply, reserves, balances and both price records. Recreate the signed
   fixture with `python3 scripts/record_join.py HTTPS_RPC_URL` using an
   archive that serves those heights.
+  A `MsgExitPool` burns the full share input and truncates each payout
+  after the exit fee. Minimums may specify a subset of the assets. At
+  79,260,044 pool 1470 paid 79,633,730,187 base units of BADKID and
+  520,817 uosmo. The recorder is `scripts/record_exit.py`. Both paths
+  stop on unsupported token-factory hooks.
 - Stableswap pools preserve the stored scaling factors and governance
   fields. At 79,256,208 the test checks all four reserves of pool 3700
   and twelve signed price records. The keeper prices each direction

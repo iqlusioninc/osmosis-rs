@@ -51,7 +51,17 @@ func main() {
 		sdk.NewInt64Coin("ibc/447A0DCE83691056289503DDAB8EB08E52E167A73629F2ACC59F056B92F51CE8", 2333642497170075002),
 		sdk.NewInt64Coin("ibc/D189335C6E4A68B513C10AB227BF1C1D38C746766278BA3EEB4FB14124F1D858", 3827725),
 	)
+	exiting, ok := math.NewIntFromString("377819634325086715855")
+	if !ok {
+		panic("bad exit shares")
+	}
+	minimums := sdk.NewCoins(
+		sdk.NewInt64Coin("factory/osmo10n8rv8npx870l69248hnp6djy6pll2yuzzn9x8/BADKID", 77642886932),
+		sdk.NewInt64Coin("uosmo", 507796),
+	)
 	for _, msg := range []proto.Message{
+		&gamm.MsgExitPool{Sender: "osmo1f2du6mkmjz2tex2a964yp5u8zjt7watjwfl0wh", PoolId: 1470, ShareInAmount: exiting, TokenOutMins: minimums},
+		&gamm.MsgExitPool{Sender: sender, PoolId: 9007199254740993, ShareInAmount: exiting},
 		&gamm.MsgJoinPool{Sender: "osmo1cw44ucscven38knc79vjgrhj20ymqkxnf5t7nw", PoolId: 976, ShareOutAmount: shares, TokenInMaxs: inputs},
 		&gamm.MsgJoinPool{Sender: sender, PoolId: 9007199254740993, ShareOutAmount: shares},
 		&gamm.MsgSwapExactAmountIn{Sender: sender, Routes: stepsIn, TokenIn: input, TokenOutMinAmount: minimum},
@@ -78,6 +88,8 @@ func main() {
 		}
 		address := sender
 		switch position := msg.(type) {
+		case *gamm.MsgExitPool:
+			address = position.Sender
 		case *gamm.MsgJoinPool:
 			address = position.Sender
 		case *cl.MsgWithdrawPosition:

@@ -7,8 +7,8 @@ use prost::Message as _;
 use super::{Any, BALANCER, Balancer, Coin, Estimate, GammQuote, STABLESWAP, Stableswap, positive};
 use crate::fees::{Int, LegacyDec};
 
-mod join;
-pub(crate) use join::join_gamm;
+mod liquidity;
+pub(crate) use liquidity::{LiquidityChange, settle_liquidity};
 
 // x/gamm/types.MaxNumOfAssetsInPool. EndBlock handles at most 28 pairs.
 const MAX_ASSETS: usize = 8;
