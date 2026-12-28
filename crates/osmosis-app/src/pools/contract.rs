@@ -6,10 +6,7 @@ use osmosis_state::{OrderedStore, Store};
 use prost::Message;
 use serde::Serialize;
 
-use super::{
-    Asset, BALANCER, Coin, Fields, Params, STABLESWAP, concentrated_record, decimal, gamm_record,
-    route_type,
-};
+use super::{Asset, BALANCER, Coin, Fields, Params, STABLESWAP, pool_fields};
 use crate::codec::decode;
 
 #[derive(Clone, Message)]
@@ -57,50 +54,6 @@ struct Stable<'a> {
     scaling_factor_controller: &'a str,
 }
 
-fn gamm_response(store: &impl Store, id: u64, kind: i32) -> Result<Vec<u8>> {
-    match (kind, gamm_record(store, id)?) {
-        (0, Some(Fields::Balancer(p))) => {
-            ensure!(
-                p.pool_params.smooth_weight_change.is_none(),
-                "scheduled Balancer weights unsupported"
-            );
-            let pool = Weighted {
-                kind: BALANCER,
-                address: &p.address,
-                id: id.to_string(),
-                pool_params: WeightedParams {
-                    fees: &p.pool_params,
-                    smooth_weight_change_params: None,
-                },
-                future_pool_governor: &p.future_pool_governor,
-                total_shares: &p.total_shares,
-                pool_assets: &p.pool_assets,
-                total_weight: &p.total_weight,
-            };
-            Ok(serde_json::to_vec(&Response { pool })?)
-        }
-        (1, Some(Fields::Stableswap(p))) => {
-            ensure!(
-                p.pool_params.smooth_weight_change.is_none(),
-                "unexpected Stableswap params"
-            );
-            let pool = Stable {
-                kind: STABLESWAP,
-                address: &p.address,
-                id: id.to_string(),
-                pool_params: &p.pool_params,
-                future_pool_governor: &p.future_pool_governor,
-                total_shares: &p.total_shares,
-                pool_liquidity: &p.pool_liquidity,
-                scaling_factors: p.scaling_factors.iter().map(u64::to_string).collect(),
-                scaling_factor_controller: &p.scaling_factor_controller,
-            };
-            Ok(serde_json::to_vec(&Response { pool })?)
-        }
-        _ => bail!("GAMM record does not match pool route"),
-    }
-}
-
 #[derive(Serialize)]
 struct Pool<'a> {
     #[serde(rename = "@type")]
@@ -144,10 +97,48 @@ fn json_time(raw: &[u8]) -> Result<String> {
 pub(crate) fn stargate_pool(store: &impl Store, data: &[u8]) -> Result<Vec<u8>> {
     ensure!(data.len() <= 11, "oversized Pool request");
     let req: PoolRequest = decode(data)?;
-    let p = match route_type(store, req.id)? {
-        kind @ (0 | 1) => return gamm_response(store, req.id, kind),
-        2 => concentrated_record(store, req.id)?,
-        _ => bail!("unsupported contract pool query"),
+    let id = req.id;
+    let p = match pool_fields(store, id)? {
+        Fields::Balancer(p) => {
+            ensure!(
+                p.pool_params.smooth_weight_change.is_none(),
+                "scheduled Balancer weights unsupported"
+            );
+            let pool = Weighted {
+                kind: BALANCER,
+                address: &p.address,
+                id: id.to_string(),
+                pool_params: WeightedParams {
+                    fees: &p.pool_params,
+                    smooth_weight_change_params: None,
+                },
+                future_pool_governor: &p.future_pool_governor,
+                total_shares: &p.total_shares,
+                pool_assets: &p.pool_assets,
+                total_weight: &p.total_weight,
+            };
+            return Ok(serde_json::to_vec(&Response { pool })?);
+        }
+        Fields::Stableswap(p) => {
+            ensure!(
+                p.pool_params.smooth_weight_change.is_none(),
+                "unexpected Stableswap params"
+            );
+            let pool = Stable {
+                kind: STABLESWAP,
+                address: &p.address,
+                id: id.to_string(),
+                pool_params: &p.pool_params,
+                future_pool_governor: &p.future_pool_governor,
+                total_shares: &p.total_shares,
+                pool_liquidity: &p.pool_liquidity,
+                scaling_factors: p.scaling_factors.iter().map(u64::to_string).collect(),
+                scaling_factor_controller: &p.scaling_factor_controller,
+            };
+            return Ok(serde_json::to_vec(&Response { pool })?);
+        }
+        Fields::Concentrated(p) => p,
+        Fields::Cosmwasm {} => bail!("unsupported contract pool query"),
     };
     let pool = Pool {
         kind: "/osmosis.concentratedliquidity.v1beta1.Pool",
@@ -155,14 +146,14 @@ pub(crate) fn stargate_pool(store: &impl Store, data: &[u8]) -> Result<Vec<u8>> 
         incentives_address: &p.incentives_address,
         spread_rewards_address: &p.spread_rewards_address,
         id: p.id.to_string(),
-        current_tick_liquidity: decimal(&p.current_tick_liquidity, 18)?,
+        current_tick_liquidity: p.current_tick_liquidity,
         token0: &p.token0,
         token1: &p.token1,
-        current_sqrt_price: decimal(&p.current_sqrt_price, 36)?,
+        current_sqrt_price: p.current_sqrt_price,
         current_tick: p.current_tick.to_string(),
         tick_spacing: p.tick_spacing.to_string(),
         exponent_at_price_one: p.exponent_at_price_one.to_string(),
-        spread_factor: decimal(&p.spread_factor, 18)?,
+        spread_factor: p.spread_factor,
         last_liquidity_update: json_time(&p.last_liquidity_update)?,
     };
     Ok(serde_json::to_vec(&Response { pool })?)

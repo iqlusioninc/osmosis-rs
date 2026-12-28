@@ -331,26 +331,20 @@ fn pool_query_matches_the_v33_json_codec() -> Result<()> {
 #[test]
 fn contract_pool_responses_for_both_gamm_models_match_go() -> Result<()> {
     let mut state = State::default();
-    for (id, route, raw, want, request) in [
+    for (id, raw, want, request) in [
         (
             1u64,
-            Vec::new(),
             include_str!("../../tests/fixtures/pool-1.hex"),
             include_str!("../../tests/fixtures/pool-1.json"),
             &[8, 1][..],
         ),
         (
             3700,
-            vec![8, 1],
             include_str!("../../tests/fixtures/pool-3700.hex"),
             include_str!("../../tests/fixtures/pool-3700.json"),
             &[8, 0xf4, 0x1c][..],
         ),
     ] {
-        state.0.insert(
-            ("poolmanager".into(), format!("\x02{id}").into_bytes()),
-            route,
-        );
         state.0.insert(
             ("gamm".into(), [&[2][..], &id.to_be_bytes()].concat()),
             hex::decode(raw.trim())?,
@@ -374,6 +368,23 @@ fn recorded_two_hop_stargate_quote_matches_go() -> Result<()> {
     let verified = follower.advance(&rpc, ctypes::Time::from_unix(1_798_381_400, 0))?;
     let state = osmosis_verify::state::State::new(&rpc, &verified);
     let mut host = Host::new(&state, &[1; 32], false);
+    // The recording has no empty-valued Balancer module-route proof.
+    // Pool 1 is identified by its typed, authenticated GAMM record.
+    for (data, want) in [
+        ("CAE=", include_str!("../../tests/fixtures/pool-1.json")),
+        ("CMUJ", include_str!("../../tests/fixtures/pool-1221.json")),
+    ] {
+        let query = serde_json::json!({"stargate": {
+            "path": "/osmosis.poolmanager.v1beta1.Query/Pool",
+            "data": data,
+        }});
+        let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(value)) =
+            host.query(&serde_json::to_vec(&query)?)?
+        else {
+            bail!("recorded pool query failed")
+        };
+        assert_eq!(value.as_slice(), want.trim().as_bytes());
+    }
     // 3,333,333 units through CL pool 1221, then Balancer pool 1.
     let query = br#"{"stargate":{"path":"/osmosis.poolmanager.v1beta1.Query/EstimateSwapExactAmountIn","data":"GkszMzMzMzMzaWJjLzQ5OEEwNzUxQzc5OEEwRDlBMzg5QUEzNjkxMTIzREFEQTU3REFBNEZFMTY1RDVDNzU4OTQ1MDVCODc2QkE2RTQiCgjFCRIFdW9zbW8iSAgBEkRpYmMvMjczOTRGQjA5MkQyRUNDRDU2MTIzQzc0RjM2RTRDMUY5MjYwMDFDRUFEQTlDQTk3RUE2MjJCMjVGNDFFNUVCMg=="}}"#;
     let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(value)) =

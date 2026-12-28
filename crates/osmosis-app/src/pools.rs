@@ -57,13 +57,7 @@ pub fn count(store: &impl Store) -> Result<u64> {
 
 /// Read the record at one pool ID. Every lookup uses the same state view.
 pub fn pool(store: &impl Store, id: u64) -> Result<Pool> {
-    ensure!(id != 0, "pool IDs start at one");
-    // Balancer is route zero, which the Go keeper serializes as an empty
-    // protobuf. Read the typed GAMM record directly to avoid an empty proof.
-    let fields = match gamm_record(store, id)? {
-        Some(fields) => fields,
-        None => routed(store, id)?,
-    };
+    let fields = pool_fields(store, id)?;
     let kind = match &fields {
         Fields::Balancer(_) => "balancer",
         Fields::Stableswap(_) => "stableswap",
@@ -75,6 +69,16 @@ pub fn pool(store: &impl Store, id: u64) -> Result<Pool> {
         kind: kind.to_owned(),
         fields,
     })
+}
+
+fn pool_fields(store: &impl Store, id: u64) -> Result<Fields> {
+    ensure!(id != 0, "pool IDs start at one");
+    // Balancer is route zero, which the Go keeper serializes as an empty
+    // protobuf. Read the typed GAMM record directly to avoid an empty proof.
+    match gamm_record(store, id)? {
+        Some(fields) => Ok(fields),
+        None => routed(store, id),
+    }
 }
 
 fn gamm_record(store: &impl Store, id: u64) -> Result<Option<Fields>> {
