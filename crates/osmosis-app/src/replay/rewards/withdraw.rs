@@ -68,35 +68,43 @@ struct Period {
 fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) -> Result<Period> {
     let current_key = key(keys::CURRENT_REWARDS, val)?;
     let current: ValidatorCurrentRewards = decode(&read(store, STORE, &current_key)?)?;
-    let previous = current
-        .period
-        .checked_sub(1)
-        .context("zero current period")?;
+    let period = distribution::Period::new(crate::SDK_VERSION, current.period);
+    // Replay stops before reusing a period number, even though the SDK
+    // counters themselves wrap in uint64.
+    ensure!(current.period != 0, "zero current period");
     ensure!(
         tokens.is_positive(),
         "withdrawal from empty validator unsupported"
     );
     let increase =
         coins::quo_truncate(&from_proto(&current.rewards)?, &LegacyDec::from_int(tokens))?;
-    let sum = coins::add(&ratio(store, val, previous)?, &increase)?;
-    release(store, changes, val, previous)?;
+    let prior = ratio(store, val, period.previous())?;
+    let mut writes = Changes::default();
+    let sum = period
+        .close(&prior, &increase, |old| {
+            release(&changes.overlay(store), &mut writes, val, old)
+        })
+        .map_err(|error| match error {
+            distribution::PeriodError::Release(error) => error,
+            distribution::PeriodError::Recovered(error)
+            | distribution::PeriodError::Panic(error) => error.into(),
+        })?;
+    ensure!(period.next() != 0, "reward period overflow");
     let history = ValidatorHistoricalRewards {
         cumulative_reward_ratio: to_proto(&sum),
         reference_count: 2,
     };
-    changes.set(
+    writes.set(
         STORE,
         historical(val, current.period)?,
         history.encode_to_vec(),
     );
     let next = ValidatorCurrentRewards {
         rewards: Vec::new(),
-        period: current
-            .period
-            .checked_add(1)
-            .context("reward period overflow")?,
+        period: period.next(),
     };
-    changes.set(STORE, current_key, next.encode_to_vec());
+    writes.set(STORE, current_key, next.encode_to_vec());
+    changes.extend(writes);
     Ok(Period {
         number: current.period,
         ratio: sum,
@@ -397,6 +405,50 @@ mod tests {
         release(&Periods, &mut writes, &val, 1)?;
         assert!(writes.get(&Periods, STORE, &k)?.is_none());
         assert!(release(&Periods, &mut writes, &val, 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn release_errors_precede_reward_ratio_overflow() -> Result<()> {
+        let val = [7; 20];
+        let amount = LegacyDec::from_str_go(
+            "57896044618658097711785492504343953926634992332820282019728792003956564819968",
+        )?;
+        let large = to_proto(&[DecCoin::new("uosmo", amount)]);
+        let mut input = Changes::default();
+        let current = ValidatorCurrentRewards {
+            rewards: large.clone(),
+            period: 2,
+        };
+        input.set(
+            STORE,
+            key(keys::CURRENT_REWARDS, &val)?,
+            current.encode_to_vec(),
+        );
+        for refs in [0, 1, 2] {
+            let prior = ValidatorHistoricalRewards {
+                cumulative_reward_ratio: large.clone(),
+                reference_count: refs,
+            };
+            input.set(STORE, historical(&val, 1)?, prior.encode_to_vec());
+            let mut writes = Changes::default();
+            let result = close(
+                &input.overlay(&Periods),
+                &mut writes,
+                &val,
+                &Int::from_u64(1),
+            );
+            let error = result.err().context("expected reward period failure")?;
+            if refs == 0 {
+                assert!(
+                    error.to_string().contains("unreferenced reward period"),
+                    "{error}"
+                );
+            } else {
+                assert!(error.to_string().contains("overflow"), "{error}");
+            }
+            assert_eq!(writes.iter().count(), 0);
+        }
         Ok(())
     }
 }
