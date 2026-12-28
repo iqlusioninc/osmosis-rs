@@ -137,7 +137,7 @@ pub(super) fn sign_bytes(
                 })
             }
             crate::replay::ibc::TRANSFER => transfer(&entry.value)?,
-            delegate::DELEGATE | delegate::REDELEGATE | delegate::UNDELEGATE => {
+            delegate::DELEGATE | delegate::REDELEGATE | delegate::UNDELEGATE | delegate::CANCEL => {
                 delegate::legacy(entry)?
             }
             crate::replay::gamm::JOIN | crate::replay::gamm::EXIT => {
