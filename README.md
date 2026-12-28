@@ -815,6 +815,12 @@ module-wide total reached 15,709,211,214. Replay matched the signed
 result and next header's app hash, including the acknowledgement at
 79,259,244.
 
+The remote chain defines the receiver format. Outgoing transfers use
+the shared ICS-20 checks for a nonblank receiver of at most 2,048 bytes
+and a memo of at most 32,768 bytes. This includes Lava destinations
+whose address prefix contains an `@`. Sender and callback checks still
+use the local Osmosis account.
+
 A signed transfer can use a height or timestamp timeout.
 The client must be active and both specified limits must still be in the
 future. Plain packets keep ibc-go's sorted JSON
