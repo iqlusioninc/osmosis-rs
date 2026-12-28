@@ -144,11 +144,8 @@ fn voucher(store: &impl Store, channel: &str, denom: &str) -> Result<String> {
         path: parsed.path.to_owned(),
         base_denom: parsed.base.to_owned(),
     };
-    let key = [
-        transfer::DENOM_TRACE_KEY,
-        &transfer::denom_trace_hash(&trace.path, &trace.base_denom),
-    ]
-    .concat();
+    let hash = transfer::denom_trace_hash(&trace.path, &trace.base_denom);
+    let key = IbcGo::V8.denom_key(&hash);
     let proven: DenomTrace = decode(&read(store, transfer::PORT_ID, &key)?)?;
     ensure!(proven == trace, "inbound denomination trace mismatch");
     Ok(transfer::ibc_denom(&trace.path, &trace.base_denom))
