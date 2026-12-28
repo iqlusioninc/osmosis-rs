@@ -572,7 +572,12 @@ successful ICS-20 sends, exact-input swaps and Wasm self-calls. SDK
 replies include both the original protobuf data and its typed response. A self-call reply
 can carry up to 1,024 events, 8,192 attributes and 1 MiB of event text.
 Nested Wasm replies, per-message gas limits, new contracts and
-account creation outside the intermediary path are unsupported. Each block is limited to 32 calls and eight distinct binaries.
+account creation outside the intermediary path are unsupported. A transaction can
+make up to 32 VM calls. EndBlock queries share a separate 32-call limit.
+A block can make up to 128 calls across eight binaries. Each invocation
+reserves up to 140 billion VM gas and returns unused gas to a shared
+4.48 trillion VM gas budget. Replay also caps host traffic at 64 MiB
+per block. These local limits do not determine the on-chain gas charge.
 
 Validator changes and many other transitions are outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,

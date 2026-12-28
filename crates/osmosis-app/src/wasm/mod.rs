@@ -97,6 +97,7 @@ fn load(dir: &Path, digest: [u8; 32]) -> Result<(Module, Engine)> {
 fn run<T: Send>(
     host: &mut Host<'_>,
     compiled: (Module, Engine),
+    gas_limit: u64,
     call: impl FnOnce(&mut ContractInstance) -> Result<T> + Send,
 ) -> Result<T> {
     let (send, receive) = channel();
@@ -116,7 +117,7 @@ fn run<T: Send>(
                     wasmer::Store::new(engine),
                     &module,
                     backend,
-                    VM_GAS,
+                    gas_limit,
                     None,
                 )
                 .map_err(|err| anyhow!("instantiating Wasm code: {err}"))?;
@@ -157,7 +158,7 @@ fn query_at(
     };
     let compiled = load(dir, checksum(store, &addr)?)?;
     let mut host = Host::new(store, &addr, false);
-    run(&mut host, compiled, |instance| {
+    run(&mut host, compiled, VM_GAS, |instance| {
         match call_query(instance, &env, msg).map_err(|err| anyhow!("contract VM: {err}"))? {
             ContractResult::Ok(data) => Ok(data.to_vec()),
             ContractResult::Err(msg) => bail!("contract query failed: {msg}"),
