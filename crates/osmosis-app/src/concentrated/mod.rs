@@ -109,25 +109,7 @@ fn units(value: &Int) -> Result<BigUint> {
     Ok(value.as_bigint().magnitude() * &*DEC)
 }
 
-/// Ordinary pool states that make a v33 protocol probe unusable. Keep
-/// these separate from errors reading a proof or decoding a pool.
-#[derive(Debug)]
-pub(crate) enum NoQuote {
-    NoPosition(u64),
-    NoTicks(u64),
-    ZeroOutput,
-}
-impl std::fmt::Display for NoQuote {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NoPosition(id) => write!(f, "pool {id} has no position"),
-            Self::NoTicks(id) => write!(f, "no further initialized tick in pool {id}"),
-            Self::ZeroOutput => f.write_str("swap rounds to zero"),
-        }
-    }
-}
-
-impl std::error::Error for NoQuote {}
+use crate::pools::NoQuote;
 
 struct Swap {
     direction: Direction,

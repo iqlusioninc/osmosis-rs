@@ -1,20 +1,63 @@
-//! Execution of fixed-weight Balancer pools.
+//! Reserve updates and keeper spot prices for GAMM swaps.
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use osmosis_state::{Changes, Store};
 use prost::Message as _;
 
-use super::{Any, BALANCER, Balancer, GammQuote, positive};
+use super::{Any, BALANCER, Balancer, Coin, Estimate, GammQuote, STABLESWAP, Stableswap, positive};
 use crate::fees::{Int, LegacyDec};
 
 // x/gamm/types.MaxNumOfAssetsInPool. EndBlock handles at most 28 pairs.
 const MAX_ASSETS: usize = 8;
 
-impl Balancer {
+pub(crate) enum Gamm {
+    Balancer(Balancer),
+    Stableswap(Stableswap),
+}
+
+impl Gamm {
+    pub(crate) fn id(&self) -> u64 {
+        match self {
+            Self::Balancer(pool) => pool.id,
+            Self::Stableswap(pool) => pool.id,
+        }
+    }
+
+    pub(crate) fn address(&self) -> &str {
+        match self {
+            Self::Balancer(pool) => &pool.address,
+            Self::Stableswap(pool) => &pool.address,
+        }
+    }
+
+    pub(crate) fn denoms(&self) -> Vec<&str> {
+        match self {
+            Self::Balancer(pool) => pool
+                .pool_assets
+                .iter()
+                .map(|a| a.token.denom.as_str())
+                .collect(),
+            Self::Stableswap(pool) => pool
+                .pool_liquidity
+                .iter()
+                .map(|c| c.denom.as_str())
+                .collect(),
+        }
+    }
+
     pub(crate) fn spot(&self, quote: &str, base: &str) -> Result<LegacyDec> {
-        let (q, qw) = self.asset(quote)?;
-        let (b, bw) = self.asset(base)?;
-        let price = q.checked_quo(&b)?.checked_mul(&bw.checked_quo(&qw)?)?;
+        let price = match self {
+            Self::Balancer(pool) => {
+                let (q, qw) = pool.asset(quote)?;
+                let (b, bw) = pool.asset(base)?;
+                q.checked_quo(&b)?.checked_mul(&bw.checked_quo(&qw)?)?
+            }
+            Self::Stableswap(pool) => pool.spot(quote, base)?,
+        };
+        ensure!(
+            price <= Int::from_bigint(u128::MAX.into())?.to_legacy_dec(),
+            "spot price overflow"
+        );
         ensure!(price > LegacyDec::zero(), "empty spot price");
         // osmomath.SigFigRound uses eight decimal places with extra leading
         // zeros below 0.1. Match its intermediate SDK banker's rounding.
@@ -33,57 +76,116 @@ impl Balancer {
     }
 }
 
-pub(crate) fn update_balancer(
-    store: &impl Store,
-    changes: &mut Changes,
-    id: u64,
+fn settle<'a>(
+    tokens: impl ExactSizeIterator<Item = &'a mut Coin>,
     input: &str,
     output: &str,
     trade: &GammQuote,
-) -> Result<Balancer> {
-    // Read the raw wire representation. The public projection formats
-    // scaled decimals for display and must never be written back.
-    let key = [&[2][..], &id.to_be_bytes()].concat();
-    let raw = store
-        .get("gamm", &key)?
-        .context("missing Balancer record")?;
-    let mut envelope = Any::decode(raw.as_slice())?;
+) -> Result<()> {
     ensure!(
-        envelope.type_url == BALANCER && envelope.encode_to_vec() == raw,
-        "unsupported GAMM record"
-    );
-    let mut pool = Balancer::decode(envelope.value.as_slice())?;
-    ensure!(
-        pool.id == id && pool.encode_to_vec() == envelope.value,
-        "unsupported Balancer fields"
-    );
-    ensure!(
-        (2..=MAX_ASSETS).contains(&pool.pool_assets.len()),
-        "invalid Balancer asset count"
-    );
-    ensure!(
-        pool.pool_assets
-            .windows(2)
-            .all(|pair| pair[0].token.denom < pair[1].token.denom),
-        "expected sorted distinct Balancer assets"
+        (2..=MAX_ASSETS).contains(&tokens.len()),
+        "invalid GAMM asset count"
     );
     ensure!(input != output, "identical swap denominations");
+    let mut previous = None;
     let mut updated = 0;
-    for asset in &mut pool.pool_assets {
-        let reserve = positive(&asset.token.amount)?;
-        let new = if asset.token.denom == input {
+    for token in tokens {
+        ensure!(
+            previous.is_none_or(|d: &str| d < token.denom.as_str()),
+            "expected sorted distinct GAMM assets"
+        );
+        previous = Some(token.denom.as_str());
+        let reserve = positive(&token.amount)?;
+        let new = if token.denom == input {
             reserve.checked_add(&trade.input.net)?
-        } else if asset.token.denom == output {
+        } else if token.denom == output {
             reserve.checked_sub(&trade.output)?
         } else {
             continue;
         };
         ensure!(new.is_positive(), "swap depleted a reserve");
-        asset.token.amount = new.to_string();
+        token.amount = new.to_string();
         updated += 1;
     }
-    ensure!(updated == 2, "missing Balancer reserve");
-    envelope.value = pool.encode_to_vec();
+    ensure!(updated == 2, "missing GAMM reserve");
+    Ok(())
+}
+
+impl Stableswap {
+    // Go validates the sorted balances after adding the full input and
+    // before paying out the output. It compares integer quotients.
+    fn validate_input(&self, input: &str, trade: &GammQuote) -> Result<()> {
+        ensure!(
+            (2..=MAX_ASSETS).contains(&self.pool_liquidity.len()),
+            "invalid Stableswap asset count"
+        );
+        ensure!(
+            self.scaling_factors.len() == self.pool_liquidity.len(),
+            "invalid scaling factor count"
+        );
+        let max = Int::from_bigint(10_u128.pow(34).into())?;
+        for (coin, &factor) in self.pool_liquidity.iter().zip(&self.scaling_factors) {
+            ensure!(i64::try_from(factor)? > 0, "invalid scaling factor");
+            let mut amount = positive(&coin.amount)?;
+            if coin.denom == input {
+                amount = amount.checked_add(&trade.input.net)?;
+            }
+            let scaled = amount.checked_quo(&Int::from_u64(factor))?;
+            ensure!(
+                scaled.is_positive() && scaled <= max,
+                "out of range scaled amount"
+            );
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn update_gamm(
+    store: &impl Store,
+    changes: &mut Changes,
+    id: u64,
+    input: &str,
+    output: &str,
+    quote: &Estimate,
+) -> Result<Gamm> {
+    // Read the raw wire representation. The public projection formats
+    // scaled decimals for display and must never be written back.
+    let key = [&[2][..], &id.to_be_bytes()].concat();
+    let raw = store.get("gamm", &key)?.context("missing GAMM record")?;
+    let mut envelope = Any::decode(raw.as_slice())?;
+    ensure!(envelope.encode_to_vec() == raw, "unsupported GAMM record");
+    let pool = match (envelope.type_url.as_str(), quote) {
+        (BALANCER, Estimate::Balancer(trade)) => {
+            let mut pool = Balancer::decode(envelope.value.as_slice())?;
+            ensure!(
+                pool.encode_to_vec() == envelope.value
+                    && pool.pool_params.smooth_weight_change.is_none(),
+                "unsupported Balancer fields"
+            );
+            settle(
+                pool.pool_assets.iter_mut().map(|a| &mut a.token),
+                input,
+                output,
+                trade,
+            )?;
+            envelope.value = pool.encode_to_vec();
+            Gamm::Balancer(pool)
+        }
+        (STABLESWAP, Estimate::Stableswap(trade)) => {
+            let mut pool = Stableswap::decode(envelope.value.as_slice())?;
+            ensure!(
+                pool.encode_to_vec() == envelope.value
+                    && pool.pool_params.smooth_weight_change.is_none(),
+                "unsupported Stableswap fields"
+            );
+            pool.validate_input(input, trade)?;
+            settle(pool.pool_liquidity.iter_mut(), input, output, trade)?;
+            envelope.value = pool.encode_to_vec();
+            Gamm::Stableswap(pool)
+        }
+        _ => bail!("quote does not match GAMM pool model"),
+    };
+    ensure!(pool.id() == id, "GAMM pool ID mismatch");
     changes.set("gamm", key, envelope.encode_to_vec());
     Ok(pool)
 }

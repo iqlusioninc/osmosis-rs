@@ -241,10 +241,10 @@ impl Events {
         let net = &quote.input().net;
         let output = format!("{}{}", quote.output(), hop.token_out);
         let input = match (quote, prices) {
-            (Estimate::Balancer(_), Prices::Balancer(pool)) => {
+            (Estimate::Balancer(_) | Estimate::Stableswap(_), Prices::Gamm(pool)) => {
                 let input = format!("{net}{denom}");
-                self.transfer(sender, &pool.address, &input)?;
-                self.transfer(&pool.address, sender, &output)?;
+                self.transfer(sender, pool.address(), &input)?;
+                self.transfer(pool.address(), sender, &output)?;
                 input
             }
             (Estimate::Concentrated(result), Prices::Concentrated(_)) => {

@@ -149,8 +149,8 @@ fn post_swap_profit_points_and_writes_match_signed_state() -> Result<()> {
 
 #[test]
 fn a_proven_end_of_liquidity_skips_the_route_but_a_missing_proof_stops_replay() -> Result<()> {
-    use crate::concentrated::NoQuote;
     use crate::fees::TakerFee;
+    use crate::pools::NoQuote;
 
     let mut rpc = Recording(serde_json::from_str(include_str!(
         "../../../../osmosis-verify/tests/fixtures/exhausted-79255679.json"

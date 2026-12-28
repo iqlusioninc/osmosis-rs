@@ -66,15 +66,15 @@ fn four_assets_settle_one_swap_and_accrue_every_price_pair() -> Result<()> {
         &Int::from_u64(810_848),
         Kind::ExactIn,
     )?;
-    let Estimate::Balancer(quote) = quote else {
+    let Estimate::Balancer(trade) = &quote else {
         bail!("wrong pool model")
     };
-    assert_eq!(quote.input.net, Int::from_u64(809_226));
-    assert_eq!(quote.output, Int::from_u64(867_146));
+    assert_eq!(trade.input.net, Int::from_u64(809_226));
+    assert_eq!(trade.output, Int::from_u64(867_146));
     let mut changes = Changes::default();
-    let pool = pools::update_balancer(&data, &mut changes, ID, INPUT, OUTPUT, &quote)?;
-    assert_eq!(pool.denoms().count(), 4);
-    let prices = Prices::Balancer(pool);
+    let pool = pools::update_gamm(&data, &mut changes, ID, INPUT, OUTPUT, &quote)?;
+    assert_eq!(pool.denoms().len(), 4);
+    let prices = Prices::Gamm(pool);
     // Volume may use a third asset as the quote denomination.
     assert_eq!(prices.osmo_spot(INPUT)?.marshal(), b"43233935600000000000");
     update(&data, &mut changes, &header, prices)?;
