@@ -20,7 +20,7 @@ const MAX_TIMES: usize = 64;
 const MAX_RECORDS: usize = 256;
 const MAX_BYTES: usize = 64 * 1024;
 
-pub(in crate::replay) fn operator(s: &str) -> Result<Vec<u8>> {
+pub(crate) fn operator(s: &str) -> Result<Vec<u8>> {
     let bytes =
         cosmos_sdk_types::address::bech32::Codec::Sdk("osmovaloper").decode(s.as_bytes())?;
     ensure!(bytes.len() == 20, "invalid validator operator");

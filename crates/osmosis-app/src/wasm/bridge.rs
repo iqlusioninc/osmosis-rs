@@ -102,7 +102,7 @@ impl Querier for Bridge {
 #[derive(Clone, Copy)]
 pub(super) struct Api;
 
-const HOST: AddressApi<'static> = AddressApi {
+pub(super) const HOST: AddressApi<'static> = AddressApi {
     prefix: "osmo",
     version: Version::V0_54_12,
     verifier: Verifier::Osmosis,

@@ -1,6 +1,8 @@
 //! A bounded view of one contract's storage. All VM requests are handled
 //! on the caller's thread, which owns the borrowed block state.
 
+mod staking;
+
 use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::cosmos::bank::v1beta1::QuerySupplyOfRequest;
 use cosmos_sdk_store::wasmd;
@@ -234,6 +236,9 @@ impl<'a> Host<'a> {
                 let request: QuerySupplyOfRequest = codec::decode(&data)?;
                 let value = bank::supply(self.base, &request.denom)?;
                 single_coin(request.denom, &value)?
+            }
+            QueryRequest::Staking(cosmwasm_std::StakingQuery::AllDelegations { delegator }) => {
+                self.all_delegations(&delegator)?
             }
             QueryRequest::Bank(BankQuery::AllBalances { address: owner }) => {
                 let prefix = bank::prefix(&bank::address(&owner)?)?;

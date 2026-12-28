@@ -810,6 +810,12 @@ At 79,257,953 a multicall swaps twice and sends the proceeds to its caller.
 The bank reply carries an empty typed response and the enclosing call keeps
 the transfer events. Replay matched the receipt and 46 writes.
 
+Contracts can read up to 256 staking delegations with `AllDelegations`.
+Replay proves the end of the delegator's range, reads staking parameters
+and converts shares using each validator's exchange rate. An incomplete
+range or missing validator stops replay. The fixture at 79,258,586 checks
+six positions against the response bytes from wasmd v0.54.12.
+
 Nested Wasm reply event collection, per-message gas limits, new contracts and
 account creation outside the intermediary path are unsupported. A transaction can
 make up to 64 VM calls. EndBlock queries share a separate 32-call limit.
@@ -911,6 +917,7 @@ python3 scripts/record_withdraw.py https://rpc.osmosis.zone
 python3 scripts/record_position.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_position_exit.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_delegate.py https://rpc.osmosis.zone
+python3 scripts/record_delegations.py https://rpc.osmosis.zone
 python3 scripts/record_multisend.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_twap.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_auction.py https://osmosis-rpc.polkachu.com
