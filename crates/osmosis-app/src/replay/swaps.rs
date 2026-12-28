@@ -242,6 +242,25 @@ pub(super) struct Activity {
     pub(super) swaps: Vec<Swap>,
 }
 
+impl Activity {
+    pub(super) fn record(&mut self, input: &str, hop: &Hop, prices: Prices) {
+        self.prices.insert(hop.pool_id, prices);
+        self.swaps.push(Swap {
+            pool: hop.pool_id,
+            input: input.to_owned(),
+            output: hop.token_out.clone(),
+        });
+    }
+}
+
+#[cfg(feature = "wasm")]
+pub(super) struct ContractOutput<'a> {
+    pub input: &'a str,
+    pub hops: Vec<Hop>,
+    pub specified: Int,
+    pub maximum: Int,
+}
+
 /// Bind the sender to the transaction signer, calling contract or
 /// delegated grant before reading the pool or any balances.
 pub(super) struct Trade {
@@ -284,6 +303,44 @@ impl Trade {
     #[cfg(feature = "wasm")]
     pub(super) fn sender(&self) -> &str {
         &self.trade.sender
+    }
+
+    fn check_sender_fee(&self, store: &impl Store) -> Result<()> {
+        let exempt: Vec<String> = serde_json::from_slice(&read(
+            store,
+            "params",
+            b"poolmanager/ReducedTakerFeeByWhitelist",
+        )?)?;
+        ensure!(
+            !exempt.contains(&self.trade.sender),
+            "reduced-fee sender unsupported"
+        );
+        Ok(())
+    }
+
+    // Split routes have an aggregate limit. Only a single route can
+    // supply the signed maximum directly to the first pool.
+    #[cfg(feature = "wasm")]
+    pub(super) fn contract_output(&self, store: &impl Store) -> Result<Option<ContractOutput<'_>>> {
+        let [path] = self.trade.paths.as_slice() else {
+            return Ok(None);
+        };
+        if self.kind != Kind::ExactOut {
+            return Ok(None);
+        }
+        let (input, hops) = path.trading_order(&self.trade.denom, self.kind)?;
+        if pools::protocol_type(store, hops.first().context("empty route")?.pool_id)? != 3 {
+            return Ok(None);
+        }
+        self.check_sender_fee(store)?;
+        let maximum = amount(&self.trade.limit)?;
+        ensure!(maximum.is_positive(), "expected positive maximum input");
+        Ok(Some(ContractOutput {
+            input,
+            hops,
+            specified: amount(&path.specified)?,
+            maximum,
+        }))
     }
 
     // A single path may start with a CosmWasm pool. The native router
@@ -362,15 +419,7 @@ impl Trade {
     ) -> Result<Vec<u8>> {
         let trade = &self.trade;
         let kind = self.kind;
-        let exempt: Vec<String> = serde_json::from_slice(&read(
-            store,
-            "params",
-            b"poolmanager/ReducedTakerFeeByWhitelist",
-        )?)?;
-        ensure!(
-            !exempt.contains(&trade.sender),
-            "reduced-fee sender unsupported"
-        );
+        self.check_sender_fee(store)?;
         let mut total = Int::zero();
         let mut activity = Activity::default();
         for path in &trade.paths {
@@ -402,12 +451,7 @@ impl Trade {
                 )
                 .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
                 observe(input, hop, quote, &prices)?;
-                activity.prices.insert(hop.pool_id, prices);
-                activity.swaps.push(Swap {
-                    pool: hop.pool_id,
-                    input: input.to_owned(),
-                    output: hop.token_out.clone(),
-                });
+                activity.record(input, hop, prices);
                 changes.extend(step);
                 input = &hop.token_out;
             }

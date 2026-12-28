@@ -3,6 +3,7 @@
 
 mod authz;
 mod events;
+mod exact_out;
 mod factory;
 mod ibc;
 mod packets;
@@ -20,6 +21,7 @@ use crate::fees;
 use crate::wasm::Runtime;
 
 pub(super) use authz::EXEC;
+pub(super) use exact_out::SwapResult;
 pub(super) use packets::Outcome;
 
 const MAX_DEPTH: usize = 8;
@@ -284,7 +286,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         self.swap(&trade, depth).map(drop)
     }
 
-    fn check_pool(&mut self, id: u64, token_in: &str, token_out: &str) -> Result<(Pool, Vec<u8>)> {
+    fn check_pool(&mut self, id: u64) -> Result<(Pool, Vec<u8>)> {
         let state = self.changes.overlay(self.store);
         let key = [&[1][..], &id.to_be_bytes()].concat();
         let pool: Pool = decode(&read(&state, "cosmwasmpool", &key)?)?;
@@ -304,10 +306,6 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         ensure!(
             query(self.vm, br#"{"get_swap_fee":{}}"#)?["swap_fee"] == "0",
             "contract spread factor unsupported"
-        );
-        ensure!(
-            fees::trading_pair_fee(&state, token_in, token_out)?.is_zero(),
-            "nonzero contract pool taker fee unsupported"
         );
         Ok((pool, address))
     }
@@ -341,7 +339,12 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         else {
             return self.native(sender, trade);
         };
-        let (pool, address) = self.check_pool(id, &input.denom, &output)?;
+        let (pool, address) = self.check_pool(id)?;
+        ensure!(
+            fees::trading_pair_fee(&self.changes.overlay(self.store), &input.denom, &output)?
+                .is_zero(),
+            "nonzero contract pool taker fee unsupported"
+        );
         let token = funds(&input)?;
         fees::validate_denom(&token.denom)?;
         ensure!(!token.amount.is_zero(), "zero transfer");

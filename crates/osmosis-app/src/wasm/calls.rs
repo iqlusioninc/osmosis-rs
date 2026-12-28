@@ -119,21 +119,34 @@ impl<'a> Runtime<'a> {
         info: Option<MessageInfo>,
         msg: &[u8],
     ) -> Result<(Changes, Response)> {
+        let (changes, result) = self.dispatch_result(store, index, contract, info, msg)?;
+        match result {
+            ContractResult::Ok(response) => Ok((changes, response)),
+            ContractResult::Err(msg) => bail!("contract execution failed: {msg}"),
+        }
+    }
+
+    /// Keep the contract's explicit rejection separate from host errors,
+    /// traps and replay limits. Only the former can prove a failed swap.
+    pub(crate) fn dispatch_result(
+        &mut self,
+        store: &impl OrderedStore,
+        index: u32,
+        contract: &str,
+        info: Option<MessageInfo>,
+        msg: &[u8],
+    ) -> Result<(Changes, ContractResult<Response>)> {
         ensure!(
             (1..=128 * 1024).contains(&msg.len()),
             "invalid contract message length"
         );
         let env = self.env(contract, index);
         self.invoke(store, contract, true, |instance| {
-            let result = match info {
+            match info {
                 Some(info) => call_execute(instance, &env, &info, msg),
                 None => call_sudo(instance, &env, msg),
             }
-            .map_err(|e| anyhow!("contract VM: {e}"))?;
-            match result {
-                ContractResult::Ok(response) => Ok(response),
-                ContractResult::Err(msg) => bail!("contract execution failed: {msg}"),
-            }
+            .map_err(|e| anyhow!("contract VM: {e}"))
         })
     }
 
