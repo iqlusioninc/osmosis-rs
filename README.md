@@ -382,6 +382,16 @@ Validator membership changes remain unsupported. To refresh the extra
 parent proofs, run `python3 scripts/record_validators.py HTTPS_RPC_URL`
 with an archive that serves the recorded heights.
 
+Replay checks gas for a single native MsgSend with a native fee and a
+classic signature. It accounts for the intermediate account writes when
+the sender sets a key or the transfer creates an account. The three v33
+cases cover a new recipient at 79,260,317 (104,250 gas), a first signature
+and an emptied balance at 79,260,332 (99,533), and an existing recipient
+at 79,260,503 (90,555). The offline tests model the absent uosmo send
+override because its proof has an empty neighboring index. Database
+replay reads the override from state. Refresh the fixtures with
+`python3 scripts/record_send_gas.py HTTPS_RPC_URL`.
+
 For a single direct or legacy Amino delegation with an existing key
 and native fee, replay also checks gas used. The shared SDK meter charges
 for intermediate reward periods, repeated account reads and the two bank

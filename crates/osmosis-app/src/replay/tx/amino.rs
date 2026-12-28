@@ -256,8 +256,8 @@ mod tests {
     use osmosis_state::{Changes, Store};
     use prost::Message as _;
 
-    // Keep the signed mainnet transactions intact. Only their account
-    // metadata and fee balances are modeled in these unit tests.
+    // Keep the signed mainnet transactions intact. The account
+    // metadata, fee balances and store reads are modeled for these tests.
     struct Before {
         sender: &'static str,
         number: u64,
@@ -273,6 +273,19 @@ mod tests {
     impl Store for Before {
         fn get(&self, name: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
             let address = balances::address(self.sender)?;
+            // Model the ante reads separately from the sign bytes. Only
+            // the encoded size of the fee collector is used for gas.
+            if name == "txfees" && key == b"base_denom" {
+                return Ok(Some(b"uosmo".to_vec()));
+            }
+            if name == "params" && key == b"smartaccount/IsSmartAccountActive" {
+                return Ok(Some(b"true".to_vec()));
+            }
+            if name == "acc"
+                && key == cosmos_sdk_store::auth::account_key(&balances::module("fee_collector"))
+            {
+                return Ok(Some(vec![0; 104]));
+            }
             if name == "acc" && key == [0] {
                 // The v33 x/auth parameters at 79,255,001.
                 return Ok(Some(hex::decode("0880021007181e20ce0428e807")?));

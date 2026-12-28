@@ -23,6 +23,18 @@ fn check(fixture: &str, height: i64, hash: &str, code: u32, used: i64) -> Result
         #[cfg(feature = "wasm")]
         None,
     )?;
+    let bank_send = admitted.tx.messages[0].type_url == send::MSG_SEND;
+    let mut policy = Changes::default();
+    if bank_send {
+        // The adjacent reverse index has an empty value. As in the
+        // multisend fixture, require the proof-only read to fail and
+        // model the absent override in this isolated gas comparison.
+        // Replay against the full database reads the actual policy.
+        let key = b"\x04uosmo";
+        assert!(parent.get("bank", key).is_err());
+        policy.remove("bank", key.to_vec());
+    }
+    let parent = policy.overlay(&parent);
     let delivery = run_admitted(
         &ante.overlay(&parent),
         &block.block().header,
@@ -61,6 +73,12 @@ fn check(fixture: &str, height: i64, hash: &str, code: u32, used: i64) -> Result
         ] {
             assert_eq!(parent.get("staking", &key)?, after.get("staking", &key)?);
         }
+    } else if bank_send {
+        let balances = candidate
+            .changes
+            .iter()
+            .filter(|(s, k, _)| *s == "bank" && k[0] == cosmos_sdk_store::bank::BALANCES);
+        assert_eq!(balances.count(), 2);
     } else {
         assert!(
             candidate
@@ -207,4 +225,37 @@ fn delegation_gas_for_new_stake_and_a_slash_in_the_starting_period() -> Result<(
     assert_eq!(fresh.receipt.code, 0);
     assert_eq!(fresh.receipt.gas_used, Some(195_685));
     Ok(())
+}
+
+#[test]
+fn native_send_gas_creates_a_recipient() -> Result<()> {
+    check(
+        include_str!("../../../osmosis-verify/tests/fixtures/send-gas-79260316.json"),
+        79_260_316,
+        "7411BF61B800EC88BFE3C2CC936B63A5E78F5E104E15A6C333DC1241673229E5",
+        0,
+        104_250,
+    )
+}
+
+#[test]
+fn native_send_gas_sets_a_key_and_empties_the_balance() -> Result<()> {
+    check(
+        include_str!("../../../osmosis-verify/tests/fixtures/send-gas-79260331.json"),
+        79_260_331,
+        "19B895D288746409868A0C3C40DF3E9975CC33EF5D282B46C263723ABE9B1D8F",
+        0,
+        99_533,
+    )
+}
+
+#[test]
+fn native_send_gas_credits_an_existing_recipient() -> Result<()> {
+    check(
+        include_str!("../../../osmosis-verify/tests/fixtures/send-gas-79260502.json"),
+        79_260_502,
+        "0C9E51E21548FE9DC373ABE7C27A1D241F7C873814DA3EB2E416ECAABD483E6E",
+        0,
+        90_555,
+    )
 }

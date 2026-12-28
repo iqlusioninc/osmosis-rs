@@ -164,6 +164,13 @@ pub(super) fn existing_recipient(store: &impl Store, address: &[u8]) -> Result<(
     base_account(store, address).map(|_| ())
 }
 
+fn wrap_account(account: &Account) -> Any {
+    Any {
+        type_url: BASE_ACCOUNT.to_owned(),
+        value: account.encode_to_vec(),
+    }
+}
+
 fn write_account(
     store: &impl Store,
     changes: &mut Changes,
@@ -171,10 +178,7 @@ fn write_account(
     account: &Account,
     previous: Option<u64>,
 ) -> Result<()> {
-    let wrapper = Any {
-        type_url: BASE_ACCOUNT.to_owned(),
-        value: account.encode_to_vec(),
-    };
+    let wrapper = wrap_account(account);
     store_account(store, changes, address, account.number, &wrapper, previous)
 }
 
@@ -222,6 +226,16 @@ pub(super) fn receive_account(
     Ok(address)
 }
 
+pub(super) fn allocate(
+    lookup: impl FnMut(&[u8]) -> Result<Option<Vec<u8>>>,
+) -> Result<auth::Allocation> {
+    auth::next_account_number(crate::SDK_VERSION, lookup).map_err(|error| match error {
+        auth::SequenceError::Read(err) => err,
+        auth::SequenceError::InvalidNumber => anyhow::anyhow!("invalid account number counter"),
+        auth::SequenceError::Legacy(err) => err.into(),
+    })
+}
+
 /// The SDK checks the recipient after crediting it. A multi-send can
 /// repeat an output or allocate several consecutive account numbers.
 pub(super) fn ensure_recipient(
@@ -234,15 +248,7 @@ pub(super) fn ensure_recipient(
     if let Some(raw) = changes.get(store, "acc", &auth::account_key(address))? {
         return decode_account(address, &raw).map(|_| ());
     }
-    let allocation =
-        auth::next_account_number(crate::SDK_VERSION, |key| changes.get(store, "acc", key))
-            .map_err(|error| match error {
-                auth::SequenceError::Read(err) => err,
-                auth::SequenceError::InvalidNumber => {
-                    anyhow::anyhow!("invalid account number counter")
-                }
-                auth::SequenceError::Legacy(err) => err.into(),
-            })?;
+    let allocation = allocate(|key| changes.get(store, "acc", key))?;
     let number = allocation.number;
     // The supported mainnet subset stops before reusing account numbers.
     ensure!(number != u64::MAX, "account number overflow");
@@ -508,18 +514,20 @@ fn admit(
         )?;
         changes.extend(tracked);
     }
+    // Both classic modes use the same size and signature decorators.
+    // An authenticator handles its own gas and post-handler charges.
+    let meter = matches!(fee.amount.as_slice(), [c] if c.denom == "uosmo")
+        && super::meter::covers(&body.messages, had_key)?;
+    #[cfg(feature = "wasm")]
+    let meter = meter && hooks.is_none();
+    // SetPubKey writes the first key before IncrementSequence overwrites
+    // the same account. Only the gas calculation needs the first encoding.
+    let first_key = (meter && !had_key).then(|| wrap_account(&account).encode_to_vec());
     account.sequence = account
         .sequence
         .checked_add(1)
         .context("sequence overflow")?;
     write_account(store, changes, &address, &account, Some(account.number))?;
-    // Both classic modes use the same size and signature decorators.
-    // An authenticator handles its own gas and post-handler charges.
-    let meter = had_key
-        && matches!(fee.amount.as_slice(), [c] if c.denom == "uosmo")
-        && matches!(body.messages.as_slice(), [m] if m.type_url == super::staking::delegate::DELEGATE);
-    #[cfg(feature = "wasm")]
-    let meter = meter && hooks.is_none();
     let tx = Authenticated {
         sender: account.address,
         address,
@@ -535,6 +543,7 @@ fn admit(
                 account.number,
                 bytes.len(),
                 memo_params,
+                first_key,
             )
         })
         .transpose()?;
