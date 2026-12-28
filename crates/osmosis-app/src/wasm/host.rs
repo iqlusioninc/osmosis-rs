@@ -50,6 +50,7 @@ struct Cursor {
 type SmartQuery<'a> = dyn FnMut(&dyn OrderedStore, &str, &[u8]) -> Result<Vec<u8>> + 'a;
 
 pub(super) struct Host<'a> {
+    pub(super) height: Option<u64>,
     pub(super) time: Option<cosmwasm_std::Timestamp>,
     pub(super) smart: Option<&'a mut SmartQuery<'a>>,
     pub(super) shared_bytes: Option<std::rc::Rc<std::cell::Cell<usize>>>,
@@ -67,6 +68,7 @@ impl<'a> Host<'a> {
     pub(super) fn new(base: &'a dyn OrderedStore, contract: &[u8], writable: bool) -> Self {
         Self {
             base,
+            height: None,
             time: None,
             smart: None,
             shared_bytes: None,
@@ -237,6 +239,10 @@ impl<'a> Host<'a> {
                 let value = bank::supply(self.base, &request.denom)?;
                 single_coin(request.denom, &value)?
             }
+            QueryRequest::Staking(cosmwasm_std::StakingQuery::Delegation {
+                delegator,
+                validator,
+            }) => self.delegation(&delegator, &validator)?,
             QueryRequest::Staking(cosmwasm_std::StakingQuery::AllDelegations { delegator }) => {
                 self.all_delegations(&delegator)?
             }

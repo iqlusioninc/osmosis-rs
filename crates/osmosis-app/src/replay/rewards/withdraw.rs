@@ -46,14 +46,13 @@ fn release(store: &impl Store, changes: &mut Changes, val: &[u8], period: u64) -
         .get(store, STORE, &k)?
         .context("missing historical rewards")?;
     let mut history: ValidatorHistoricalRewards = decode(&bytes)?;
-    history.reference_count = history
-        .reference_count
-        .checked_sub(1)
-        .context("unreferenced reward period")?;
-    if history.reference_count == 0 {
-        changes.remove(STORE, k);
-    } else {
+    if let Some(count) = distribution::release_reference(history.reference_count)
+        .context("unreferenced reward period")?
+    {
+        history.reference_count = count.get();
         changes.set(STORE, k, history.encode_to_vec());
+    } else {
+        changes.remove(STORE, k);
     }
     Ok(())
 }
@@ -92,7 +91,7 @@ fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) ->
     ensure!(period.next() != 0, "reward period overflow");
     let history = ValidatorHistoricalRewards {
         cumulative_reward_ratio: to_proto(&sum),
-        reference_count: 2,
+        reference_count: distribution::acquire_reference(crate::SDK_VERSION, 1)?,
     };
     writes.set(
         STORE,
@@ -222,6 +221,35 @@ fn pay(
             .collect(),
     }
     .encode_to_vec())
+}
+
+/// The wasmd distribution query closes a period in a private cache.
+/// Only its decimal rewards escape the query. The account keeps its
+/// starting record and the next real withdrawal sees the original period.
+#[cfg(feature = "wasm")]
+pub(crate) fn delegation_rewards(
+    store: &impl OrderedStore,
+    owner: &[u8],
+    operator: &[u8],
+    height: u64,
+    rate: ExchangeRate<'_>,
+    shares: &LegacyDec,
+) -> Result<Vec<DecCoin>> {
+    ensure!(
+        shares.is_positive() && shares <= rate.shares,
+        "invalid delegation shares"
+    );
+    let mut cache = Changes::default();
+    let end = close(store, &mut cache, operator, rate.tokens)?;
+    let view = cache.overlay(store);
+    let delegation = Delegator {
+        owner,
+        operator,
+        height,
+    };
+    let start: DelegatorStartingInfo = decode(&read(&view, STORE, &delegation.key()?)?)?;
+    let current = rate.tokens_from_shares(shares)?;
+    earned(&view, operator, &start, &end, &current, height)
 }
 
 /// The F1 hooks close the old period before new shares are issued and
