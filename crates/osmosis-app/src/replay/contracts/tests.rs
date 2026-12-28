@@ -507,3 +507,54 @@ fn direct_and_delegated_balancer_minimums_discard_every_hop() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_later_minimum_reverts_the_first_swap_and_both_hooks() -> Result<()> {
+    use crate::replay::{Any, run_messages};
+    let parent = Parent(serde_json::from_str(include_str!(
+        "../../../tests/fixtures/contract-route-79255110.json"
+    ))?);
+    let header = Header {
+        chain_id: "osmosis-1".to_owned(),
+        height: 79_255_111,
+        time: ctypes::Time::from_unix(1_798_380_096, 35_861_320),
+        ..Header::default()
+    };
+    let dir = tempfile::tempdir()?;
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let sender = bank::address(ADAPTER)?;
+    let mut key = bank::prefix(&sender)?;
+    key.extend_from_slice(INPUT.as_bytes());
+    let mut ante = Changes::default();
+    // The first trade can return 867146. The same trade against its
+    // changed reserves falls below that minimum in the second message.
+    ante.set("bank", key, b"5554594".to_vec());
+    let CosmosMsg::Any(swap) = message("867146") else {
+        bail!("expected an SDK swap");
+    };
+    let msg = Any {
+        type_url: swaps::EXACT_IN.into(),
+        value: swap.value.to_vec(),
+    };
+    let tx = tx::Authenticated {
+        sender: ADAPTER.into(),
+        address: sender,
+        messages: vec![msg.clone(), msg],
+        gas_wanted: 2_000_000,
+    };
+    let store = ante.overlay(&parent);
+    let delivered = run_messages(&store, &header, &tx, Some(&mut vm), 0)?;
+    assert_eq!(delivered.receipt.code, 7);
+    assert_eq!(delivered.receipt.gas_wanted, tx.gas_wanted);
+    assert!(delivered.receipt.data.is_empty());
+    assert_eq!(delivered.changes.iter().count(), 0);
+    assert!(delivered.touched.prices.is_empty());
+    assert!(delivered.touched.swaps.is_empty());
+    let after = delivered.changes.overlay(&store);
+    assert_eq!(
+        bank::balance(&after, ADAPTER, INPUT)?,
+        Int::from_u64(5_554_594)
+    );
+    assert!(bank::balance(&after, ADAPTER, OUTPUT)?.is_zero());
+    Ok(())
+}

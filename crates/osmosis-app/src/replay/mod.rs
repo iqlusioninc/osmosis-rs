@@ -198,10 +198,7 @@ struct Delivery {
 
 impl Delivery {
     fn failed_swap(tx: &tx::Authenticated, error: anyhow::Error) -> Result<Self> {
-        if tx.messages.len() != 1 {
-            return Err(error);
-        }
-        if error.is::<swaps::ExhaustedTicks>() {
+        if tx.messages.len() == 1 && error.is::<swaps::ExhaustedTicks>() {
             return Ok(Self::failed(tx, 1));
         }
         if let Some(reason) = error.downcast_ref::<swaps::MinimumOutput>()
@@ -475,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn only_known_single_message_minimums_become_receipts() -> Result<()> {
+    fn only_proven_minimums_become_receipts() -> Result<()> {
         use swaps::MinimumOutput;
         let mut tx = tx::Authenticated {
             sender: String::new(),
@@ -503,7 +500,9 @@ mod tests {
         #[cfg(feature = "wasm")]
         assert!(Delivery::failed_swap(&tx, MinimumOutput::UncheckedReturn.into()).is_err());
         tx.messages.push(tx.messages[0].clone());
-        assert!(Delivery::failed_swap(&tx, MinimumOutput::Concentrated.into()).is_err());
+        let reverted = Delivery::failed_swap(&tx, MinimumOutput::Concentrated.into())?;
+        assert_eq!(reverted.receipt.code, 1);
+        assert!(Delivery::failed_swap(&tx, anyhow::anyhow!("unsupported message")).is_err());
         Ok(())
     }
 }
