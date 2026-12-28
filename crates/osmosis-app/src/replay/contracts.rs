@@ -228,24 +228,37 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 wants_reply.then(|| ibc::success(sub.id, sub.payload, sent))
             } else if wants_reply {
                 ensure!(depth < MAX_DEPTH, "reply exceeds contract call depth");
-                let CosmosMsg::Wasm(cosmwasm_std::WasmMsg::Execute {
-                    contract_addr,
-                    msg,
-                    funds,
-                }) = sub.msg
-                else {
-                    bail!("unsupported non-Wasm reply");
-                };
-                ensure!(
-                    contract_addr == contract,
-                    "reply to a different contract unsupported"
-                );
-                self.events.start()?;
-                let result = self
-                    .execute(contract, contract, funds, &msg, depth + 1)
-                    .map_err(child_error)?;
-                let events = self.events.finish();
-                Some(execute_reply(sub.id, sub.payload, result, events))
+                if let Some((url, bytes)) = sdk_envelope(&sub.msg) {
+                    let result = self
+                        .sdk_swap(contract, url, bytes, depth + 1)
+                        .map_err(child_error)?;
+                    Some(success_reply(
+                        sub.id,
+                        sub.payload,
+                        format!("{url}Response"),
+                        result,
+                        Vec::new(),
+                    ))
+                } else {
+                    let CosmosMsg::Wasm(cosmwasm_std::WasmMsg::Execute {
+                        contract_addr,
+                        msg,
+                        funds,
+                    }) = sub.msg
+                    else {
+                        bail!("unsupported non-Wasm reply");
+                    };
+                    ensure!(
+                        contract_addr == contract,
+                        "reply to a different contract unsupported"
+                    );
+                    self.events.start()?;
+                    let result = self
+                        .execute(contract, contract, funds, &msg, depth + 1)
+                        .map_err(child_error)?;
+                    let events = self.events.finish();
+                    Some(execute_reply(sub.id, sub.payload, result, events))
+                }
             } else {
                 self.message(contract, sub.msg, depth + 1)
                     .map_err(child_error)?;
@@ -267,9 +280,10 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         Ok(data)
     }
 
-    // Deployed v33 contracts also use the Stargate name for Any.
-    #[allow(deprecated, reason = "Osmosis v33 adapters use the Stargate encoding")]
     fn message(&mut self, sender: &str, message: CosmosMsg, depth: usize) -> Result<()> {
+        if let Some((url, bytes)) = sdk_envelope(&message) {
+            return self.sdk_message(sender, url, bytes, depth);
+        }
         match message {
             CosmosMsg::Bank(BankMsg::Send { to_address, amount }) => {
                 self.send(sender, &to_address, &amount)
@@ -281,10 +295,6 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             }) => {
                 self.execute(sender, &contract_addr, funds, &msg, depth)?;
                 Ok(())
-            }
-            CosmosMsg::Any(any) => self.sdk_message(sender, &any.type_url, &any.value, depth),
-            CosmosMsg::Stargate { type_url, value } => {
-                self.sdk_message(sender, &type_url, &value, depth)
             }
             _ => bail!("unsupported contract submessage"),
         }
@@ -308,12 +318,16 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             self.changes.extend(movement.changes);
             return Ok(());
         }
+        self.sdk_swap(sender, url, bytes, depth).map(drop)
+    }
+
+    fn sdk_swap(&mut self, sender: &str, url: &str, bytes: &[u8], depth: usize) -> Result<Vec<u8>> {
         ensure!(
             matches!(url, swaps::EXACT_IN | swaps::GAMM_EXACT_IN),
             "unsupported contract message {url}"
         );
         let trade = swaps::Trade::decode(sender, url, bytes)?;
-        self.swap(&trade, depth).map(drop)
+        self.swap(&trade, depth)
     }
 
     fn check_pool(&mut self, id: u64) -> Result<(Pool, Vec<u8>)> {
@@ -505,19 +519,46 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
     }
 }
 
-#[allow(
-    deprecated,
-    reason = "wasmd v0.54 returns both legacy data and typed replies"
-)]
+#[allow(deprecated, reason = "Osmosis v33 adapters use the Stargate encoding")]
+fn sdk_envelope(message: &CosmosMsg) -> Option<(&str, &[u8])> {
+    match message {
+        CosmosMsg::Any(any) => Some((&any.type_url, &any.value)),
+        CosmosMsg::Stargate { type_url, value } => Some((type_url, value)),
+        _ => None,
+    }
+}
+
 fn execute_reply(
     id: u64,
     payload: cosmwasm_std::Binary,
     data: Vec<u8>,
     events: Vec<cosmwasm_std::Event>,
 ) -> cosmwasm_std::Reply {
+    success_reply(
+        id,
+        payload,
+        "/cosmwasm.wasm.v1.MsgExecuteContractResponse".to_owned(),
+        data.encode_to_vec(),
+        events,
+    )
+}
+
+/// wasmd v0.54 returns both legacy data and typed responses. Only a
+/// Wasm submessage exposes its events to the parent. Gas used stays zero.
+#[allow(
+    deprecated,
+    reason = "wasmd v0.54 returns both legacy data and typed replies"
+)]
+fn success_reply(
+    id: u64,
+    payload: cosmwasm_std::Binary,
+    type_url: String,
+    value: Vec<u8>,
+    events: Vec<cosmwasm_std::Event>,
+) -> cosmwasm_std::Reply {
     use cosmwasm_std::{Binary, MsgResponse, Reply, SubMsgResponse, SubMsgResult};
 
-    let value = Binary::from(data.encode_to_vec());
+    let value = Binary::from(value);
     Reply {
         id,
         payload,
@@ -525,10 +566,7 @@ fn execute_reply(
         result: SubMsgResult::Ok(SubMsgResponse {
             events,
             data: (!value.is_empty()).then(|| value.clone()),
-            msg_responses: vec![MsgResponse {
-                type_url: "/cosmwasm.wasm.v1.MsgExecuteContractResponse".to_owned(),
-                value,
-            }],
+            msg_responses: vec![MsgResponse { type_url, value }],
         }),
     }
 }

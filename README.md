@@ -558,7 +558,8 @@ are outside this subset.
 For legacy Amino signatures, the inline message must use integers that
 survive Go's JSON number conversion. The test at
 79,255,003 checks a recorded signature and a modified payload. Replay supports replies to
-successful ICS-20 sends and successful Wasm self-calls. A self-call reply
+successful ICS-20 sends, exact-input swaps and Wasm self-calls. SDK
+replies include both the original protobuf data and its typed response. A self-call reply
 can carry up to 1,024 events, 8,192 attributes and 1 MiB of event text.
 Nested Wasm replies, per-message gas limits, new contracts and
 account creation outside the intermediary path are unsupported. Each block is limited to 32 calls and eight distinct binaries.
