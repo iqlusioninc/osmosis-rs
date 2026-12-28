@@ -18,7 +18,7 @@ use celestia_proto::{
 };
 use cosmos_sdk_capability as capability;
 use cosmos_sdk_ibc::transfer::SendAction;
-use cosmos_sdk_ibc::{IbcGo, host, packet, transfer};
+use cosmos_sdk_ibc::{host, packet, tendermint, transfer};
 use cosmos_sdk_math::Int;
 use cosmos_sdk_store::wasmd;
 use ctypes::Time;
@@ -107,7 +107,7 @@ impl Data<'_> {
         if forwarded.is_some() {
             data.marshal_json()
         } else {
-            IbcGo::V8.packet_bytes(&data)
+            crate::IBC_HOST.packet_bytes(&data)
         }
     }
 }
@@ -119,7 +119,7 @@ fn full_denom(store: &impl Store, denom: &str) -> Result<String> {
         validate_denom(denom)?;
         return Ok(denom.to_owned());
     };
-    let key = IbcGo::V8.denom_key(&hash);
+    let key = crate::IBC_HOST.denom_key(&hash);
     let trace: DenomTrace = decode(&read(store, PORT, &key)?)?;
     ensure!(
         transfer::ibc_denom(&trace.path, &trace.base_denom) == denom,
@@ -127,7 +127,7 @@ fn full_denom(store: &impl Store, denom: &str) -> Result<String> {
     );
     validate_denom(&trace.base_denom)?;
     let full = transfer::full_denom_path(&trace.path, &trace.base_denom);
-    let parsed = IbcGo::V8.parse_denom(&full);
+    let parsed = crate::IBC_HOST.parse_denom(&full);
     ensure!(
         !parsed.path.is_empty() && parsed.path == trace.path && parsed.base == trace.base_denom,
         "unsupported denomination trace"
@@ -148,7 +148,7 @@ impl<'a> Outgoing<'a> {
     pub(in crate::replay) fn resolve(store: &impl Store, msg: &'a MsgTransfer) -> Result<Self> {
         let coin = msg.token.as_ref().context("missing transfer token")?;
         let mut value = amount(coin.amount.as_bytes())?;
-        if IbcGo::V8.send_amount(&coin.amount) == transfer::SendAmount::TotalBalance {
+        if crate::IBC_HOST.send_amount(&coin.amount) == transfer::SendAmount::TotalBalance {
             value = bank::balance(store, &msg.sender, &coin.denom)?;
         }
         ensure!(value.is_positive(), "empty transfer");
@@ -286,7 +286,11 @@ pub(super) fn active_client(store: &impl Store, now: Time, id: &str) -> Result<(
     )?;
     let trusted = state.block_time()?.unix_nanos();
     ensure!(
-        trusted + i128::from(nanos(&client.trusting_period)?) > now.unix_nanos(),
+        !tendermint::is_expired(
+            trusted,
+            i128::from(nanos(&client.trusting_period)?),
+            now.unix_nanos()
+        ),
         "expired IBC client"
     );
     Ok((client, trusted))
@@ -340,7 +344,9 @@ pub(super) fn endpoint(
         (host::Identifier::Channel, &cp.channel_id),
     ] {
         ensure!(
-            IbcGo::V8.validate_identifier(kind, id.as_bytes()).is_ok(),
+            crate::IBC_HOST
+                .validate_identifier(kind, id.as_bytes())
+                .is_ok(),
             "invalid counterparty {kind:?} identifier"
         );
     }

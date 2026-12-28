@@ -12,7 +12,7 @@ use celestia_proto::ibc::{
     },
 };
 use cosmos_sdk_ibc::{
-    IbcGo, acknowledgement,
+    acknowledgement,
     transfer::{self, ReceiveAction},
 };
 use cosmos_sdk_store::wasmd;
@@ -114,7 +114,7 @@ impl Transfer {
     }
 
     fn refund_tokens(&self, store: &impl Store, source: (&str, &str)) -> Result<(String, Changes)> {
-        let local = IbcGo::V8.refund_denom(source, &self.denom);
+        let local = crate::IBC_HOST.refund_denom(source, &self.denom);
         let token = resolve_token(store, local)?;
         self.credit(store, source, token, &self.sender)
     }
@@ -168,7 +168,7 @@ fn local_token(
     packet: &Packet,
     denom: &str,
 ) -> Result<(ReceiveAction, String)> {
-    let local = IbcGo::V8.receive_denom(
+    let local = crate::IBC_HOST.receive_denom(
         (&packet.source_port, &packet.source_channel),
         (&packet.destination_port, &packet.destination_channel),
         denom,
@@ -200,7 +200,7 @@ fn proven_voucher(store: &impl Store, parsed: transfer::Trace<'_>) -> Result<Str
         base_denom: parsed.base.to_owned(),
     };
     let hash = transfer::denom_trace_hash(&trace.path, &trace.base_denom);
-    let key = IbcGo::V8.denom_key(&hash);
+    let key = crate::IBC_HOST.denom_key(&hash);
     let proven: DenomTrace = decode(&read(store, transfer::PORT_ID, &key)?)?;
     ensure!(proven == trace, "inbound denomination trace mismatch");
     Ok(transfer::ibc_denom(&trace.path, &trace.base_denom))

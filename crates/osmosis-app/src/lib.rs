@@ -11,4 +11,8 @@ pub mod replay;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 
-pub use osmosis_state::{SDK_VERSION, Store};
+pub use osmosis_state::{MODULES, SDK_VERSION, Store};
+
+/// Classic packet and transfer rules for the v33 IBC dependency.
+pub const IBC_HOST: cosmos_sdk_ibc::IbcGo =
+    cosmos_sdk_ibc::IbcGo::for_release(MODULES.ibc).expect("v33 requires an IBC host");

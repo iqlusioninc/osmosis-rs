@@ -488,7 +488,7 @@ fn direct_voucher(
         "{}/{}/{}",
         packet.source_port, packet.source_channel, data.denom
     );
-    let direction = IbcGo::V8.receive_denom(
+    let direction = cosmos_sdk_ibc::IbcGo::V8.receive_denom(
         (&packet.source_port, &packet.source_channel),
         (&packet.destination_port, &packet.destination_channel),
         &returning,
