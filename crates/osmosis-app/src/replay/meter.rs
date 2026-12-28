@@ -2,24 +2,62 @@
 //! A state proof can supply several keeper reads. Each still costs gas.
 
 mod delegation;
+mod payment;
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::auth::v1beta1::Params;
 use cosmos_sdk_gas::ante::{Key, SignatureCosts, charge_signature, charge_size};
 use cosmos_sdk_gas::{GasConfig, StoreCharge, TransactionGas};
 use cosmos_sdk_store::{auth, bank, length_prefixed, tokenfactory, wasmd};
-use osmosis_state::{Changes, Store};
+use osmosis_state::{Changes, OrderedStore, Store};
 
-use super::{balances, decode, tx};
+use super::{Any, Delivery, balances, decode, send, staking::delegate::DELEGATE, tx};
 
 const KV: GasConfig = GasConfig::kv();
 const SMART_ACTIVE: &[u8] = b"smartaccount/IsSmartAccountActive";
 const DENOM: &str = "uosmo";
 
+pub(super) fn covers(messages: &[Any], had_key: bool) -> Result<bool> {
+    let [msg] = messages else { return Ok(false) };
+    match msg.type_url.as_str() {
+        DELEGATE => Ok(had_key),
+        send::MSG_SEND => {
+            let msg: send::Send = decode(&msg.value)?;
+            Ok(matches!(msg.coins.as_slice(), [coin] if coin.denom == DENOM))
+        }
+        _ => Ok(false),
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Meter(TransactionGas);
 
 impl Meter {
+    pub(super) fn settle(
+        mut self,
+        store: &impl OrderedStore,
+        tx: &tx::Authenticated,
+        height: i64,
+        mut delivery: Delivery,
+    ) -> Result<Delivery> {
+        let charged = match tx.messages[0].type_url.as_str() {
+            DELEGATE => self.delegate(store, &delivery.changes, tx, u64::try_from(height)?),
+            send::MSG_SEND => self.native_send(store, &delivery.changes, tx),
+            _ => anyhow::bail!("unmetered transaction"),
+        }
+        .and_then(|()| {
+            // The post-handler checks the circuit breaker once more.
+            self.read(store, "params", SMART_ACTIVE).map(|_| ())
+        });
+        if self.0.first_out_of_gas().is_some() {
+            delivery = Delivery::failed(tx, 11);
+        } else {
+            charged?;
+        }
+        delivery.receipt.gas_used = Some(i64::try_from(self.0.consumed())?);
+        Ok(delivery)
+    }
+
     fn charge(&mut self, charge: StoreCharge) -> Result<()> {
         self.0
             .consume_store(charge)
@@ -100,7 +138,7 @@ impl Meter {
         self.set_balance(owner, after.get("bank", &key)?)
     }
 
-    // Classic v33 ante, one existing secp256k1 signer paying a native fee.
+    // Classic v33 ante, one secp256k1 signer paying a native fee.
     // An ante gas failure has a different rollback boundary, so it stops
     // replay before the message meter can classify a failed transaction.
     pub(super) fn ante(
@@ -110,6 +148,7 @@ impl Meter {
         number: u64,
         size: usize,
         memo_params: Option<Vec<u8>>,
+        first_key: Option<Vec<u8>>,
     ) -> Result<Self> {
         let mut meter = Self(TransactionGas::new(u64::try_from(tx.gas_wanted)?));
         let signed = &tx.address;
@@ -152,6 +191,12 @@ impl Meter {
 
         // SetPubKey, ValidateSigCount, SigGasConsume and SigVerification.
         meter.cached(&key, &account)?;
+        let account = if let Some(updated) = first_key {
+            meter.write_account(signed, number, Some(&account), updated.clone())?;
+            updated
+        } else {
+            account
+        };
         meter.cached(auth::PARAMS, &raw)?;
         meter.cached(auth::PARAMS, &raw)?;
         meter.cached(&key, &account)?;
@@ -165,13 +210,15 @@ impl Meter {
         .map_err(|e| anyhow::anyhow!("signature gas: {e:?}"))?;
         meter.cached(&key, &account)?;
 
-        // IncrementSequence and the collections account-number index.
+        // IncrementSequence reads the signer. The collections index
+        // loads the old number again inside write_account.
         meter.cached(&key, &account)?;
-        meter.cached(&key, &account)?;
-        meter.charge(KV.delete())?;
-        meter.charge(KV.has())?;
-        meter.set(&auth::number_key(number), signed)?;
-        meter.set(&key, &super::read(&after, "acc", &key)?)?;
+        meter.write_account(
+            signed,
+            number,
+            Some(&account),
+            super::read(&after, "acc", &key)?,
+        )?;
         Ok(meter)
     }
 }

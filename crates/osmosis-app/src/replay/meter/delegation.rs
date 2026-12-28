@@ -15,31 +15,14 @@ use cosmos_sdk_store::{address_key, distribution as rewards, length_prefixed, st
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
-use super::{KV, Meter, SMART_ACTIVE};
-use crate::replay::{Delivery, amount, balances, decode, read, staking::operator, tx};
+use super::{KV, Meter};
+use crate::replay::{amount, balances, decode, read, staking::operator, tx};
 
 const STAKE: &str = "staking";
 const DIST: &str = "distribution";
 
 impl Meter {
-    pub(in crate::replay) fn settle(
-        mut self,
-        store: &impl OrderedStore,
-        tx: &tx::Authenticated,
-        height: i64,
-        mut delivery: Delivery,
-    ) -> Result<Delivery> {
-        let charged = self.delegate(store, &delivery.changes, tx, u64::try_from(height)?);
-        if self.0.first_out_of_gas().is_some() {
-            delivery = Delivery::failed(tx, 11);
-        } else {
-            charged?;
-        }
-        delivery.receipt.gas_used = Some(i64::try_from(self.0.consumed())?);
-        Ok(delivery)
-    }
-
-    fn delegate(
+    pub(super) fn delegate(
         &mut self,
         store: &impl OrderedStore,
         writes: &Changes,
@@ -99,8 +82,6 @@ impl Meter {
         self.cached(&val, &next_val)?;
         self.cached(&keys.primary, &next_del)?;
         self.set(&start_key, &read(&after, DIST, &start_key)?)?;
-        // The post-handler checks the circuit breaker once more.
-        self.read(store, "params", SMART_ACTIVE)?;
         Ok(())
     }
 }
