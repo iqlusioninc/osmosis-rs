@@ -88,7 +88,7 @@ fn log2(value: &LegacyDec) -> Result<LegacyDec> {
 pub(super) fn spots(sqrt: &BigUint) -> Result<(LegacyDec, LegacyDec)> {
     let squared = Precision::Double.round_unsigned(&(sqrt * sqrt));
     ensure!(squared >= BigUint::one(), "zero spot price");
-    let inverse = Precision::Double.round_unsigned(&(&*BIG * &*BIG * &*BIG / &squared));
+    let inverse = Precision::Double.quotient_unsigned(&BIG, &squared)?;
     let sdk = |value: BigUint| LegacyDec::from_bigint_with_prec(&BigInt::from(value / &*DEC), 18);
     Ok((sdk(inverse)?, sdk(squared)?))
 }
@@ -259,6 +259,10 @@ mod tests {
             log2(&"70.245373499276960076".parse()?)?.to_string(),
             "6.134331304570432157"
         );
+        assert!(spots(&BigUint::from(0u8)).is_err());
+        let (inverse, price) = spots(&(&*BIG * 3u8))?;
+        assert_eq!(price.to_string(), "9.000000000000000000");
+        assert_eq!(inverse.to_string(), "0.111111111111111111");
         let sqrt = "119142629502508398963464742638562255".parse()?;
         let (p0, p1) = spots(&sqrt)?;
         assert_eq!(p0.to_string(), "70.447508531702309027");

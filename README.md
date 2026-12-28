@@ -13,7 +13,10 @@ supply integer and fixed-point arithmetic, delegation exchange rates, reward
 allocation, denomination rules, store keys, bank index updates, commitment
 proofs and missed-vote accounting. Coin validation uses the Go 1.26 Unicode
 15.0 tables selected for Osmosis v33. Both 18- and 36-place fixed-point
-calculations use the same half-even rounding operation.
+calculations use the same half-even rounding operation. Stableswap
+ratios and concentrated liquidity spot prices use the SDK division
+helper with 36 extra digits before rounding. The conversion to an
+18-place spot price then drops the lower 18 digits.
 Osmosis selects the vote position relative to the bonding height and
 leaves the stored offset unchanged.
 
@@ -227,6 +230,24 @@ digest of the compressed stream. That digest can change with compression.
 To authenticate the exported state, restore it into a fresh directory using
 a trusted checkpoint at the exported height.
 
+### Cross-check the exported state
+
+At osmosis-1 height 79,255,600, a Rust export produced 584 format-3
+chunks. We stored those chunks through the Osmosis SDK
+v0.50.14-v30-osmo snapshot store and repackaged them with its Go
+`DumpArchiveCmd`. Rust imported 411,319,126 IAVL nodes from that archive.
+The signed header at 79,255,601 committed to the restored application root
+`0CF7EC0C7758585A0F6B5ED8139674E6020C4D64BDC4F8A857AE837F7280F3A0`.
+
+To repeat the comparison, keep the source database at the exported
+height. Run the restore command above on the archive with a fresh
+destination and a trusted header. Compare `--state DIR stores` for both
+databases, including the state height, app hash and individual roots. For each
+code directory, compare the filenames and verify that every filename is the
+SHA-256 digest of its contents.
+The recorded run matched all 39 roots and 1,759 Wasm binaries
+(895,784,539 bytes). Both `08-wasm` directories were empty.
+
 ## Query a restored contract
 
 The VM dependency requires Rust 1.99 or newer. Build with the optional `wasm` feature and the backend used at restore.
@@ -312,6 +333,8 @@ Replay supports direct signatures and legacy Amino signatures for
 native bank sends, withdrawals, single-route exact-input swaps and
 ICS-20 transfers. A signed transfer of 50,000 uosmo at 79,255,633 checks
 the legacy bank field names, recipient and amount.
+Direct signing borrows the original transaction body and authentication
+bytes. Both direct and legacy Amino encoding use cosmos-sdk-signing.
 The application uses the same `Int` and `LegacyDec` types as the bank
 and reward keepers through `cosmos-sdk-math`. The SDK slashing rules use
 the validator's start height to select a missed-vote bit. Unchanged votes

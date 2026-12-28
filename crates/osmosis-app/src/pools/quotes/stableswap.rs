@@ -16,8 +16,7 @@ fn unit() -> BigInt {
 }
 
 fn mul(x: &BigInt, y: &BigInt) -> BigInt {
-    let (sign, product) = (x * y).into_parts();
-    BigInt::from_biguint(sign, Precision::Double.round_unsigned(&product))
+    Precision::Double.round(&(x * y))
 }
 
 // BigDec.Quo computes an extra 36 digits before banker's rounding.
@@ -26,8 +25,7 @@ fn quotient(x: &BigInt, y: &BigInt) -> Result<BigInt> {
         !x.is_negative() && y.is_positive(),
         "invalid Stableswap ratio"
     );
-    let digits = x.magnitude() * &*BIG * &*BIG / y.magnitude();
-    Ok(BigInt::from(Precision::Double.round_unsigned(&digits)))
+    Ok(Precision::Double.quotient(x, y)?)
 }
 
 fn invariant(x: &BigInt, y: &BigInt, rest: &BigInt) -> BigInt {

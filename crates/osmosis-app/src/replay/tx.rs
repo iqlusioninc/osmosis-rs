@@ -116,18 +116,6 @@ struct Account {
     sequence: u64,
 }
 
-#[derive(Clone, Message)]
-struct SignDoc {
-    #[prost(bytes, tag = "1")]
-    body: Vec<u8>,
-    #[prost(bytes, tag = "2")]
-    auth: Vec<u8>,
-    #[prost(string, tag = "3")]
-    chain_id: String,
-    #[prost(uint64, tag = "4")]
-    account: u64,
-}
-
 pub(super) struct Authenticated {
     pub sender: String,
     pub address: Vec<u8>,
@@ -236,13 +224,12 @@ pub(super) fn authenticate(
     let fee = auth.fee.context("missing fee")?;
     let (sign_bytes, invalid) = match signer.mode.as_slice() {
         DIRECT => (
-            SignDoc {
-                body: raw.body,
-                auth: raw.auth,
-                chain_id: header.chain_id.clone(),
-                account: account.number,
+            cosmos_sdk_signing::Direct {
+                body: &raw.body,
+                chain_id: header.chain_id.as_bytes(),
+                account_number: account.number,
             }
-            .encode_to_vec(),
+            .encode(&raw.auth),
             "invalid direct signature",
         ),
         // SIGN_MODE_LEGACY_AMINO_JSON.
