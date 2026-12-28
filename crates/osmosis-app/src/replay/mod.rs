@@ -335,13 +335,18 @@ fn run_messages(
                 rewards::withdraw::COMMISSION => {
                     rewards::withdraw::commission(&parent, tx, &message.value, &mut writes)?
                 }
-                rewards::withdraw::WITHDRAW => rewards::withdraw::apply(
+                rewards::withdraw::WITHDRAW => match rewards::withdraw::apply(
                     &parent,
                     header.height,
                     tx,
                     &message.value,
                     &mut writes,
-                )?,
+                )? {
+                    rewards::withdraw::Outcome::Paid(response) => response,
+                    rewards::withdraw::Outcome::Rejected(err) => {
+                        return Ok(Delivery::failed(tx, err.code()));
+                    }
+                },
                 #[cfg(feature = "wasm")]
                 tx::smart::register::ADD | tx::smart::register::REMOVE => {
                     writes = tx::smart::register::apply(
@@ -503,6 +508,69 @@ struct Responses {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absent_delegation_reverts_messages_and_keeps_the_signed_ante() -> Result<()> {
+        use crate::replay::recorded::{Recording, check_balances};
+        use osmosis_verify::chain::{Config, Follower, Time};
+        use osmosis_verify::state::State;
+
+        let mut rpc = Recording(serde_json::from_str(include_str!(
+            "../../../osmosis-verify/tests/fixtures/absent-delegation-79262033.json"
+        ))?);
+        let anchor =
+            hex::decode("B4BDC4160D5B460EDCB0C6A9CFB7012DE10CEA0A5CCAD531530656E136EAE7E3")?;
+        let mut follower = Follower::new(&rpc, 79_262_033, &anchor, Config::default())?;
+        let now = Time::from_unix(1_798_387_200, 0);
+        let block = follower.advance(&rpc, now)?;
+        let next = follower.advance(&rpc, now)?;
+        let parent = State::new(&rpc, &block);
+        let header = &block.block().header;
+        let mut ante = Changes::default();
+        let tx = tx::authenticate(&parent, header, &block.block().data.txs[0].0, 1, &mut ante)?;
+        let deliver = |proofs: &Recording, writes: &Changes| {
+            run_messages(
+                &writes.overlay(&State::new(proofs, &block)),
+                header,
+                &tx,
+                #[cfg(feature = "wasm")]
+                None,
+                #[cfg(feature = "wasm")]
+                0,
+            )
+        };
+        let delivery = deliver(&rpc, &ante)?;
+        assert_eq!(delivery.receipt.code, 19);
+        assert_eq!(delivery.changes.iter().count(), 0);
+        Transition {
+            changes: delivery.changes,
+            receipts: vec![delivery.receipt],
+        }
+        .check_results(next.previous_results())?;
+        let after = State::new(&rpc, &next);
+        check_balances(&after, &ante, 2)?;
+        let account = [&[1][..], &tx.address].concat();
+        assert_eq!(
+            ante.get(&parent, "acc", &account)?,
+            after.get("acc", &account)?
+        );
+
+        // Missing evidence and invalid records must still stop replay.
+        let delegation = hex::decode(
+            "3114ce797e80e945c4692c589d81565ac9533152eb351450c4da006a76c30c902cb4bef807905c1f91f1ca",
+        )?;
+        let path = format!("data=0x{}&", hex::encode(&delegation));
+        let before = rpc.0.len();
+        rpc.0.retain(|p, _| !p.contains(&path));
+        assert_eq!(rpc.0.len() + 1, before);
+        assert!(deliver(&rpc, &ante).is_err());
+        ante.set("staking", delegation, vec![0xff]);
+        assert!(deliver(&rpc, &ante).is_err());
+        let validator = hex::decode("211450c4da006a76c30c902cb4bef807905c1f91f1ca")?;
+        ante.remove("staking", validator);
+        assert_eq!(deliver(&rpc, &ante)?.receipt.code, 3);
+        Ok(())
+    }
 
     #[test]
     fn failed_receipts_bind_code_gas_and_empty_response() -> Result<()> {

@@ -14,7 +14,7 @@ use celestia_proto::cosmos::{
 };
 use cosmos_sdk_coins::{
     self as coins, DecCoin,
-    distribution::{self, Payment, Settlement, Trigger},
+    distribution::{self, Payment, Settlement, Trigger, WithdrawalError, WithdrawalSource},
     staking::ExchangeRate,
 };
 use cosmos_sdk_math::{Int, LegacyDec};
@@ -415,13 +415,18 @@ impl Delegator<'_> {
     }
 }
 
+pub(in crate::replay) enum Outcome {
+    Paid(Vec<u8>),
+    Rejected(WithdrawalError),
+}
+
 pub(in crate::replay) fn apply(
     store: &impl OrderedStore,
     height: i64,
     sender: &tx::Authenticated,
     bytes: &[u8],
     changes: &mut Changes,
-) -> Result<Vec<u8>> {
+) -> Result<Outcome> {
     let msg: MsgWithdrawDelegatorReward = decode(bytes)?;
     ensure!(
         msg.delegator_address == sender.sender && sender.address.len() == 20,
@@ -430,13 +435,35 @@ pub(in crate::replay) fn apply(
     let height = u64::try_from(height)?;
     let val = operator(&msg.validator_address)?;
     let del = sender.address.as_slice();
-    let validator =
-        Validator::decode(read(store, "staking", &key(staking::VALIDATORS, &val)?)?.as_slice())?;
-    let delegation_key = staking::delegation(&length_prefixed(del)?, &length_prefixed(&val)?);
-    let delegation = Delegation::decode(read(store, "staking", &delegation_key)?.as_slice())?;
+    let validator = store
+        .get("staking", &key(staking::VALIDATORS, &val)?)?
+        .map(|bytes| -> Result<Validator> {
+            let v = Validator::decode(bytes.as_slice())?;
+            ensure!(
+                v.operator_address == msg.validator_address,
+                "validator address mismatch"
+            );
+            Ok(v)
+        })
+        .transpose()?;
+    let stake = distribution::withdrawal_source(crate::SDK_VERSION, validator, || {
+        let key = staking::delegation(&length_prefixed(del)?, &length_prefixed(&val)?);
+        store
+            .get("staking", &key)?
+            .as_deref()
+            .map(decode::<Delegation>)
+            .transpose()
+    })?;
+    let (validator, delegation) = match stake {
+        WithdrawalSource::Active {
+            validator,
+            delegation,
+        } => (validator, delegation),
+        WithdrawalSource::Rejected(error) => return Ok(Outcome::Rejected(error)),
+        WithdrawalSource::Accrued => anyhow::bail!("unexpected deferred reward in Osmosis"),
+    };
     ensure!(
-        validator.operator_address == msg.validator_address
-            && delegation.validator_address == msg.validator_address
+        delegation.validator_address == msg.validator_address
             && delegation.delegator_address == msg.delegator_address,
         "staking address mismatch"
     );
@@ -455,7 +482,7 @@ pub(in crate::replay) fn apply(
     let (period, response) =
         delegator.settle(store, changes, rate, Some(&shares), Trigger::Explicit)?;
     delegator.initialize(changes, period, rate, &shares)?;
-    Ok(response)
+    Ok(Outcome::Paid(response))
 }
 
 #[cfg(test)]

@@ -420,6 +420,13 @@ ratio, as in the Osmosis SDK. Failed updates stay private. The two
 withdrawals at 79,271,442 compare response order and writes with the
 signed results and proven post-state.
 
+At 79,262,034 the requested delegation was already gone. The shared
+keeper returns staking code 19 after verifying the validator and proving
+the delegation is absent. The fee and sequence change persist while
+message writes are discarded. Missing proofs or invalid staking records
+stop replay. Refresh the fixture with
+`python3 scripts/record_absent_delegation.py HTTPS_RPC_URL`.
+
 For IBC, replay verifies Tendermint headers against the selected trusted
 height. At 79,256,564 the Columbus client advances from 5-31904924 to
 5-31904925 using validators from 5-31904920. Replay checks the timestamp
