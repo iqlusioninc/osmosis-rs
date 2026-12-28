@@ -49,7 +49,7 @@ fn validate_bundle(block: &Block, bid: &Bid, params: &Params) -> Result<()> {
         .get(..=count)
         .context("missing bundled transaction")?;
     let height = block.header.height;
-    let timeout = envelope(&txs[0].0, height)?.body.timeout;
+    let timeout = envelope(&txs[0].0, height)?.body.timeout();
     ensure!(
         timeout == u64::try_from(height)?,
         "unexpected auction timeout"
@@ -65,7 +65,7 @@ fn validate_bundle(block: &Block, bid: &Bid, params: &Params) -> Result<()> {
         );
         if tx.address == bidder {
             ensure!(
-                tx.body.timeout == timeout,
+                tx.body.timeout() == timeout,
                 "bidder transaction timeout mismatch"
             );
         } else if params.front_running_protection

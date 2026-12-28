@@ -191,10 +191,10 @@ pub(super) fn sign_bytes(
         gas: fee.gas_limit,
         granter: "",
         payer: &fee.payer,
-        memo: &body.memo,
+        memo: body.memo(),
         messages: &messages,
         sequence,
-        timeout_height: body.timeout,
+        timeout_height: body.timeout(),
     };
     let text = doc.encode(
         json_string,
@@ -295,6 +295,37 @@ mod tests {
             }
             Ok(None)
         }
+    }
+
+    #[test]
+    fn direct_sign_bytes_preserve_an_explicit_empty_memo() -> Result<()> {
+        let before = Before {
+            sender: "osmo1d235y9cfapj64pyejuhrfafcrnud5qcsku0ucl",
+            number: 4_730_308,
+            sequence: 36,
+        };
+        let bytes =
+            hex::decode(include_str!("../../../tests/fixtures/direct-79261794.hex").trim())?;
+        let header = Header {
+            chain_id: "osmosis-1".into(),
+            height: 79_261_794,
+            ..Default::default()
+        };
+        let signed = authenticate(&before, &header, &bytes, 1, &mut Changes::default())?;
+        assert_eq!(signed.sender, before.sender);
+        let mut raw: Raw = decode(&bytes)?;
+        // The message has the same meaning without field 2. A direct
+        // signature commits to its actual presence in the TxBody.
+        raw.body = raw
+            .body
+            .strip_suffix(&[0x12, 0])
+            .context("expected an explicit empty memo")?
+            .to_vec();
+        let mut writes = Changes::default();
+        let bad = authenticate(&before, &header, &raw.encode_to_vec(), 1, &mut writes);
+        assert!(bad.is_err_and(|e| e.to_string().contains("invalid direct signature")));
+        assert_eq!(writes.iter().count(), 0);
+        Ok(())
     }
 
     #[test]
@@ -479,7 +510,7 @@ mod tests {
             height: 79_255_089,
             ..Header::default()
         };
-        body.timeout = header.height.try_into()?;
+        body.timeout = Some(header.height.try_into()?);
         for (count, expected) in [
             (128, "invalid legacy Amino signature"),
             (
@@ -487,7 +518,7 @@ mod tests {
                 "maximum number of characters is 256 but received 258 characters",
             ),
         ] {
-            body.memo = "é".repeat(count);
+            body.memo = Some("é".repeat(count));
             raw.body = body.encode_to_vec();
             let mut writes = Changes::default();
             let err = authenticate(&before, &header, &raw.encode_to_vec(), 1, &mut writes)
@@ -540,10 +571,10 @@ mod tests {
             Ok(())
         };
         let mut changed = body.clone();
-        changed.timeout += 1;
+        changed.timeout = Some(changed.timeout() + 1);
         reject(changed)?;
         let mut changed = body.clone();
-        changed.memo.push('!');
+        changed.memo.get_or_insert_default().push('!');
         reject(changed)?;
         let mut changed = body;
         changed.messages[0].type_url = swaps::GAMM_EXACT_IN.into();

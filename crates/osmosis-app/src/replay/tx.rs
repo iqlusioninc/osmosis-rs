@@ -44,10 +44,13 @@ struct Raw {
 struct Body {
     #[prost(message, repeated, tag = "1")]
     messages: Vec<Any>,
-    #[prost(string, tag = "2")]
-    memo: String,
-    #[prost(uint64, tag = "3")]
-    timeout: u64,
+    // TxRaw signs the original body bytes. Record presence so the strict
+    // wire round trip also accepts an explicit empty memo or zero timeout.
+    // The SDK reads their default values when the fields are absent.
+    #[prost(string, optional, tag = "2")]
+    memo: Option<String>,
+    #[prost(uint64, optional, tag = "3")]
+    timeout: Option<u64>,
     #[cfg(feature = "wasm")]
     #[prost(message, repeated, tag = "2047")]
     extensions: Vec<Any>,
@@ -337,7 +340,7 @@ fn envelope(bytes: &[u8], height: i64) -> Result<Envelope> {
         "expected one to eight messages"
     );
     Rules::for_sdk(crate::SDK_VERSION)
-        .check_height(Phase::Deliver, height, body.timeout)
+        .check_height(Phase::Deliver, height, body.timeout())
         .context("transaction expired")?;
     let [signer]: [Signer; 1] = auth
         .signers
@@ -383,7 +386,7 @@ fn admit(
         fee,
     } = envelope(bytes, header.height)?;
     let rules = Rules::for_sdk(crate::SDK_VERSION);
-    if let Some(err) = rules.memo_excess(body.memo.len(), || -> Result<_> {
+    if let Some(err) = rules.memo_excess(body.memo().len(), || -> Result<_> {
         let raw = read(store, "acc", auth::PARAMS)?;
         let params: celestia_proto::cosmos::auth::v1beta1::Params = decode(&raw)?;
         Ok(params.max_memo_characters)
@@ -522,6 +525,29 @@ fn admit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_body_defaults_keep_their_wire_presence() -> Result<()> {
+        for wire in [
+            b"".as_slice(),
+            b"\x12\x00",
+            b"\x18\x00",
+            b"\x12\x00\x18\x00",
+        ] {
+            let body: super::Body = crate::codec::decode(wire)?;
+            assert_eq!(body.memo(), "");
+            assert_eq!(body.timeout(), 0);
+        }
+        // Keep rejecting ambiguous duplicates and unmodeled fields.
+        for wire in [
+            b"\x12\x00\x12\x00".as_slice(),
+            b"\x18\x00\x18\x00",
+            b"\x20\x00",
+        ] {
+            assert!(crate::codec::decode::<super::Body>(wire).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn single_signer_must_pay_its_own_fee() -> Result<()> {

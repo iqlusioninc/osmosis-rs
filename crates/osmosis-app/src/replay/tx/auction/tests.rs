@@ -160,7 +160,7 @@ fn a_winning_bundle_can_end_with_multiple_bidder_transactions() -> Result<()> {
     let mut bad = block.clone();
     let mut raw: Raw = decode(&bid.transactions[3])?;
     let mut body: Body = decode(&raw.body)?;
-    body.timeout += 1;
+    body.timeout = Some(body.timeout() + 1);
     raw.body = body.encode_to_vec();
     bid.transactions[3] = raw.encode_to_vec();
     bad.data.txs[4].0.clone_from(&bid.transactions[3]);
