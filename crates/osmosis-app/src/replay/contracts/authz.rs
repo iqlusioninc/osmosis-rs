@@ -1,4 +1,4 @@
-//! Delegated swaps and contract calls under the SDK GenericAuthorization policy.
+//! Delegated swaps, contract calls and SDK bank sends.
 //! The signed grantee pays fees. The child message names the account acting.
 
 use anyhow::{Context as _, Result, ensure};
@@ -7,10 +7,12 @@ use celestia_proto::cosmos::authz::v1beta1::{
 };
 use cosmos_sdk_store::{grants, length_prefixed};
 use ctypes::Time;
-use osmosis_state::{OrderedStore, Store};
+use osmosis_state::{Changes, OrderedStore, Store};
 use prost::{Message, Name as _};
 
-use super::{Dispatch, balances, decode, read, swaps, tx::amino};
+use super::{Dispatch, balances, decode, read, send, swaps, tx::amino};
+
+mod payment;
 
 pub(in crate::replay) const EXEC: &str = "/cosmos.authz.v1beta1.MsgExec";
 const MAX_ACTIONS: usize = 8;
@@ -26,6 +28,17 @@ fn check_grant(
     if owner == delegate {
         return Ok(());
     }
+    let (_, grant) = load_grant(store, now, owner, delegate, url)?;
+    check_generic(&grant, url)
+}
+
+fn load_grant(
+    store: &impl Store,
+    now: Time,
+    owner: &[u8],
+    delegate: &[u8],
+    url: &str,
+) -> Result<(Vec<u8>, Grant)> {
     let key = grants::authorization(
         &length_prefixed(owner)?,
         &length_prefixed(delegate)?,
@@ -39,7 +52,14 @@ fn check_grant(
             "authorization expired"
         );
     }
-    let permission = grant.authorization.context("empty authorization")?;
+    Ok((key, grant))
+}
+
+fn check_generic(grant: &Grant, url: &str) -> Result<()> {
+    let permission = grant
+        .authorization
+        .as_ref()
+        .context("empty authorization")?;
     ensure!(
         permission.type_url == GenericAuthorization::type_url(),
         "unsupported authorization type"
@@ -52,9 +72,15 @@ fn check_grant(
 enum Authorized {
     Swap(swaps::Trade),
     Contract(amino::Execute),
+    Payment(send::Send),
 }
 
-fn authorize(store: &impl Store, now: Time, signer: &str, bytes: &[u8]) -> Result<Vec<Authorized>> {
+struct Batch {
+    actions: Vec<Authorized>,
+    grants: Changes,
+}
+
+fn authorize(store: &impl OrderedStore, now: Time, signer: &str, bytes: &[u8]) -> Result<Batch> {
     let request: MsgExec = decode(bytes)?;
     ensure!(request.grantee == signer, "authz grantee mismatch");
     let delegate = balances::address(signer)?;
@@ -62,7 +88,10 @@ fn authorize(store: &impl Store, now: Time, signer: &str, bytes: &[u8]) -> Resul
         (1..=MAX_ACTIONS).contains(&request.msgs.len()),
         "invalid delegated message count"
     );
-    request
+    // Earlier delegated sends can spend or delete the grant used by later
+    // messages. This overlay stays private until the entire batch succeeds.
+    let mut grants = Changes::default();
+    let actions = request
         .msgs
         .into_iter()
         .map(|child| {
@@ -80,10 +109,17 @@ fn authorize(store: &impl Store, now: Time, signer: &str, bytes: &[u8]) -> Resul
                     check_grant(store, now, &owner, &delegate, url)?;
                     Ok(Authorized::Contract(exec))
                 }
+                send::MSG_SEND => {
+                    let msg: send::Send = decode(&child.value)?;
+                    let edits = payment::approve(&grants.overlay(store), now, &delegate, &msg)?;
+                    grants.extend(edits);
+                    Ok(Authorized::Payment(msg))
+                }
                 _ => anyhow::bail!("unsupported authz message {url}"),
             }
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    Ok(Batch { actions, grants })
 }
 
 fn execute(
@@ -96,9 +132,7 @@ fn execute(
 
 impl<S: OrderedStore> Dispatch<'_, '_, S> {
     pub(super) fn exec(&mut self, signer: &str, bytes: &[u8]) -> Result<Vec<u8>> {
-        // Generic grants are read-only. None of the supported actions can
-        // change them, so check the whole batch before moving any balances.
-        let actions = authorize(
+        let Batch { actions, grants } = authorize(
             &self.changes.overlay(self.store),
             self.header.time,
             signer,
@@ -108,15 +142,29 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             let owner = match action {
                 Authorized::Swap(trade) => trade.sender(),
                 Authorized::Contract(exec) => &exec.sender,
+                Authorized::Payment(msg) => &msg.from,
             };
             crate::replay::restrictions::check_signer(self.header, &balances::address(owner)?)?;
         }
-        execute(&actions, |action| match action {
+        let response = execute(&actions, |action| match action {
             Authorized::Swap(trade) => self.swap(trade, 0),
             Authorized::Contract(exec) => self.execute_authorized(exec),
-        })
+            Authorized::Payment(msg) => {
+                let owner = balances::address(&msg.from)?;
+                let mut writes = Changes::default();
+                let result =
+                    send::pay(&self.changes.overlay(self.store), &owner, msg, &mut writes)?;
+                self.changes.extend(writes);
+                Ok(result)
+            }
+        })?;
+        self.changes.extend(grants);
+        Ok(response)
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod send_tests;

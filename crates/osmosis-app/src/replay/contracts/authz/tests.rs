@@ -40,7 +40,11 @@ fn key() -> Result<Vec<u8>> {
 #[test]
 fn recorded_delegated_swap_preserves_sender_and_result() -> Result<()> {
     let (fx, request) = fixture()?;
-    let trades = authorize(&fx.before, TIME, DELEGATE, &request.encode_to_vec())?;
+    let Batch {
+        actions: trades,
+        grants,
+    } = authorize(&fx.before, TIME, DELEGATE, &request.encode_to_vec())?;
+    assert!(grants.iter().next().is_none());
     assert_eq!(trades.len(), 1);
     assert!(matches!(&trades[0], Authorized::Swap(trade) if trade.sender() == OWNER));
     let data = execute(&trades, |_| Ok(b"29825957".to_vec().encode_to_vec()))?;
@@ -63,7 +67,11 @@ fn check_grantee_granter_and_every_message() -> Result<()> {
 
     // Dispatching one's own messages needs no grant.
     request.grantee = OWNER.into();
-    let self_call = authorize(&absent, TIME, OWNER, &request.encode_to_vec())?;
+    let Batch {
+        actions: self_call,
+        grants,
+    } = authorize(&absent, TIME, OWNER, &request.encode_to_vec())?;
+    assert!(grants.iter().next().is_none());
     assert!(matches!(&self_call[0], Authorized::Swap(trade) if trade.sender() == OWNER));
     request.grantee = DELEGATE.into();
     let mut second = request.msgs[0].clone();
@@ -125,7 +133,8 @@ fn contract_call_spends_the_granters_funds_under_a_distinct_grant() -> Result<()
     let time = Time::from_unix(1_798_380_648, 879_672_287);
     let signer = &request.grantee;
     let bytes = request.encode_to_vec();
-    let actions = authorize(&fx.before, time, signer, &bytes)?;
+    let Batch { actions, grants } = authorize(&fx.before, time, signer, &bytes)?;
+    assert!(grants.iter().next().is_none());
     let [Authorized::Contract(exec)] = actions.as_slice() else {
         anyhow::bail!("expected an authorized contract call")
     };
