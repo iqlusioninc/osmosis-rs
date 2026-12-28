@@ -40,11 +40,11 @@ fn consensus(val: &Validator) -> Result<ctypes::Validator> {
 }
 
 pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Result<()> {
-    // Several transactions can delegate to the same validator. Compare
+    // Several transactions can change the stake of the same validator. Compare
     // only the final record against the committed parent, once per operator.
     let mut writes = Changes::default();
     let mut ranked = BTreeMap::new();
-    let mut increase = Int::zero();
+    let mut delta = Int::zero();
     for (name, key, value) in changes.iter() {
         if name != STORE || key.first() != Some(&keys::VALIDATORS) {
             continue;
@@ -97,7 +97,12 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
         );
         let validator = consensus(&new)?;
         let power = validator.voting_power;
-        ensure!(power > last, "expected an increase in bonded voting power");
+        if power == last {
+            // Removing and re-inserting the same power rank still writes
+            // the index. No validator update or total-power write follows.
+            writes.set(STORE, old_rank, op);
+            continue;
+        }
         let rank = keys::power_index(power, &field);
         ensure!(
             store.get(STORE, &rank)?.is_none(),
@@ -106,7 +111,7 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
         writes.remove(STORE, old_rank);
         writes.set(STORE, rank.clone(), op);
         writes.set(STORE, last_key, power.encode_to_vec());
-        increase = increase.checked_add(&Int::from_i64(power - last))?;
+        delta = delta.checked_add(&Int::from_i64(power - last))?;
         ranked.insert(
             rank,
             ValidatorUpdate {
@@ -118,7 +123,7 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
     if !ranked.is_empty() {
         let mut total: IntProto = decode(&read(store, STORE, keys::LAST_TOTAL_POWER)?)?;
         total.int = amount(total.int.as_bytes())?
-            .checked_add(&increase)?
+            .checked_add(&delta)?
             .to_string();
         writes.set(
             STORE,

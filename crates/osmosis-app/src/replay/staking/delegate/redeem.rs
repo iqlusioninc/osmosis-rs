@@ -7,7 +7,7 @@ use cosmos_sdk_types::time::GO_ZERO_UNIX_SECONDS;
 use ctypes::Time;
 
 impl Position {
-    fn redeem(
+    pub(super) fn redeem(
         self,
         store: &impl OrderedStore,
         changes: &mut Changes,

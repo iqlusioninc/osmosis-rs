@@ -64,8 +64,8 @@ pub(super) fn complete(store: &impl OrderedStore, time: Time, changes: &mut Chan
     let formatted = begin::timestamp(time)?;
     let now = unix_nanos(time.seconds, time.nanos);
     let mut remaining = MAX_RECORDS;
-    // No supported transaction changes the two time queues. Read them from
-    // the verified parent and consult pending writes for records and balances.
+    // New entries complete strictly after this header. Scan only the
+    // parent's mature prefix and consult pending writes for changed records.
     visit(
         store,
         &keys::unbonding_queue(formatted.as_bytes()),
