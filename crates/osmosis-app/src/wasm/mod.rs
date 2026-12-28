@@ -11,10 +11,10 @@ use std::path::Path;
 use std::sync::mpsc::channel;
 use std::thread;
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use cosmwasm_std::{Addr, BlockInfo, ContractInfo, ContractResult, Env, Timestamp};
+use anyhow::{Context as _, Result, anyhow, ensure};
+use cosmwasm_std::{BlockInfo, Timestamp};
 use cosmwasm_vm::internals::{compile_module, instance_from_module};
-use cosmwasm_vm::{Backend, Instance, Size, call_query};
+use cosmwasm_vm::{Backend, Instance, Size};
 use osmosis_state::{Local, OrderedStore, Store};
 use prost::Message;
 use wasmer::{Engine, Module};
@@ -69,7 +69,7 @@ fn block_info(store: &impl Store, height: i64) -> Result<BlockInfo> {
     })
 }
 
-pub(crate) fn contract_code_id(store: &impl Store, addr: &[u8]) -> Result<u64> {
+pub(crate) fn contract_code_id(store: &(impl Store + ?Sized), addr: &[u8]) -> Result<u64> {
     let contract = store
         .get("wasm", &[&[2][..], addr].concat())?
         .context("contract not found")?;
@@ -78,7 +78,7 @@ pub(crate) fn contract_code_id(store: &impl Store, addr: &[u8]) -> Result<u64> {
     Ok(id)
 }
 
-fn checksum(store: &impl Store, addr: &[u8]) -> Result<[u8; 32]> {
+fn checksum(store: &(impl Store + ?Sized), addr: &[u8]) -> Result<[u8; 32]> {
     let id = contract_code_id(store, addr)?;
     let raw = store
         .get("wasm", &[&[1][..], &id.to_be_bytes()].concat())?
@@ -148,22 +148,7 @@ fn query_at(
         "invalid query length"
     );
     let _: serde_json::Value = serde_json::from_slice(msg).context("expected a JSON query")?;
-    let addr = address(contract)?;
-    let env = Env {
-        block: block_info(store, height)?,
-        transaction: None,
-        contract: ContractInfo {
-            address: Addr::unchecked(contract),
-        },
-    };
-    let compiled = load(dir, checksum(store, &addr)?)?;
-    let mut host = Host::new(store, &addr, false);
-    run(&mut host, compiled, VM_GAS, |instance| {
-        match call_query(instance, &env, msg).map_err(|err| anyhow!("contract VM: {err}"))? {
-            ContractResult::Ok(data) => Ok(data.to_vec()),
-            ContractResult::Err(msg) => bail!("contract query failed: {msg}"),
-        }
-    })
+    Runtime::at_block(dir, block_info(store, height)?).query(store, None, contract, msg)
 }
 
 /// Run a read-only CosmWasm smart query. Supply the restored database's

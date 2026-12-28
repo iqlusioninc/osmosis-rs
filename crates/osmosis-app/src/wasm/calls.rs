@@ -1,8 +1,10 @@
 //! Per-block Wasm instances. Only compiled code is shared. Each call
 //! borrows a fresh overlay and returns the writes it produced.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::rc::Rc;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use cosmwasm_std::{
@@ -16,6 +18,9 @@ use wasmer::{Engine, Module};
 
 use super::{ContractInstance, Host, MAX_QUERY_BYTES, address, checksum, load, run};
 
+// Each nested query suspends a VM and its worker until the answer
+// arrives. Limit live instances independently of the cumulative budget.
+const MAX_QUERY_DEPTH: usize = 4;
 const MAX_CODES: usize = 8;
 const MAX_BLOCK_CALLS: usize = 128;
 const MAX_TX_CALLS: usize = 32;
@@ -67,22 +72,29 @@ pub(crate) struct Runtime<'a> {
     block: BlockInfo,
     code: BTreeMap<[u8; 32], (Module, Engine)>,
     budget: CallBudget,
-    host_bytes: usize,
+    host_bytes: Rc<Cell<usize>>,
 }
 
 impl<'a> Runtime<'a> {
     pub(crate) fn new(dir: &'a Path, header: &Header) -> Result<Self> {
-        Ok(Self {
+        Ok(Self::at_block(
             dir,
-            block: BlockInfo {
+            BlockInfo {
                 height: u64::try_from(header.height)?,
                 time: Timestamp::from_nanos(u64::try_from(header.time.unix_nanos())?),
                 chain_id: header.chain_id.clone(),
             },
+        ))
+    }
+
+    pub(super) fn at_block(dir: &'a Path, block: BlockInfo) -> Self {
+        Self {
+            dir,
+            block,
             code: BTreeMap::new(),
             budget: CallBudget::new(),
-            host_bytes: MAX_HOST_BYTES,
-        })
+            host_bytes: Rc::new(Cell::new(MAX_HOST_BYTES)),
+        }
     }
 
     fn env(&self, contract: &str, index: Option<u32>) -> Env {
@@ -97,10 +109,11 @@ impl<'a> Runtime<'a> {
 
     fn invoke<T: Send>(
         &mut self,
-        store: &impl OrderedStore,
+        store: &dyn OrderedStore,
         contract: &str,
         writable: bool,
         index: Option<u32>,
+        depth: usize,
         call: impl FnOnce(&mut ContractInstance) -> Result<T> + Send,
     ) -> Result<(Changes, T)> {
         let limit = self.budget.reserve(index)?;
@@ -119,6 +132,12 @@ impl<'a> Runtime<'a> {
             }
         };
         let mut host = Host::new(store, &addr, writable);
+        host.shared_bytes = Some(Rc::clone(&self.host_bytes));
+        let mut nested = |state: &dyn OrderedStore, target: &str, msg: &[u8]| {
+            ensure!(depth < MAX_QUERY_DEPTH, "smart query depth exceeded");
+            self.query_at_depth(state, index, target, msg, depth + 1)
+        };
+        host.smart = Some(&mut nested);
         // A VM error stops replay. A contract-level rejection is still a
         // completed call and must pay for the work it actually performed.
         let (result, left) = run(&mut host, compiled, limit, |instance| {
@@ -126,12 +145,9 @@ impl<'a> Runtime<'a> {
             Ok((result, instance.get_gas_left()))
         })
         .with_context(|| format!("calling {contract}"))?;
+        let changes = host.changes;
         self.budget.refund(limit, left)?;
-        self.host_bytes = self
-            .host_bytes
-            .checked_sub(host.bytes_used())
-            .context("block exceeds VM host byte limit")?;
-        Ok((host.changes, result))
+        Ok((changes, result))
     }
 
     // EndBlock has no transaction counter.
@@ -142,20 +158,36 @@ impl<'a> Runtime<'a> {
         contract: &str,
         msg: &[u8],
     ) -> Result<Vec<u8>> {
+        self.query_at_depth(store, index, contract, msg, 0)
+    }
+
+    fn query_at_depth(
+        &mut self,
+        store: &dyn OrderedStore,
+        index: Option<u32>,
+        contract: &str,
+        msg: &[u8],
+        depth: usize,
+    ) -> Result<Vec<u8>> {
         ensure!(
             (1..=MAX_QUERY_BYTES).contains(&msg.len()),
             "invalid contract query size"
         );
         let env = self.env(contract, index);
         let (_, response) =
-            self.invoke(store, contract, false, index, |instance| match call_query(
-                instance, &env, msg,
-            )
-            .map_err(|e| anyhow!("VM query: {e}"))?
-            {
-                ContractResult::Ok(data) => Ok(data.to_vec()),
-                ContractResult::Err(msg) => bail!("contract query failed: {msg}"),
-            })?;
+            self.invoke(
+                store,
+                contract,
+                false,
+                index,
+                depth,
+                |instance| match call_query(instance, &env, msg)
+                    .map_err(|e| anyhow!("VM query: {e}"))?
+                {
+                    ContractResult::Ok(data) => Ok(data.to_vec()),
+                    ContractResult::Err(msg) => bail!("contract query failed: {msg}"),
+                },
+            )?;
         Ok(response)
     }
 
@@ -191,7 +223,7 @@ impl<'a> Runtime<'a> {
             "invalid contract message length"
         );
         let env = self.env(contract, Some(index));
-        self.invoke(store, contract, true, Some(index), |instance| {
+        self.invoke(store, contract, true, Some(index), 0, |instance| {
             match info {
                 Some(info) => call_execute(instance, &env, &info, msg),
                 None => call_sudo(instance, &env, msg),
@@ -216,6 +248,7 @@ impl<'a> Runtime<'a> {
             contract,
             true,
             Some(index),
+            0,
             |instance| match cosmwasm_vm::call_reply(instance, &env, msg)
                 .map_err(|e| anyhow!("VM reply: {e}"))?
             {

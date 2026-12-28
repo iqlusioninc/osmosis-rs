@@ -621,6 +621,11 @@ can carry up to 1,024 events, 8,192 attributes and 1 MiB of event text.
 Nested Wasm replies, per-message gas limits, new contracts and
 account creation outside the intermediary path are unsupported. A transaction can
 make up to 32 VM calls. EndBlock queries share a separate 32-call limit.
+Smart queries can nest four levels below a root call. Each query
+loads the target's checksum-verified code into a separate read-only VM.
+It sees the caller's pending writes and shares the transaction and block
+limits. The local query command uses the same runtime. Unsupported
+queries and child errors stop execution.
 A block can make up to 128 calls across eight binaries. Each invocation
 reserves up to 140 billion VM gas and returns unused gas to a shared
 4.48 trillion VM gas budget. Replay also caps host traffic at 64 MiB

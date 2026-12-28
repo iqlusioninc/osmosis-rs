@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
-use cosmwasm_std::Order;
+use cosmwasm_std::{Addr, Order};
 use osmosis_state::Neighbors;
 
 use super::*;
+use anyhow::bail;
 use sha2::{Digest as _, Sha256};
 
 #[derive(Default)]
@@ -211,5 +212,87 @@ fn bank_and_stargate_supply_return_the_same_go_coin_bytes() -> Result<()> {
         )
         .is_err()
     );
+    Ok(())
+}
+
+// The outer ABI v8 query reads a request from its own store and forwards
+// the inner ContractResult, stripping the SystemResult {"ok":...} wrapper.
+#[test]
+fn nested_queries_use_the_target_code_and_stop_at_the_depth_limit() -> Result<()> {
+    let proxy = CONTRACT
+        .replace("(memory (export", r#"(import "env" "query_chain" (func $chain (param i32) (result i32)))
+    (memory (export"#)
+        .replace("(call $read (i32.const 16))", r#"
+        (local $p i32)
+        (local.set $p (call $chain (call $read (i32.const 16))))
+        (i32.store (local.get $p) (i32.add (i32.load (local.get $p)) (i32.const 6)))
+        (i32.store offset=8 (local.get $p) (i32.sub (i32.load offset=8 (local.get $p)) (i32.const 7)))
+        (i32.store offset=4 (local.get $p) (i32.load offset=8 (local.get $p)))
+        (local.get $p)"#);
+    let outer = "osmo1zacxlu90sl6j2zf90uctpddhfmux84ryrw794ywnlcwx2zeh5a4q67qtc9";
+    let inner = "osmo12f3qn6lgeqmwt8g09mkaa0s8t7lsme8k284ddwrqv5he4g5uuxyswn0sn7";
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("wasm");
+    std::fs::create_dir(&dir)?;
+    let mut state = State::default();
+    for (code_id, owner, text) in [(1u64, outer, proxy.as_str()), (2, inner, CONTRACT)] {
+        let bin = wat::parse_str(text)?;
+        let checksum = Sha256::digest(&bin).to_vec();
+        std::fs::write(dir.join(hex::encode(&checksum)), bin)?;
+        state.0.insert(
+            ("wasm".into(), [&[2][..], &address(owner)?].concat()),
+            Contract { code_id }.encode_to_vec(),
+        );
+        state.0.insert(
+            ("wasm".into(), [&[1][..], &code_id.to_be_bytes()].concat()),
+            Code { checksum }.encode_to_vec(),
+        );
+    }
+    let nested = |target: &str| {
+        serde_json::to_vec(&serde_json::json!({
+            "wasm":{"smart":{"contract_addr":target, "msg":"e30="}}
+        }))
+    };
+    let key = |owner: &str| -> Result<Vec<u8>> { Ok([&[3][..], &address(owner)?, b"k"].concat()) };
+    state.0.insert(("wasm".into(), key(outer)?), nested(inner)?);
+    state.0.insert(
+        ("wasm".into(), key(inner)?),
+        br#"{"ok":"eyJ2YWx1ZSI6N30="}"#.to_vec(),
+    );
+    let header = ctypes::Header {
+        height: 7,
+        chain_id: "osmosis-1".to_owned(),
+        time: ctypes::Time::from_unix(1_798_380_001, 34),
+        ..Default::default()
+    };
+    let mut vm = Runtime::new(temp.path(), &header)?;
+    let data = vm.query(&state, Some(4), outer, b"{}")?;
+    assert_eq!(data, br#"{"value":7}"#);
+    let mut writes = osmosis_state::Changes::default();
+    writes.set("wasm", key(outer)?, nested(outer)?);
+    let recursive = vm
+        .query(&writes.overlay(&state), Some(4), outer, b"{}")
+        .err()
+        .context("recursive query succeeded")?;
+    assert!(
+        format!("{recursive:#}").contains("smart query depth"),
+        "{recursive:#}"
+    );
+    Ok(())
+}
+
+#[test]
+fn suspended_hosts_share_the_same_block_byte_budget() -> Result<()> {
+    let state = State::default();
+    let shared = std::rc::Rc::new(std::cell::Cell::new(8));
+    let mut parent = Host::new(&state, &[1; 32], true);
+    parent.shared_bytes = Some(shared.clone());
+    parent.charge(3)?;
+    let mut child = Host::new(&state, &[2; 32], false);
+    child.shared_bytes = Some(shared.clone());
+    child.charge(5)?;
+    assert_eq!(shared.get(), 0);
+    assert!(parent.charge(1).is_err());
+    assert!(child.charge(1).is_err());
     Ok(())
 }
