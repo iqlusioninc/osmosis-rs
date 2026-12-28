@@ -345,7 +345,9 @@ can hold up to 32 denominations in this implementation.
 A delegator can withdraw uosmo rewards from validators with positive
 token balances. Replay splits the accrual at recorded slash events
 (up to 128 per withdrawal), pays existing base accounts, credits fractional
-change to the community pool and updates period references. The two
+change to the community pool and updates period references. The shared
+keeper releases the previous reference before adding the new reward
+ratio, as in the Osmosis SDK. Failed updates stay private. The two
 withdrawals at 79,271,442 compare response order and writes with the
 signed results and proven post-state.
 
