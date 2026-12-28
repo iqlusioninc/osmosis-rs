@@ -1,6 +1,7 @@
 //! Check real transfer proofs and writes without requiring the Wasm artifacts.
 
 mod forward;
+mod unescrow;
 
 use super::*;
 use celestia_proto::cosmos::tx::v1beta1::{TxBody, TxRaw};
@@ -122,7 +123,7 @@ fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Re
         1_798_466_498_871_400_200_u64
     );
     assert_eq!(
-        received_voucher(&state, &packet, &data.denom)?,
+        local_token(&state, &packet, &data.denom)?.1,
         "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4"
     );
     assert_eq!(
@@ -438,12 +439,13 @@ fn direct_voucher(
         "{}/{}/{}",
         packet.source_port, packet.source_channel, data.denom
     );
-    let error = received_voucher(&state, &packet, &returning)
-        .err()
-        .context("accepted an escrowed return for minting")?;
-    assert!(error.to_string().contains("inbound unescrow"));
-    let denom = received_voucher(&state, &packet, &data.denom)?;
-    let mut writes = data.issue(&state, &denom)?;
+    let direction = IbcGo::V8.receive_denom(
+        (&packet.source_port, &packet.source_channel),
+        (&packet.destination_port, &packet.destination_channel),
+        &returning,
+    );
+    assert_eq!(direction.action, ReceiveAction::Unescrow);
+    let (denom, mut writes) = data.receive_tokens(&state, &packet)?;
     relay::write_ack(&mut writes, &packet, relay::SUCCESS);
     let after = State::new(&rpc, &next);
     let owner = bank::address(&data.receiver)?;

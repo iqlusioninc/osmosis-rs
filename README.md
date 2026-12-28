@@ -648,7 +648,16 @@ units with a standard success acknowledgement. At 79,257,784 the
 incoming token name contained a transfer client ID. The ibc-go v8
 parser preserves that part of the name in the stored base denomination.
 The proof test checks all 401,589 units credited, the new supply and the
-acknowledgement. A returning packet that needs unescrow still stops replay.
+acknowledgement.
+
+A return removes the source hop and transfers from the destination
+channel's escrow account. The module-wide total decreases without
+changing supply. A remaining voucher trace must already exist. A native
+denomination must have no before-send hook. At 79,258,157 the return
+via channel-122 retained the channel-212 voucher. At 79,258,668 the
+return via channel-19774 released native factory tokens. The fixtures
+check the balances, module totals, unchanged supply and acknowledgements.
+The empty reverse index values are checked against the balances.
 
 For a same-channel forward, the rate limiter sees the original packet.
 Packet-forward middleware credits a deterministic intermediary and sends
@@ -869,6 +878,7 @@ python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_packets.py https://rpc.osmosis.zone
 python3 scripts/record_forward.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_voucher.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_unescrow.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_axelar.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_failed_ack.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_factory.py https://osmosis-rpc.polkachu.com
