@@ -398,3 +398,81 @@ fn recorded_two_hop_stargate_quote_matches_go() -> Result<()> {
     assert!(host.query(query).is_err());
     Ok(())
 }
+
+#[test]
+fn wasmd_accepts_uppercase_for_canonicalization_only() {
+    use cosmwasm_vm::{BackendApi as _, BackendError, GasInfo};
+
+    let raw = [0x4b; 20];
+    let upper = "OSMO1FD95KJ6TFD95KJ6TFD95KJ6TFD95KJ6TYJVZM0";
+    assert!(address(upper).is_err());
+    assert_eq!(
+        Api.addr_canonicalize(upper),
+        (Ok(raw.to_vec()), GasInfo::with_cost(560_000))
+    );
+    assert_eq!(
+        Api.addr_humanize(&raw),
+        (Ok(upper.to_ascii_lowercase()), GasInfo::with_cost(700_000))
+    );
+    assert_eq!(
+        Api.addr_validate(upper),
+        (
+            Err(BackendError::user_err("address not normalized")),
+            GasInfo::with_cost(1_260_000)
+        )
+    );
+    let (result, gas) = Api.addr_validate("");
+    assert!(result.is_err());
+    assert_eq!(gas, GasInfo::with_cost(1_260_000));
+}
+
+#[test]
+fn wasmd_module_reloads_consume_the_block_compilation_budget() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path().join("wasm");
+    std::fs::create_dir(&dir)?;
+    let header = ctypes::Header {
+        height: 7,
+        chain_id: "osmosis-1".to_owned(),
+        time: ctypes::Time::from_unix(1_798_380_001, 34),
+        ..Default::default()
+    };
+    let mut vm = Runtime::new(temp.path(), &header)?;
+    let mut state = State::default();
+    let contract = "osmo1terperqs85x46axyye3k533894m8ute577tnju";
+    let addr = address(contract)?;
+    state.0.insert(
+        ("wasm".into(), [&[2][..], &addr].concat()),
+        Contract { code_id: 1 }.encode_to_vec(),
+    );
+    state.0.insert(
+        ("wasm".into(), [&[3][..], &addr, b"k"].concat()),
+        br#"{"ok":"e30="}"#.to_vec(),
+    );
+    let bin = wat::parse_str(CONTRACT)?;
+    // Cycle nine distinct checksums through eight resident slots. Each
+    // module differs by the name of an empty Wasm custom section.
+    for i in 0..=32u8 {
+        let mut code = bin.clone();
+        code.extend([0, 2, 1, b'a' + i % 9]);
+        let checksum = Sha256::digest(&code).to_vec();
+        std::fs::write(dir.join(hex::encode(&checksum)), code)?;
+        state.0.insert(
+            ("wasm".into(), [&[1][..], &1u64.to_be_bytes()].concat()),
+            Code { checksum }.encode_to_vec(),
+        );
+        let result = vm.query(&state, Some(u32::from(i)), contract, b"{}");
+        if i == 32 {
+            let error = result.err().context("accepted one extra compilation")?;
+            assert!(error.to_string().contains("compilation limit"));
+        } else {
+            assert_eq!(result?, b"{}");
+            // Repeated hits must not cost an additional compilation.
+            assert_eq!(
+                vm.query(&state, Some(u32::from(i)), contract, b"{}")?,
+                b"{}"
+            );
+        }
+    }
+    Ok(())
+}

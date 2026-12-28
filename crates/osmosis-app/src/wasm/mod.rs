@@ -14,7 +14,7 @@ use std::thread;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use cosmwasm_std::{BlockInfo, Timestamp};
-use cosmwasm_vm::internals::{compile_module, instance_from_module};
+use cosmwasm_vm::internals::instance_from_module;
 use cosmwasm_vm::{Backend, Instance, Size};
 use osmosis_state::{Local, OrderedStore, Store};
 use prost::Message;
@@ -88,11 +88,6 @@ fn checksum(store: &(impl Store + ?Sized), addr: &[u8]) -> Result<[u8; 32]> {
     code.checksum
         .try_into()
         .map_err(|_| anyhow!("invalid code checksum"))
-}
-
-fn load(dir: &Path, digest: [u8; 32]) -> Result<(Module, Engine)> {
-    let code = osmosis_state::read_contract(dir, &digest, MAX_CODE_BYTES)?;
-    compile_module(&code, Some(MEMORY_LIMIT)).map_err(|err| anyhow!("compiling Wasm code: {err}"))
 }
 
 fn run<T: Send>(

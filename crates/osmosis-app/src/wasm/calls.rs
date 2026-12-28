@@ -7,23 +7,28 @@ use std::path::Path;
 use std::rc::Rc;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use cosmos_sdk_wasmd::ModuleCache;
 use cosmwasm_std::{
     Addr, BlockInfo, ContractInfo, ContractResult, Env, MessageInfo, Response, Timestamp,
     TransactionInfo,
 };
+use cosmwasm_vm::internals::compile_module;
 use cosmwasm_vm::{call_execute, call_query, call_sudo};
 use ctypes::Header;
 use osmosis_state::{Changes, OrderedStore};
 use wasmer::{Engine, Module};
 
-use super::{ContractInstance, Host, MAX_QUERY_BYTES, address, checksum, load, run};
+use super::{ContractInstance, Host, MAX_QUERY_BYTES, address, checksum, run};
 
 // Each nested query suspends a VM and its worker until the answer
 // arrives. Limit live instances independently of the cumulative budget.
 const MAX_QUERY_DEPTH: usize = 4;
-const MAX_CODES: usize = 8;
+const MAX_RESIDENT_CODES: usize = 8;
+const MAX_COMPILATIONS: usize = 32;
+const MAX_COMPILE_BYTES: usize = 64 << 20;
 const MAX_BLOCK_CALLS: usize = 128;
-const MAX_TX_CALLS: usize = 32;
+const MAX_TX_CALLS: usize = 64;
+const MAX_END_BLOCK_CALLS: usize = 32;
 // Preserve the previous worst case of 32 full VM executions per block.
 // This is a local replay bound, separate from SDK transaction gas.
 const BLOCK_GAS: u64 = 32 * super::VM_GAS;
@@ -31,6 +36,8 @@ const MAX_HOST_BYTES: usize = 64 << 20;
 
 struct CallBudget {
     remaining: usize,
+    compilations: usize,
+    code_bytes: usize,
     // EndBlock queries share the None entry. At most one new entry per call.
     by_tx: BTreeMap<Option<u32>, usize>,
     gas: u64,
@@ -40,21 +47,44 @@ impl CallBudget {
     fn new() -> Self {
         Self {
             remaining: MAX_BLOCK_CALLS,
+            compilations: MAX_COMPILATIONS,
+            code_bytes: MAX_COMPILE_BYTES,
             by_tx: BTreeMap::new(),
             gas: BLOCK_GAS,
         }
     }
 
+    // Reloads after eviction count too. Bound the read by the remaining
+    // byte budget before allocating the input buffer.
+    fn compile(&mut self, dir: &Path, digest: [u8; 32]) -> Result<(Module, Engine)> {
+        self.compilations = self
+            .compilations
+            .checked_sub(1)
+            .context("block exceeds VM compilation limit")?;
+        let limit = self.code_bytes.min(super::MAX_CODE_BYTES);
+        let code = osmosis_state::read_contract(dir, &digest, limit)?;
+        self.code_bytes = self
+            .code_bytes
+            .checked_sub(code.len())
+            .context("block exceeds VM bytecode limit")?;
+        compile_module(&code, Some(super::MEMORY_LIMIT))
+            .map_err(|err| anyhow!("compiling Wasm code: {err}"))
+    }
+
     fn reserve(&mut self, index: Option<u32>) -> Result<u64> {
         ensure!(self.gas > 0, "block exceeds VM gas limit");
-        self.remaining = self
-            .remaining
-            .checked_sub(1)
-            .context("block exceeds VM call limit")?;
-        let calls = self.by_tx.entry(index).or_insert(MAX_TX_CALLS);
-        *calls = calls
-            .checked_sub(1)
-            .context("transaction exceeds VM call limit")?;
+        ensure!(self.remaining > 0, "block exceeds VM call limit");
+        let per_tx = if index.is_some() {
+            MAX_TX_CALLS
+        } else {
+            MAX_END_BLOCK_CALLS
+        };
+        let calls = self.by_tx.entry(index).or_insert(per_tx);
+        *calls = calls.checked_sub(1).with_context(|| match index {
+            Some(i) => format!("transaction {i} exceeds VM call limit"),
+            None => "EndBlock exceeds VM call limit".to_owned(),
+        })?;
+        self.remaining -= 1;
         let limit = self.gas.min(super::VM_GAS);
         self.gas -= limit;
         Ok(limit)
@@ -70,7 +100,7 @@ impl CallBudget {
 pub(crate) struct Runtime<'a> {
     dir: &'a Path,
     block: BlockInfo,
-    code: BTreeMap<[u8; 32], (Module, Engine)>,
+    code: ModuleCache<[u8; 32], (Module, Engine), MAX_RESIDENT_CODES>,
     budget: CallBudget,
     host_bytes: Rc<Cell<usize>>,
 }
@@ -91,7 +121,7 @@ impl<'a> Runtime<'a> {
         Self {
             dir,
             block,
-            code: BTreeMap::new(),
+            code: ModuleCache::default(),
             budget: CallBudget::new(),
             host_bytes: Rc::new(Cell::new(MAX_HOST_BYTES)),
         }
@@ -119,18 +149,10 @@ impl<'a> Runtime<'a> {
         let limit = self.budget.reserve(index)?;
         let addr = address(contract)?;
         let digest = checksum(store, &addr)?;
-        let compiled = match self.code.get(&digest) {
-            Some(compiled) => compiled.clone(),
-            None => {
-                ensure!(
-                    self.code.len() < MAX_CODES,
-                    "too many distinct contract codes"
-                );
-                let compiled = load(self.dir, digest)?;
-                self.code.insert(digest, compiled.clone());
-                compiled
-            }
-        };
+        let compiled = self
+            .code
+            .get_or_load(digest, || self.budget.compile(self.dir, digest))?
+            .context("all compiled modules are in use")?;
         let mut host = Host::new(store, &addr, writable);
         host.time = Some(self.block.time);
         host.shared_bytes = Some(Rc::clone(&self.host_bytes));
@@ -141,11 +163,13 @@ impl<'a> Runtime<'a> {
         host.smart = Some(&mut nested);
         // A VM error stops replay. A contract-level rejection is still a
         // completed call and must pay for the work it actually performed.
-        let (result, left) = run(&mut host, compiled, limit, |instance| {
+        let (result, left) = run(&mut host, compiled.as_ref().clone(), limit, |instance| {
             let result = call(instance)?;
             Ok((result, instance.get_gas_left()))
         })
         .with_context(|| format!("calling {contract}"))?;
+        // The call and all nested queries have released this module.
+        drop(compiled);
         let changes = host.changes;
         self.budget.refund(limit, left)?;
         Ok((changes, result))
@@ -266,10 +290,30 @@ mod tests {
     use crate::wasm::VM_GAS;
 
     #[test]
+    fn reloading_a_module_must_fit_the_remaining_byte_budget() -> Result<()> {
+        use sha2::{Digest as _, Sha256};
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("wasm");
+        std::fs::create_dir(&dir)?;
+        let code = wat::parse_str(include_str!("../../tests/fixtures/abi.wat"))?;
+        let digest: [u8; 32] = Sha256::digest(&code).into();
+        std::fs::write(dir.join(hex::encode(digest)), &code)?;
+        let mut budget = CallBudget::new();
+        budget.code_bytes = code.len() * 2 - 1;
+        budget.compile(temp.path(), digest)?;
+        assert_eq!(budget.code_bytes, code.len() - 1);
+        let error = budget
+            .compile(temp.path(), digest)
+            .err()
+            .context("loaded oversized code")?;
+        assert!(error.to_string().contains("file size"));
+        Ok(())
+    }
+    #[test]
     fn cheap_calls_share_block_gas_but_have_separate_transaction_limits() -> Result<()> {
         let mut budget = CallBudget::new();
         for index in [Some(0), Some(1), Some(2), None] {
-            for _ in 0..MAX_TX_CALLS {
+            for _ in 0..32 {
                 let limit = budget.reserve(index)?;
                 assert_eq!(limit, VM_GAS);
                 budget.refund(limit, limit - 1)?;
@@ -282,10 +326,23 @@ mod tests {
     }
 
     #[test]
+    fn one_transaction_can_use_half_the_block_call_budget() -> Result<()> {
+        let mut budget = CallBudget::new();
+        for _ in 0..64 {
+            let limit = budget.reserve(Some(0))?;
+            budget.refund(limit, limit - 1)?;
+        }
+        assert!(budget.reserve(Some(0)).is_err());
+        assert_eq!(budget.remaining, 64);
+        assert_eq!(budget.gas, BLOCK_GAS - 64);
+        Ok(())
+    }
+
+    #[test]
     fn interleaving_cannot_reset_transaction_limits() -> Result<()> {
         let mut budget = CallBudget::new();
-        for _ in 0..MAX_TX_CALLS {
-            for index in [Some(3), None] {
+        for _ in 0..MAX_END_BLOCK_CALLS {
+            for index in [Some(3), None, Some(3)] {
                 let limit = budget.reserve(index)?;
                 budget.refund(limit, limit)?;
             }
