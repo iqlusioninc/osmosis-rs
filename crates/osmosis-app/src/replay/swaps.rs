@@ -11,6 +11,12 @@ use super::{Any, Coin, amount, balances, decode, protocol::Swap, read, twap::Pri
 use crate::fees::{Int, LegacyDec};
 use crate::pools::{self, Estimate, Hop, Kind};
 
+// A split repeats route work for every path, including shared pools.
+// Bound both the branching and the total, without changing the quote
+// or protocol arbitrage limits on any individual path.
+const MAX_SPLIT_PATHS: usize = 8;
+const MAX_SPLIT_HOPS: usize = 2 * pools::MAX_HOPS;
+
 const CL: &str = "concentratedliquidity";
 const GAMM: &str = "gamm";
 pub(super) const GAMM_EXACT_IN: &str = "/osmosis.gamm.v1beta1.MsgSwapExactAmountIn";
@@ -187,9 +193,14 @@ impl Split {
             .first()
             .context("missing swap path")?
             .common_end(kind)?;
+        ensure!(self.paths.len() <= MAX_SPLIT_PATHS, "too many split paths");
         let mut paths = BTreeSet::new();
-        let mut remaining = pools::MAX_HOPS;
+        let mut remaining = MAX_SPLIT_HOPS;
         for path in &self.paths {
+            ensure!(
+                path.pools.len() <= pools::MAX_HOPS,
+                "swap path exceeds hop limit"
+            );
             remaining = remaining
                 .checked_sub(path.pools.len())
                 .context("swap exceeds replay hop limit")?;
@@ -812,25 +823,43 @@ mod tests {
         Ok(())
     }
 
+    fn path(ids: &[u64]) -> Path {
+        Path {
+            pools: ids.iter().map(|&id| hop(id, "uosmo")).collect(),
+            specified: b"10".to_vec(),
+        }
+    }
+
     #[test]
-    fn split_limit_counts_hops_even_if_paths_share_pools() -> Result<()> {
+    fn split_limits_count_shared_hops_and_bound_each_path() -> Result<()> {
+        // The three routes in the split order at 79,255,657 start in the
+        // same alloy pool. All nine hops count against the aggregate.
         let mut trade = Split {
             sender: String::new(),
             denom: "uion".into(),
             limit: b"1".to_vec(),
-            paths: Vec::new(),
+            paths: vec![
+                path(&[3497, 3502, 1868, 1090]),
+                path(&[3497, 3499]),
+                path(&[3497, 3509, 1093]),
+            ],
         };
-        for i in 0..pools::MAX_HOPS / 2 {
-            trade.paths.push(Path {
-                pools: vec![hop(3497, "uosmo"), hop(10 + i as u64, "uatom")],
-                specified: b"10".to_vec(),
-            });
-        }
         trade.validate(Kind::ExactIn)?;
-        trade.paths.push(Path {
-            pools: vec![hop(3497, "uatom")],
-            specified: b"1".to_vec(),
-        });
+        let ids = (1..=u64::try_from(pools::MAX_HOPS)?).collect::<Vec<_>>();
+        trade.paths = vec![path(&ids)];
+        trade.validate(Kind::ExactIn)?;
+        trade.paths[0].pools.push(hop(3497, "uosmo"));
+        assert!(trade.validate(Kind::ExactIn).is_err());
+
+        trade.paths = (0..MAX_SPLIT_HOPS / 2)
+            .map(|i| path(&[3497, 10 + i as u64]))
+            .collect();
+        trade.validate(Kind::ExactIn)?;
+        trade.paths[0].pools.push(hop(678, "uosmo"));
+        assert!(trade.validate(Kind::ExactIn).is_err());
+        trade.paths = (0..=MAX_SPLIT_PATHS)
+            .map(|i| path(&[10 + i as u64]))
+            .collect();
         assert!(trade.validate(Kind::ExactIn).is_err());
         Ok(())
     }
