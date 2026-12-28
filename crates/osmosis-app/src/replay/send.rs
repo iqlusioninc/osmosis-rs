@@ -47,7 +47,7 @@ fn check_hook(store: &impl Store) -> Result<()> {
     check_hook_for(store, DENOM)
 }
 
-fn check_hook_for(store: &impl Store, denom: &str) -> Result<()> {
+pub(super) fn check_hook_for(store: &impl Store, denom: &str) -> Result<()> {
     let key = tokenfactory::before_send_hook_key(denom);
     ensure!(
         store.get(tokenfactory::STORE, &key)?.is_none(),

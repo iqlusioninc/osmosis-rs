@@ -1,4 +1,4 @@
-//! Direct, Wasm and same-channel forwarded vouchers on existing traces.
+//! Direct, Wasm and forwarded ICS-20 receipts on known denominations.
 
 mod forward;
 
@@ -11,7 +11,10 @@ use celestia_proto::ibc::{
         ResponseResultType,
     },
 };
-use cosmos_sdk_ibc::{IbcGo, transfer};
+use cosmos_sdk_ibc::{
+    IbcGo,
+    transfer::{self, ReceiveAction},
+};
 use cosmos_sdk_store::wasmd;
 use cosmwasm_std::{Binary, Coin};
 use osmosis_state::{Changes, OrderedStore, Store};
@@ -99,15 +102,28 @@ impl Transfer {
         }))
     }
 
-    fn issue(&self, store: &impl Store, denom: &str) -> Result<Changes> {
+    /// Credit the packet in a private batch. A failed aggregate escrow
+    /// check must discard the debit, credit and any new recipient.
+    fn receive_tokens(&self, store: &impl Store, packet: &Packet) -> Result<(String, Changes)> {
+        let (action, denom) = local_token(store, packet, &self.denom)?;
         let value = amount(self.amount.as_bytes())?;
         ensure!(value.is_positive(), "empty voucher transfer");
-        let mut issued = Changes::default();
-        let owner = tx::receive_account(store, &mut issued, &self.receiver)?;
-        let module = bank::module(transfer::PORT_ID);
-        bank::mint(store, &mut issued, &module, denom, &value)?;
-        bank::transfer(store, &mut issued, &module, &owner, denom, &value)?;
-        Ok(issued)
+        let mut changes = Changes::default();
+        let owner = tx::receive_account(store, &mut changes, &self.receiver)?;
+        match action {
+            ReceiveAction::Mint => {
+                let module = bank::module(transfer::PORT_ID);
+                bank::mint(store, &mut changes, &module, &denom, &value)?;
+                bank::transfer(store, &mut changes, &module, &owner, &denom, &value)?;
+            }
+            ReceiveAction::Unescrow => {
+                let escrow =
+                    transfer::escrow_address(&packet.destination_port, &packet.destination_channel);
+                bank::transfer(store, &mut changes, &escrow, &owner, &denom, &value)?;
+                subtract_escrow(store, &mut changes, &denom, &value)?;
+            }
+        }
+        Ok((denom, changes))
     }
 }
 
@@ -123,19 +139,55 @@ fn intermediary(channel: &str, sender: &str) -> Result<String> {
     )?)
 }
 
-fn received_voucher(store: &impl Store, packet: &Packet, denom: &str) -> Result<String> {
-    ensure!(
-        transfer::sender_chain_is_source(&packet.source_port, &packet.source_channel, denom),
-        "inbound unescrow unsupported"
+fn subtract_escrow(
+    store: &impl Store,
+    changes: &mut Changes,
+    denom: &str,
+    value: &cosmos_sdk_math::Int,
+) -> Result<()> {
+    use celestia_proto::cosmos::base::v1beta1::IntProto;
+
+    // The module total includes every channel. The channel balance is
+    // only one part of it. An exhausted total has no leaf in IBC-Go.
+    let key = transfer::total_escrow_for_denom_key(denom);
+    let total: IntProto = decode(&read(store, transfer::PORT_ID, &key)?)?;
+    let left = amount(total.int.as_bytes())?.checked_sub(value)?;
+    ensure!(!left.is_negative(), "insufficient total escrow");
+    if left.is_zero() {
+        changes.remove(transfer::PORT_ID, key);
+    } else {
+        let record = IntProto {
+            int: left.to_string(),
+        };
+        changes.set(transfer::PORT_ID, key, record.encode_to_vec());
+    }
+    Ok(())
+}
+
+fn local_token(
+    store: &impl Store,
+    packet: &Packet,
+    denom: &str,
+) -> Result<(ReceiveAction, String)> {
+    let local = IbcGo::V8.receive_denom(
+        (&packet.source_port, &packet.source_channel),
+        (&packet.destination_port, &packet.destination_channel),
+        denom,
     );
-    voucher(store, &packet.destination_channel, denom)
+    if local.action == ReceiveAction::Unescrow && local.path.is_empty() {
+        validate_denom(&local.base)?;
+        crate::replay::send::check_hook_for(store, &local.base)?;
+        return Ok((local.action, local.base));
+    }
+    Ok((local.action, proven_voucher(store, local.trace())?))
 }
 
 fn voucher(store: &impl Store, channel: &str, denom: &str) -> Result<String> {
-    // v8 splits only classic channel hops. For example, a client ID
-    // embedded in a Cosmos Hub transfer stays in the base denomination.
     let full = format!("transfer/{channel}/{denom}");
-    let parsed = IbcGo::V8.parse_denom(&full);
+    proven_voucher(store, IbcGo::V8.parse_denom(&full))
+}
+
+fn proven_voucher(store: &impl Store, parsed: transfer::Trace<'_>) -> Result<String> {
     ensure!(
         !parsed.path.is_empty() && parsed.hops().all(|(port, _)| port == transfer::PORT_ID),
         "unsupported transfer path"
@@ -297,7 +349,6 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         } else {
             None
         };
-        let denom = received_voucher(self.store, &packet, &data.denom)?;
         let limiter: String =
             serde_json::from_slice(&read(self.store, "params", b"rate-limited-ibc/contract")?)?;
         if !limiter.is_empty() {
@@ -324,8 +375,8 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         if let Some(request) = &forward {
             data.receiver.clone_from(&request.account);
         }
-        let issued = data.issue(&self.changes.overlay(self.store), &denom)?;
-        self.changes.extend(issued);
+        let (denom, received) = data.receive_tokens(&self.changes.overlay(self.store), &packet)?;
+        self.changes.extend(received);
         if let Some(request) = forward {
             let msg = request.transfer(&data, &denom, self.header.time.unix_nanos())?;
             let sent = self.transfer(&request.account, &msg)?;
