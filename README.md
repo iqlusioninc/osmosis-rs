@@ -652,6 +652,11 @@ five balances and all 23 concentrated liquidity writes, including growth
 at the new boundaries. Initializing empty pools and opening one-sided
 positions still stop replay.
 
+The inputs size the new position. The bank debits the amounts computed
+from that liquidity after rounding up. At 79,262,575 pool 1267 received
+5,402,844,348,461,420 squosmo base units, one more than the input, and
+500,740,198 uosmo. Replay checks the minimums and the full debit.
+
 For unlocked positions inside the active price range, replay supports
 adding liquidity to a pool with other positions. Replay checks each
 reward scale separately.
