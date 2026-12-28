@@ -8,7 +8,7 @@ use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
 use super::{Any, Coin, amount, balances, decode, protocol::Swap, read, twap::Prices};
-use crate::fees::{Int, LegacyDec};
+use crate::fees::Int;
 use crate::pools::{self, Estimate, Hop, Kind};
 
 // A split repeats route work for every path, including shared pools.
@@ -479,9 +479,10 @@ impl Trade {
         &self,
         store: &impl OrderedStore,
         changes: &mut Changes,
+        time: ctypes::Time,
         touched: &mut Activity,
     ) -> Result<Vec<u8>> {
-        self.settle_observed(store, changes, touched, |_, _, _, _| Ok(()))
+        self.settle_observed(store, changes, time, touched, |_, _, _, _| Ok(()))
     }
 
     // Contract replies need bank and swap events in the order the router
@@ -490,6 +491,7 @@ impl Trade {
         &self,
         store: &impl OrderedStore,
         changes: &mut Changes,
+        time: ctypes::Time,
         touched: &mut Activity,
         mut observe: impl FnMut(&str, &Hop, &Estimate, &Prices) -> Result<()>,
     ) -> Result<Vec<u8>> {
@@ -526,7 +528,10 @@ impl Trade {
                 let prices = apply_hop(
                     &changes.overlay(store),
                     &mut step,
-                    &self.address,
+                    Trader {
+                        account: &self.address,
+                        time,
+                    },
                     input,
                     hop,
                     quote,
@@ -546,15 +551,21 @@ impl Trade {
     }
 }
 
+pub(super) struct Trader<'a> {
+    pub account: &'a [u8],
+    pub time: ctypes::Time,
+}
+
 pub(super) fn apply_hop(
     store: &impl OrderedStore,
     changes: &mut Changes,
-    sender: &[u8],
+    trader: Trader<'_>,
     input: &str,
     hop: &Hop,
     quote: &Estimate,
     kind: Kind,
 ) -> Result<Prices> {
+    let sender = trader.account;
     let id = hop.pool_id;
     let output = hop.token_out.as_str();
     let net = &quote.input().net;
@@ -575,10 +586,6 @@ pub(super) fn apply_hop(
             (GAMM, address, Prices::Balancer(pool))
         }
         Estimate::Concentrated(result) => {
-            ensure!(
-                result.ticks_crossed == 0,
-                "tick-crossing writes unsupported"
-            );
             let mut pool = pools::concentrated(store, id)?;
             let key = format!("\x03{id}").into_bytes();
             ensure!(
@@ -591,10 +598,7 @@ pub(super) fn apply_hop(
             let principal = net.checked_sub(&spread)?;
             balances::transfer(store, changes, sender, &address, input, &principal)?;
             balances::transfer(store, changes, sender, &rewards, input, &spread)?;
-            update_spread(store, changes, id, input, &result.spread, &result.liquidity)?;
-            pool.current_tick = result.tick;
-            pool.current_sqrt_price = result.sqrt_price.to_string();
-            pool.current_tick_liquidity = result.liquidity.as_scaled().to_string();
+            super::liquidity::apply(store, changes, &mut pool, trader.time, input, result)?;
             changes.set(CL, key, pool.encode_to_vec());
             (CL, address, Prices::concentrated(&pool)?)
         }
@@ -634,71 +638,9 @@ fn update_liquidity(
     Ok(())
 }
 
-#[derive(Clone, Message)]
-struct Accumulator {
-    #[prost(message, repeated, tag = "1")]
-    coins: Vec<Coin>,
-    #[prost(bytes, tag = "2")]
-    shares: Vec<u8>,
-}
-
 pub(super) fn read_u64(store: &impl Store, name: &str, key: &[u8]) -> Result<u64> {
     let value = read(store, name, key)?;
     Ok(u64::from_be_bytes(value.as_slice().try_into()?))
-}
-
-fn update_spread(
-    store: &impl Store,
-    changes: &mut Changes,
-    id: u64,
-    denom: &str,
-    spread: &LegacyDec,
-    liquidity: &LegacyDec,
-) -> Result<()> {
-    let key = format!("accum||acc||\x0b/{id}").into_bytes();
-    if spread.is_zero() {
-        // AddToAccumulator writes even an empty reward. The new IAVL
-        // leaf version enters the commitment although the value is equal.
-        let previous = read(store, CL, &key)?;
-        changes.set(CL, key, previous);
-        return Ok(());
-    }
-    // v25 migrated these seven pools before changing the default.
-    const MIGRATED: [u64; 7] = [1134, 1260, 1261, 1264, 1281, 1423, 1477];
-    let threshold = read_u64(store, CL, &[0x16])?;
-    let scaled = if id > threshold || MIGRATED.contains(&id) {
-        spread.checked_mul_int(&"1000000000000000000000000000".parse()?)?
-    } else {
-        spread.clone()
-    };
-    let per_share = scaled.checked_quo_truncate(liquidity)?;
-    let mut record: Accumulator = decode(&read(store, CL, &key)?)?;
-    ensure!(
-        record.coins.windows(2).all(|c| c[0].denom < c[1].denom),
-        "unsorted spread coins"
-    );
-    match record
-        .coins
-        .binary_search_by(|c| c.denom.as_str().cmp(denom))
-    {
-        Ok(index) => {
-            let coin = &mut record.coins[index];
-            let before = LegacyDec::unmarshal(&coin.amount)?;
-            coin.amount = before.checked_add(&per_share)?.marshal();
-        }
-        Err(index) if !per_share.is_zero() => {
-            record.coins.insert(
-                index,
-                Coin {
-                    denom: denom.to_owned(),
-                    amount: per_share.marshal(),
-                },
-            );
-        }
-        Err(_) => {}
-    }
-    changes.set(CL, key, record.encode_to_vec());
-    Ok(())
 }
 
 #[derive(Clone, Message)]
@@ -750,36 +692,6 @@ pub(super) fn update_volume(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn zero_spread_still_rewrites_the_accumulator() -> Result<()> {
-        struct ZeroSpread;
-        impl Store for ZeroSpread {
-            fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
-                assert_eq!(store, CL);
-                assert_eq!(key, b"accum||acc||\x0b/3365");
-                Ok(Some(vec![0x12, 1, b'9']))
-            }
-        }
-        let mut changes = Changes::default();
-        update_spread(
-            &ZeroSpread,
-            &mut changes,
-            3365,
-            "uosmo",
-            &LegacyDec::zero(),
-            &LegacyDec::one(),
-        )?;
-        assert_eq!(
-            changes.iter().collect::<Vec<_>>(),
-            vec![(
-                CL,
-                b"accum||acc||\x0b/3365".as_slice(),
-                Some([0x12, 1, b'9'].as_slice())
-            )]
-        );
-        Ok(())
-    }
 
     fn hop(id: u64, output: &str) -> Route {
         Route {

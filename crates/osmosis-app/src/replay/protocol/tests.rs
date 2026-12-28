@@ -3,10 +3,10 @@
 
 use super::*;
 use crate::codec::Coin;
+use crate::replay::recorded::Recording;
 use crate::replay::{balances, swaps};
 use osmosis_state::Store;
 use osmosis_verify::chain::{Config as ChainConfig, Follower, Time};
-use osmosis_verify::source::Source;
 use osmosis_verify::state::State;
 use serde_json::Value;
 
@@ -17,18 +17,7 @@ const MILK: &str =
 const USDC: &str = "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4";
 const ATOM: &str = "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2";
 
-struct Recording(serde_json::Map<String, Value>);
-
-impl Source for Recording {
-    fn get(&self, path: &str) -> Result<Value> {
-        self.0
-            .get(path)
-            .cloned()
-            .with_context(|| format!("missing proof {path}"))
-    }
-}
-
-fn user_swap(parent: &impl OrderedStore) -> Result<(Changes, swaps::Activity)> {
+fn user_swap(parent: &impl OrderedStore, time: Time) -> Result<(Changes, swaps::Activity)> {
     let mut setup = Changes::default();
     // Model the preceding contract transfer.
     let mut key = balances::prefix(&balances::address(ADAPTER)?)?;
@@ -55,7 +44,7 @@ fn user_swap(parent: &impl OrderedStore) -> Result<(Changes, swaps::Activity)> {
     let trade = swaps::Trade::decode(ADAPTER, swaps::EXACT_IN, &message.encode_to_vec())?;
     let mut activity = swaps::Activity::default();
     let mut user = Changes::default();
-    trade.settle(&setup.overlay(parent), &mut user, &mut activity)?;
+    trade.settle(&setup.overlay(parent), &mut user, time, &mut activity)?;
     setup.extend(user);
     assert_eq!(activity.swaps[0].pool, 1339);
     Ok((setup, activity))
@@ -76,7 +65,8 @@ fn post_swap_profit_points_and_writes_match_signed_state() -> Result<()> {
     let block = follower.advance(&rpc, now)?;
     let next = follower.advance(&rpc, now)?;
     let parent = State::new(&rpc, &block);
-    let (user, activity) = user_swap(&parent)?;
+    let header = &block.block().header;
+    let (user, activity) = user_swap(&parent, header.time)?;
     let store = user.overlay(&parent);
     let hooks = &activity.swaps[..1];
 
@@ -98,7 +88,7 @@ fn post_swap_profit_points_and_writes_match_signed_state() -> Result<()> {
     );
 
     let mut prices = BTreeMap::new();
-    let post = run(&store, HEIGHT + 1, hooks, &mut prices)?;
+    let post = run(&store, header, hooks, &mut prices)?;
     assert_eq!(
         prices.keys().copied().collect::<Vec<_>>(),
         [1339, 1460, 1464]
@@ -139,7 +129,7 @@ fn post_swap_profit_points_and_writes_match_signed_state() -> Result<()> {
     limited.set(STORE, vec![14, 14], (HEIGHT + 1).to_be_bytes().to_vec());
     limited.set(STORE, vec![13, 13], 90u64.to_be_bytes().to_vec());
     let mut prices = BTreeMap::new();
-    let skipped = run(&limited.overlay(&store), HEIGHT + 1, hooks, &mut prices)?;
+    let skipped = run(&limited.overlay(&store), header, hooks, &mut prices)?;
     assert_eq!(skipped.iter().count(), 0);
     assert!(prices.is_empty());
 
@@ -151,7 +141,7 @@ fn post_swap_profit_points_and_writes_match_signed_state() -> Result<()> {
         b"[]".to_vec(),
     );
     let mut prices = BTreeMap::new();
-    let rejected = run(&restricted.overlay(&store), HEIGHT + 1, hooks, &mut prices);
+    let rejected = run(&restricted.overlay(&store), header, hooks, &mut prices);
     assert!(rejected.is_err_and(|e| e.to_string().contains("not exempt")));
     assert!(prices.is_empty());
     Ok(())

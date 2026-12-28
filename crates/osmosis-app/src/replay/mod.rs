@@ -9,7 +9,10 @@ mod begin;
 #[cfg(feature = "wasm")]
 mod contracts;
 mod ibc;
+mod liquidity;
 mod protocol;
+#[cfg(test)]
+mod recorded;
 mod rewards;
 mod send;
 mod staking;
@@ -304,10 +307,10 @@ fn run_messages(
                         )
                         .exact_in(&tx.sender, path, 0)
                     } else {
-                        trade.settle(&parent, &mut writes, &mut touched)
+                        trade.settle(&parent, &mut writes, header.time, &mut touched)
                     };
                     #[cfg(not(feature = "wasm"))]
-                    let outcome = trade.settle(&parent, &mut writes, &mut touched);
+                    let outcome = trade.settle(&parent, &mut writes, header.time, &mut touched);
                     match outcome {
                         Ok(data) => data,
                         Err(error) => return Delivery::failed_swap(tx, error),
@@ -324,12 +327,7 @@ fn run_messages(
     }
     if !touched.swaps.is_empty() {
         let swaps = std::mem::take(&mut touched.swaps);
-        let post = protocol::run(
-            &changes.overlay(store),
-            header.height,
-            &swaps,
-            &mut touched.prices,
-        )?;
+        let post = protocol::run(&changes.overlay(store), header, &swaps, &mut touched.prices)?;
         changes.extend(post);
     }
     // Each response keeps the message's type URL prefix and wire order.

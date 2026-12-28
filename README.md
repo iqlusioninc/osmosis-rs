@@ -359,7 +359,12 @@ in pool 3497 and traverses nine hops altogether.
 - Balancer pools must have fixed weights and two to eight assets. The
   four-asset pool 2477 case at 79,255,111 checks both changed reserves
   and the six updated price pairs, including pairs outside the trade.
-- Concentrated liquidity swaps must stay within the active tick range.
+- Concentrated liquidity swaps accrue spread per price range and update
+  the six uptime accumulators on the first crossing at a new block time.
+  At 79,255,665 the split route crossed tick −41,320,000 in pool 1090.
+  The test checks the pool, tick and all seven global accumulators against
+  signed state. Replay stops beyond 256 steps or 64 incentive records per
+  pool, and when a contract reply would need crossing events.
 - Split paths must have the same input and output denominations. A pool can
   appear once per path. Identical paths are rejected, even if their amounts
   differ. Price protection applies to the total output or total input,
@@ -538,8 +543,8 @@ the protocol writes against the signed state. The recorded swap fixtures
 use the same protocol search as local replay.
 
 Replay stops beyond 128 native swap hooks or 256 route searches in a
-transaction. Weighted CosmWasm arbitrage routes, profitable repeated-pool
-routes and tick-crossing settlement are outside this subset.
+transaction. Weighted CosmWasm arbitrage routes and profitable repeated-pool routes
+are outside this subset.
 
 For legacy Amino signatures, the inline message must use integers that
 survive Go's JSON number conversion. The test at
@@ -610,6 +615,7 @@ python3 scripts/record_contract_route.py https://rpc.osmosis.zone
 python3 scripts/record_return.py https://rpc.osmosis.zone
 python3 scripts/record_limits.py https://rpc.osmosis.zone
 python3 scripts/record_protocol.py https://rpc.osmosis.zone
+python3 scripts/record_crossing.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_native.py https://rpc.osmosis.zone
 python3 scripts/record_unbonding.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_slashing.py https://rpc.osmosis.zone

@@ -52,7 +52,8 @@ impl Changes {
     }
 
     /// A view that reads the latest pending values first. An ordered
-    /// lookup fails if the writes could affect the authenticated gap.
+    /// lookup can replace a neighbor's value. It rejects changes to the
+    /// keys delimiting the authenticated gap or writes inside that gap.
     pub fn overlay<'a, S: OrderedStore + ?Sized>(
         &'a self,
         parent: &'a S,
@@ -235,9 +236,9 @@ impl<S: OrderedStore + ?Sized> OrderedStore for Overlay<'_, S> {
     }
 
     fn neighbors(&self, store: &str, key: &[u8]) -> Result<Neighbors> {
-        use std::ops::Bound::{Included, Unbounded};
+        use std::ops::Bound::{Excluded, Unbounded};
 
-        let gap = self.parent.neighbors(store, key)?;
+        let mut gap = self.parent.neighbors(store, key)?;
         if let Some(pending) = self.changes.0.get(store) {
             let left = gap.left.as_ref().map(|leaf| leaf.key.as_slice());
             let right = gap.right.as_ref().map(|leaf| leaf.key.as_slice());
@@ -245,14 +246,25 @@ impl<S: OrderedStore + ?Sized> OrderedStore for Overlay<'_, S> {
                 left.is_none_or(|k| k < key) && right.is_none_or(|k| k > key),
                 "invalid parent gap"
             );
-            let closed = (
-                left.map_or(Unbounded, Included),
-                right.map_or(Unbounded, Included),
+            let interior = (
+                left.map_or(Unbounded, Excluded),
+                right.map_or(Unbounded, Excluded),
             );
             ensure!(
-                pending.range::<[u8], _>(closed).next().is_none(),
+                pending.range::<[u8], _>(interior).next().is_none(),
                 "pending writes overlap the requested gap"
             );
+            // Crossing a tick changes its reward trackers. A later swap
+            // can reuse the proven adjacent keys but must see those writes.
+            // Removing a neighbor would require a new proof beyond it.
+            for leaf in [&mut gap.left, &mut gap.right].into_iter().flatten() {
+                if let Some(update) = pending.get(&leaf.key) {
+                    let Some(bytes) = update else {
+                        anyhow::bail!("pending deletion invalidates neighbor proof");
+                    };
+                    leaf.value.clone_from(bytes);
+                }
+            }
         }
         Ok(gap)
     }
