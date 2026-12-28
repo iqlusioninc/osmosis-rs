@@ -296,7 +296,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         );
         let address = pool.account(&state)?;
         let query = |vm: &mut Runtime<'_>, msg: &[u8]| -> Result<serde_json::Value> {
-            let result = vm.query(&state, self.index, &pool.address, msg)?;
+            let result = vm.query(&state, Some(self.index), &pool.address, msg)?;
             Ok(serde_json::from_slice(&result)?)
         };
         ensure!(

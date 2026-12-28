@@ -3,6 +3,8 @@
 //! A computed write set is a candidate. Only the next signed app hash can
 //! authenticate it as complete. This is not an ABCI proposal validator.
 
+#[cfg(feature = "wasm")]
+mod alloy;
 mod begin;
 #[cfg(feature = "wasm")]
 mod contracts;
@@ -150,6 +152,19 @@ fn execute_inner(
     // TWAP's EndBlock writes once per pool at its final price.
     for prices in block_prices.into_values() {
         twap::update(store, &mut changes, &block.header, prices)?;
+    }
+    // v33 x/poolmanager.AlloyedAssetCompositionUpdateRate.
+    if block.header.height % 700 == 0 {
+        #[cfg(feature = "wasm")]
+        {
+            let vm = vm
+                .as_mut()
+                .context("alloy pool updates require local Wasm")?;
+            let updates = alloy::update(&changes.overlay(store), vm)?;
+            changes.extend(updates);
+        }
+        #[cfg(not(feature = "wasm"))]
+        anyhow::bail!("alloy pool updates require local Wasm");
     }
     Ok(Transition { changes, receipts })
 }
