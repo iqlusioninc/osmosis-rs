@@ -29,6 +29,7 @@ const BASE_ACCOUNT: &str = "/cosmos.auth.v1beta1.BaseAccount";
 const SECP256K1: &str = "/cosmos.crypto.secp256k1.PubKey";
 // ModeInfo.single.mode = SIGN_MODE_DIRECT
 const DIRECT: &[u8] = &[0x0a, 2, 8, 1];
+const LEGACY_AMINO_JSON: &[u8] = &[0x0a, 2, 8, 127];
 
 #[derive(Clone, Message)]
 struct Raw {
@@ -265,6 +266,7 @@ pub(super) fn ensure_recipient(
 
 pub(super) struct Admission {
     pub tx: Authenticated,
+    pub gas: Option<super::meter::Meter>,
     #[cfg(feature = "wasm")]
     pub hooks: Option<smart::Hooks>,
 }
@@ -408,6 +410,7 @@ fn admit(
     } else {
         pubkey
     };
+    let had_key = account.public_key.is_some();
     if let Some(existing) = &account.public_key {
         ensure!(existing == &public, "account key mismatch");
     } else {
@@ -424,8 +427,7 @@ fn admit(
             .encode(&raw.auth),
             "invalid direct signature",
         ),
-        // SIGN_MODE_LEGACY_AMINO_JSON.
-        [10, 2, 8, 127] => (
+        LEGACY_AMINO_JSON => (
             amino::sign_bytes(
                 &header.chain_id,
                 account.number,
@@ -509,14 +511,25 @@ fn admit(
         .checked_add(1)
         .context("sequence overflow")?;
     write_account(store, changes, &address, &account, Some(account.number))?;
+    // The metered path covers one classic native delegation with an
+    // existing key. Smart accounts authenticate only in direct mode.
+    let meter = had_key
+        && mode.as_slice() == LEGACY_AMINO_JSON
+        && body.memo().is_empty()
+        && matches!(fee.amount.as_slice(), [c] if c.denom == "uosmo")
+        && matches!(body.messages.as_slice(), [m] if m.type_url == super::staking::delegate::DELEGATE);
     let tx = Authenticated {
         sender: account.address,
         address,
         messages: body.messages,
         gas_wanted: i64::try_from(fee.gas_limit)?,
     };
+    let gas = meter
+        .then(|| super::meter::Meter::ante(store, changes, &tx, account.number, bytes.len()))
+        .transpose()?;
     Ok(Admission {
         tx,
+        gas,
         #[cfg(feature = "wasm")]
         hooks,
     })

@@ -10,8 +10,11 @@ mod begin;
 mod contracts;
 mod fee_shares;
 mod gamm;
+#[cfg(test)]
+mod gas_tests;
 mod ibc;
 mod liquidity;
+mod meter;
 mod protocol;
 #[cfg(test)]
 pub(crate) mod recorded;
@@ -49,12 +52,14 @@ pub struct Transition {
 struct Receipt {
     code: u32,
     gas_wanted: i64,
+    gas_used: Option<i64>,
     data: Vec<u8>,
 }
 
 impl Transition {
     /// Compare the result code, response data and requested gas with
-    /// independently authenticated ABCI results. Gas used is not simulated.
+    /// independently authenticated ABCI results. Compare gas used when
+    /// the replay implements every charge for this transaction.
     pub fn check_results(&self, results: &[ExecTxResult]) -> Result<()> {
         ensure!(
             self.receipts.len() == results.len(),
@@ -69,6 +74,12 @@ impl Transition {
                 result.gas_wanted == receipt.gas_wanted,
                 "gas wanted mismatch for transaction {index}"
             );
+            if let Some(used) = receipt.gas_used {
+                ensure!(
+                    result.gas_used == used,
+                    "gas used mismatch for transaction {index}"
+                );
+            }
             ensure!(
                 result.data == receipt.data,
                 "response mismatch for transaction {index}"
@@ -139,12 +150,11 @@ fn execute_inner(
             #[cfg(feature = "wasm")]
             vm.as_mut(),
         )?;
-        let tx = admission.tx;
         changes.extend(ante);
-        let delivered = run_messages(
+        let delivered = run_admitted(
             &changes.overlay(store),
             &block.header,
-            &tx,
+            &admission,
             #[cfg(feature = "wasm")]
             vm.as_mut(),
             #[cfg(feature = "wasm")]
@@ -264,9 +274,34 @@ impl Delivery {
             receipt: Receipt {
                 code,
                 gas_wanted: tx.gas_wanted,
+                gas_used: None,
                 data: Vec::new(),
             },
         }
+    }
+}
+
+fn run_admitted(
+    store: &impl OrderedStore,
+    header: &ctypes::Header,
+    admitted: &tx::Admission,
+    #[cfg(feature = "wasm")] vm: Option<&mut crate::wasm::Runtime<'_>>,
+    #[cfg(feature = "wasm")] index: u32,
+) -> Result<Delivery> {
+    let delivery = run_messages(
+        store,
+        header,
+        &admitted.tx,
+        #[cfg(feature = "wasm")]
+        vm,
+        #[cfg(feature = "wasm")]
+        index,
+    )?;
+    match &admitted.gas {
+        Some(meter) => meter
+            .clone()
+            .settle(store, &admitted.tx, header.height, delivery),
+        None => Ok(delivery),
     }
 }
 
@@ -480,6 +515,7 @@ fn run_messages(
         receipt: Receipt {
             code: 0,
             gas_wanted: tx.gas_wanted,
+            gas_used: None,
             data: Responses { responses }.encode_to_vec(),
         },
     })
@@ -579,6 +615,7 @@ mod tests {
             receipts: vec![Receipt {
                 code: 1,
                 gas_wanted: 330_000,
+                gas_used: None,
                 data: Vec::new(),
             }],
         };

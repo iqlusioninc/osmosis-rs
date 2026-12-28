@@ -26,6 +26,7 @@ panic = "warn"
 [workspace.dependencies]
 cosmos-sdk-capability = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "c3e306428aa0805a2e45626860a87c19c60c6e14" }
 cosmos-sdk-coins = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "c3e306428aa0805a2e45626860a87c19c60c6e14" }
+cosmos-sdk-gas = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "c3e306428aa0805a2e45626860a87c19c60c6e14" }
 cosmos-sdk-comet = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "c3e306428aa0805a2e45626860a87c19c60c6e14" }
 cosmos-sdk-math = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "c3e306428aa0805a2e45626860a87c19c60c6e14" }
 cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "c3e306428aa0805a2e45626860a87c19c60c6e14" }

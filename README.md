@@ -377,6 +377,20 @@ Validator membership changes remain unsupported. To refresh the extra
 parent proofs, run `python3 scripts/record_validators.py HTTPS_RPC_URL`
 with an archive that serves the recorded heights.
 
+For a single legacy Amino delegation with an existing key, empty memo
+and native fee, replay also checks gas used. The shared SDK meter charges
+for intermediate reward periods, repeated account reads and the two bank
+transfers before staking writes the new shares. It charges the final
+smart-account parameter read as part of the post-handler. A failed store
+read or incomplete proof stops replay. A message that exhausts gas keeps
+only the ante writes.
+
+The signed cases at 79,262,161 and 79,262,320 cover a paid reward
+(386,413 gas) and a failed delegation (300,272 gas on a 300,000 limit).
+The second case also checks both fee balances, the sender account and
+the unchanged staking records. Refresh the fixtures with
+`python3 scripts/record_delegate_gas.py HTTPS_RPC_URL`.
+
 A redelegation from a jailed, unbonded validator to a bonded validator
 can complete immediately. At 79,260,482 it paid 729,149 uosmo in rewards
 and moved 3,354,043 uosmo between staking pools. Only the destination
@@ -1013,8 +1027,9 @@ per block. These local limits do not determine the on-chain gas charge.
 
 Validator changes and many other transitions are outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
-response bytes and gas wanted with authenticated transaction results. It
-does not compute gas used or validate every rule for transaction admission.
+response bytes and gas wanted with authenticated transaction results. Gas used
+is checked for the metered delegation cases above. Other gas charges and
+full transaction admission rules remain outside this replay subset.
 Only use it to reproduce blocks already finalized by the chain.
 
 ## Crates and reference data

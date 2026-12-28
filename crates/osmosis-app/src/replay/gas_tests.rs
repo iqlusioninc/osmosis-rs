@@ -1,0 +1,188 @@
+//! The signed transaction result authenticates gas consumption separately
+//! from the state root. Neither result is supplied to message execution.
+
+use super::*;
+use crate::replay::recorded::{Recording, check_balances};
+use cosmos_sdk_store::{auth, staking as keys};
+use osmosis_verify::chain::{Config, Follower, Time};
+use osmosis_verify::state::State;
+
+fn check(fixture: &str, height: i64, hash: &str, code: u32, used: i64) -> Result<()> {
+    let rpc = Recording(serde_json::from_str(fixture)?);
+    let mut follower = Follower::new(&rpc, height, &hex::decode(hash)?, Config::default())?;
+    let now = Time::from_unix(1_798_387_200, 0);
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let parent = State::new(&rpc, &block);
+    let mut ante = Changes::default();
+    let admitted = tx::authenticate_at(
+        &parent,
+        block.block(),
+        0,
+        &mut ante,
+        #[cfg(feature = "wasm")]
+        None,
+    )?;
+    let delivery = run_admitted(
+        &ante.overlay(&parent),
+        &block.block().header,
+        &admitted,
+        #[cfg(feature = "wasm")]
+        None,
+        #[cfg(feature = "wasm")]
+        0,
+    )?;
+    assert_eq!(delivery.receipt.code, code);
+    let candidate = Transition {
+        changes: delivery.changes,
+        receipts: vec![delivery.receipt],
+    };
+    candidate.check_results(next.previous_results())?;
+    let mut wrong = next.previous_results().to_vec();
+    assert_eq!(wrong[0].gas_used, used);
+    wrong[0].gas_used -= 1;
+    assert!(candidate.check_results(&wrong).is_err());
+    if code == 11 {
+        assert_eq!(candidate.changes.iter().count(), 0);
+        let after = State::new(&rpc, &next);
+        check_balances(&after, &ante, 2)?;
+        let account = auth::account_key(&admitted.tx.address);
+        assert_eq!(
+            ante.get(&parent, "acc", &account)?,
+            after.get("acc", &account)?
+        );
+        let msg: celestia_proto::cosmos::staking::v1beta1::MsgDelegate =
+            decode(&admitted.tx.messages[0].value)?;
+        let op = cosmos_sdk_store::length_prefixed(&staking::operator(&msg.validator_address)?)?;
+        let owner = cosmos_sdk_store::length_prefixed(&admitted.tx.address)?;
+        for key in [
+            cosmos_sdk_store::address_key(keys::VALIDATORS, &op),
+            keys::delegation(&owner, &op),
+        ] {
+            assert_eq!(parent.get("staking", &key)?, after.get("staking", &key)?);
+        }
+    } else {
+        assert!(
+            candidate
+                .changes
+                .iter()
+                .any(|(s, k, _)| s == "staking" && k[0] == keys::DELEGATION)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn delegation_gas_with_a_reward_transfer() -> Result<()> {
+    check(
+        include_str!("../../../osmosis-verify/tests/fixtures/delegate-gas-79262160.json"),
+        79_262_160,
+        "639C4FA3BD4F124851A57254EF767CBEE72BAFCC2E172DBB5F3725A07D1F5E69",
+        0,
+        386_413,
+    )
+}
+
+#[test]
+fn delegation_gas_stops_on_the_first_write_past_the_limit() -> Result<()> {
+    check(
+        include_str!("../../../osmosis-verify/tests/fixtures/delegate-gas-79262319.json"),
+        79_262_319,
+        "D9F6F38CEE8B697BA44110029235042421742BF1D95E6C69BE289D7665032746",
+        11,
+        300_272,
+    )
+}
+
+struct WithSlash<S> {
+    state: S,
+    event: osmosis_state::Leaf,
+}
+
+impl<S: Store> Store for WithSlash<S> {
+    fn get(&self, name: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.state.get(name, key)
+    }
+}
+
+impl<S: OrderedStore> OrderedStore for WithSlash<S> {
+    fn neighbors(&self, name: &str, key: &[u8]) -> Result<osmosis_state::Neighbors> {
+        ensure!(name == "distribution", "unexpected iterator");
+        let row = || osmosis_state::Leaf {
+            key: self.event.key.clone(),
+            value: self.event.value.clone(),
+        };
+        let first = key < self.event.key.as_slice();
+        Ok(osmosis_state::Neighbors {
+            left: (!first).then(row),
+            right: first.then(row),
+        })
+    }
+}
+
+// Compare both alternative staking hooks against the v33 Go handler on
+// the same synthetic changes to a recorded parent.
+#[test]
+fn delegation_gas_for_new_stake_and_a_slash_in_the_starting_period() -> Result<()> {
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../osmosis-verify/tests/fixtures/delegate-gas-79262160.json"
+    ))?);
+    let anchor = hex::decode("639C4FA3BD4F124851A57254EF767CBEE72BAFCC2E172DBB5F3725A07D1F5E69")?;
+    let mut follower = Follower::new(&rpc, 79_262_160, &anchor, Config::default())?;
+    let block = follower.advance(&rpc, Time::from_unix(1_798_387_200, 0))?;
+    let parent = State::new(&rpc, &block);
+    let mut ante = Changes::default();
+    let admitted = tx::authenticate_at(
+        &parent,
+        block.block(),
+        0,
+        &mut ante,
+        #[cfg(feature = "wasm")]
+        None,
+    )?;
+    let msg: celestia_proto::cosmos::staking::v1beta1::MsgDelegate =
+        decode(&admitted.tx.messages[0].value)?;
+    let op = cosmos_sdk_store::length_prefixed(&staking::operator(&msg.validator_address)?)?;
+    // This event has no effect on stake but the iterator charges it
+    // at creation and then again on Next.
+    let event = osmosis_state::Leaf {
+        key: cosmos_sdk_store::distribution::slash_event(&op, 79_261_816, 1_860_175),
+        value: celestia_proto::cosmos::distribution::v1beta1::ValidatorSlashEvent {
+            validator_period: 1_860_175,
+            fraction: "500000000000000000".into(),
+        }
+        .encode_to_vec(),
+    };
+    let delivery = run_admitted(
+        &WithSlash {
+            state: ante.overlay(&parent),
+            event,
+        },
+        &block.block().header,
+        &admitted,
+        #[cfg(feature = "wasm")]
+        None,
+        #[cfg(feature = "wasm")]
+        0,
+    )?;
+    assert_eq!(delivery.receipt.code, 0);
+    assert_eq!(delivery.receipt.gas_used, Some(386_815));
+    let owner = cosmos_sdk_store::length_prefixed(&admitted.tx.address)?;
+    ante.remove("staking", keys::delegation(&owner, &op));
+    ante.remove(
+        "distribution",
+        cosmos_sdk_store::distribution::starting_info(&op, &owner),
+    );
+    let fresh = run_admitted(
+        &ante.overlay(&parent),
+        &block.block().header,
+        &admitted,
+        #[cfg(feature = "wasm")]
+        None,
+        #[cfg(feature = "wasm")]
+        0,
+    )?;
+    assert_eq!(fresh.receipt.code, 0);
+    assert_eq!(fresh.receipt.gas_used, Some(195_685));
+    Ok(())
+}
