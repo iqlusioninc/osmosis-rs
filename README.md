@@ -756,7 +756,9 @@ supplies integer and decimal arithmetic, snapshot framing and the
 importer. The classic IBC adapter converts the
 application's heights and packet fields to `cosmos-sdk-ibc` values. This
 crate computes store keys, timeouts, packet commitments and ICS-20
-denomination hashes. Osmosis verifies proofs and handles the packets.
+denomination hashes. Its v8 encoder sorts plain transfer data and uses
+Go struct order when the callback hook rewrites a memo. Osmosis verifies
+proofs and handles the packets.
 
 The offline checkpoints matched both `rpc.osmosis.zone` and
 `osmosis-rpc.publicnode.com` at capture.

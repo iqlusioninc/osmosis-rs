@@ -15,7 +15,7 @@ use celestia_proto::{
     },
 };
 use cosmos_sdk_capability as capability;
-use cosmos_sdk_ibc::{host, packet, transfer};
+use cosmos_sdk_ibc::{IbcGo, host, packet, transfer};
 use cosmos_sdk_store::wasmd;
 use ctypes::Time;
 use osmosis_state::{Changes, Store};
@@ -79,8 +79,8 @@ impl Callback {
     }
 }
 
-// The Go packet JSON follows the protobuf field order. Its bytes are
-// committed verbatim. Only the local callback is removed at send time.
+// The rate limiter sees the original memo. Only the packet written by
+// the transfer hook carries the remote instructions in its place.
 #[derive(Serialize)]
 struct Data<'a> {
     denom: String,
@@ -89,6 +89,23 @@ struct Data<'a> {
     receiver: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     memo: &'a str,
+}
+
+impl Data<'_> {
+    fn commitment_bytes(&self, forwarded: Option<&str>) -> Vec<u8> {
+        let data = transfer::PacketData {
+            denom: self.denom.as_bytes(),
+            amount: self.amount.as_bytes(),
+            sender: self.sender.as_bytes(),
+            receiver: self.receiver.as_bytes(),
+            memo: forwarded.unwrap_or(self.memo).as_bytes(),
+        };
+        if forwarded.is_some() {
+            data.marshal_json()
+        } else {
+            IbcGo::V8.packet_bytes(&data)
+        }
+    }
 }
 
 fn returning_denom(store: &impl Store, channel: &str, denom: &str) -> Result<String> {
@@ -322,7 +339,7 @@ pub(in crate::replay) fn send(
     let coin = msg.token.as_ref().context("missing transfer token")?;
     let value = amount(coin.amount.as_bytes())?;
     ensure!(value.is_positive(), "empty transfer");
-    let mut data = Data {
+    let data = Data {
         denom: returning_denom(store, channel, &coin.denom)?,
         amount: &coin.amount,
         sender: signer,
@@ -359,13 +376,10 @@ pub(in crate::replay) fn send(
 
     // Plain ICS-20 keeps ibc-go's sorted packet bytes. Only the hook
     // path rewrites the memo and marshals in protobuf field order.
-    let bytes = if let Some(memo) = forwarded.as_deref() {
-        data.memo = memo;
+    let bytes = data.commitment_bytes(forwarded.as_deref());
+    if forwarded.is_some() {
         delta.set(HOOKS, hook, signer.as_bytes().to_vec());
-        serde_json::to_vec(&data)?
-    } else {
-        crate::replay::tx::amino::sorted_text(serde_json::to_value(&data)?)?.into_bytes()
-    };
+    }
     let packet = Packet {
         sequence,
         source_port: PORT.to_owned(),
@@ -496,3 +510,32 @@ mod tests {
 
 #[cfg(all(test, feature = "wasm"))]
 mod axelar_tests;
+
+#[cfg(test)]
+mod wire_tests {
+    use super::Data;
+
+    #[test]
+    fn callback_changes_only_the_wire_memo_and_encoding() {
+        let data = Data {
+            denom: "transfer/channel-0/uatom".to_owned(),
+            amount: "5",
+            sender: "alice",
+            receiver: "bob",
+            memo: "original",
+        };
+        assert_eq!(
+            data.commitment_bytes(None),
+            br#"{"amount":"5","denom":"transfer/channel-0/uatom","memo":"original","receiver":"bob","sender":"alice"}"#
+        );
+        assert_eq!(
+            data.commitment_bytes(Some("x<&>")),
+            br#"{"denom":"transfer/channel-0/uatom","amount":"5","sender":"alice","receiver":"bob","memo":"x\u003c\u0026\u003e"}"#
+        );
+        assert_eq!(
+            data.commitment_bytes(Some("")),
+            br#"{"denom":"transfer/channel-0/uatom","amount":"5","sender":"alice","receiver":"bob"}"#
+        );
+        assert_eq!(data.memo, "original");
+    }
+}
