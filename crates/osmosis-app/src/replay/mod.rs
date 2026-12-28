@@ -16,7 +16,7 @@ pub(crate) mod recorded;
 mod restrictions;
 mod rewards;
 mod send;
-mod staking;
+pub(crate) mod staking;
 mod swaps;
 mod twap;
 #[cfg(feature = "wasm")]

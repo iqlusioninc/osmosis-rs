@@ -517,3 +517,38 @@ fn cosmwasm_pool_query_matches_signed_state_and_v33_json() -> Result<()> {
     assert!(host.query(query).is_err());
     Ok(())
 }
+
+#[test]
+fn all_delegations_matches_wasmd_on_six_proven_positions() -> Result<()> {
+    use crate::replay::recorded::Recording;
+    use osmosis_verify::chain::{Config, Follower};
+
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../osmosis-verify/tests/fixtures/delegations-79258586.json"
+    ))?);
+    let hash = hex::decode("AF0EF1F8908B8A3B484ADC58B4822092B87C8C49993C7C6EEF6331DBF713F20C")?;
+    let mut follower = Follower::new(&rpc, 79_258_586, &hash, Config::default())?;
+    let verified = follower.advance(&rpc, ctypes::Time::from_unix(1_798_383_660, 0))?;
+    let state = osmosis_verify::state::State::new(&rpc, &verified);
+    let owner = "osmo1dv8wz09tckslr2wy5z86r46dxvegylhpt97r9yd6qc3kyc6tv42qa89dr9";
+    let request = serde_json::to_vec(
+        &serde_json::json!({"staking":{"all_delegations":{"delegator":owner}}}),
+    )?;
+    let mut host = Host::new(&state, &address(owner)?, false);
+    let response = host.query(&request)?;
+    let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(value)) = response else {
+        bail!("staking query failed")
+    };
+    let expected = include_str!("../../tests/fixtures/delegations-79258586.json");
+    assert_eq!(value.as_slice(), expected.trim().as_bytes());
+    // A missing validator for a live delegation must stop the query.
+    let mut missing = osmosis_state::Changes::default();
+    missing.remove(
+        "staking",
+        hex::decode("2114098375a6e0998b322bcda44557d15988fdacf800")?,
+    );
+    let base = missing.overlay(&state);
+    let mut host = Host::new(&base, &address(owner)?, false);
+    assert!(host.query(&request).is_err());
+    Ok(())
+}
