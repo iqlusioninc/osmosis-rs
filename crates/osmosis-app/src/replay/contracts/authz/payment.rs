@@ -1,18 +1,14 @@
 //! Compute a delegated bank send's grant edits in message order.
 
 use anyhow::{Context as _, Result, bail};
-use celestia_proto::cosmos::{
-    authz::v1beta1::GrantQueueItem, bank::v1beta1::SendAuthorization, base::v1beta1::Coin,
-};
+use celestia_proto::cosmos::{bank::v1beta1::SendAuthorization, base::v1beta1::Coin};
 use cosmos_sdk_coins::bank::{RemainingLimit, SendDecision};
-use cosmos_sdk_store::{grants, length_prefixed};
-use cosmos_sdk_types::time::sortable;
 use ctypes::Time;
 use osmosis_state::{Changes, Store};
 use prost::{Message, Name as _};
 
 use super::{GenericAuthorization, check_generic, load_grant, send};
-use crate::replay::{amount, balances, decode, read, tx};
+use crate::replay::{amount, balances, decode, tx};
 
 pub(super) fn approve(
     store: &impl Store,
@@ -68,22 +64,15 @@ pub(super) fn approve(
             .encode_to_vec();
             changes.set("authz", key, grant.encode_to_vec());
         }
-        SendDecision::Delete => {
-            if let Some(expires) = grant.expiration {
-                let queue = grants::authorization_expiry(
-                    sortable(expires.seconds, expires.nanos).as_bytes(),
-                    &length_prefixed(&owner)?,
-                    &length_prefixed(delegate)?,
-                );
-                let mut item: GrantQueueItem = decode(&read(store, "authz", &queue)?)?;
-                if grants::remove_from_queue(&mut item.msg_type_urls, send::MSG_SEND, |_| {
-                    Ok::<_, anyhow::Error>(())
-                })? {
-                    changes.set("authz", queue, item.encode_to_vec());
-                }
-            }
-            changes.remove("authz", key);
-        }
+        SendDecision::Delete => super::delete_grant(
+            store,
+            &mut changes,
+            key,
+            &grant,
+            &owner,
+            delegate,
+            send::MSG_SEND,
+        )?,
     }
     Ok(changes)
 }

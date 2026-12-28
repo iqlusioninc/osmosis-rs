@@ -174,8 +174,8 @@ pub(in crate::replay) fn undelegate(
     changes: &mut Changes,
 ) -> Result<Vec<u8>> {
     let msg: MsgUndelegate = decode(bytes)?;
-    let (value, params) = request(store, sender, &msg.delegator_address, msg.amount)?;
-    let source = Position::load(store, sender, &msg.validator_address)?;
+    let (value, params) = request(store, sender.into(), &msg.delegator_address, msg.amount)?;
+    let source = Position::load(store, sender.into(), &msg.validator_address)?;
     let bonded = source.validator.status == BondStatus::Bonded as i32 && !source.validator.jailed;
     let inactive =
         source.validator.status == BondStatus::Unbonded as i32 && source.validator.jailed;
@@ -223,8 +223,8 @@ pub(in crate::replay) fn cancel(
 ) -> Result<Vec<u8>> {
     use cosmos_sdk_coins::staking::{Cancellation, UnbondingEntry, cancel_unbonding};
     let msg: MsgCancelUnbondingDelegation = decode(bytes)?;
-    let (value, _) = request(store, sender, &msg.delegator_address, msg.amount)?;
-    let position = Position::load(store, sender, &msg.validator_address)?;
+    let (value, _) = request(store, sender.into(), &msg.delegator_address, msg.amount)?;
+    let position = Position::load(store, sender.into(), &msg.validator_address)?;
     let mut withdrawal = Withdrawal::load(store, sender, &position)?;
     let entries = &mut withdrawal.record.entries;
     let amounts = entries
@@ -261,7 +261,7 @@ pub(in crate::replay) fn cancel(
         store,
         &mut staged,
         header.height,
-        sender,
+        sender.into(),
         &balances::module("not_bonded_tokens_pool"),
         &value,
     )?;

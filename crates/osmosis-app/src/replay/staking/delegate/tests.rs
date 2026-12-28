@@ -214,7 +214,7 @@ fn redelegation_releases_the_old_period_and_moves_only_the_payout() -> Result<()
     let start = cosmos_sdk_store::distribution::starting_info(&source, &owner);
     let info: celestia_proto::cosmos::distribution::v1beta1::DelegatorStartingInfo =
         decode(&read(&partial.overlay(&parent), "distribution", &start)?)?;
-    let old = Position::load(&parent, &tx, &message.validator_src_address)?;
+    let old = Position::load(&parent, (&tx).into(), &message.validator_src_address)?;
     assert_eq!(info.height, u64::try_from(header.height)?);
     assert_eq!(
         LegacyDec::unmarshal(info.stake.as_bytes())?,
@@ -563,14 +563,18 @@ fn cancel_unbonding_rebonds_only_the_remaining_balance() -> Result<()> {
         Ok((from("not_bonded_tokens_pool")?, from("bonded_tokens_pool")?))
     };
     let (unbonded, bonded) = pool_balances(&ante)?;
-    let before = Position::load(&ante.overlay(&parent), &tx, &cancel.validator_address)?;
+    let before = Position::load(
+        &ante.overlay(&parent),
+        (&tx).into(),
+        &cancel.validator_address,
+    )?;
     ante.extend(partial.changes);
     let staged = ante.overlay(&parent);
     let current: UnbondingDelegation = decode(&read(&staged, STORE, &key)?)?;
     ubd.entries[0].initial_balance = "699".into();
     ubd.entries[0].balance = "600".into();
     assert_eq!(current, ubd);
-    let partial = Position::load(&staged, &tx, &cancel.validator_address)?;
+    let partial = Position::load(&staged, (&tx).into(), &cancel.validator_address)?;
     assert_eq!(
         partial.tokens,
         before.tokens.checked_add(&Int::from(301i64))?
@@ -588,7 +592,11 @@ fn cancel_unbonding_rebonds_only_the_remaining_balance() -> Result<()> {
         );
     }
     ante.extend(last.changes);
-    let complete = Position::load(&ante.overlay(&parent), &tx, &cancel.validator_address)?;
+    let complete = Position::load(
+        &ante.overlay(&parent),
+        (&tx).into(),
+        &cancel.validator_address,
+    )?;
     assert_eq!(
         complete.tokens,
         before.tokens.checked_add(&Int::from(901i64))?
