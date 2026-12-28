@@ -497,7 +497,11 @@ timestamp timeout and a callback to the sender. Replay checks the channel
 owners on the same capability, debits and burns the voucher,
 calls the configured rate limiter, and strips the local callback before
 computing the packet commitment. A forwarding instruction survives the
-callback removal with its fields in Go JSON order. A test for the ATOM
+callback removal with its fields in Go JSON order. This also covers the
+Axelar type-2 envelope at 79,256,181. The signed contract input supplies the
+destination, fee and byte array. The fixture checks both the stored callback
+and the remote packet commitment against the next signed header.
+A test for the ATOM
 return at 79,255,111
 compares eight stored values or deletions with the archive. It substitutes
 small Wasm exports to check the authorization and reply messages. This
@@ -687,6 +691,7 @@ python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_packets.py https://rpc.osmosis.zone
 python3 scripts/record_voucher.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_axelar.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_failed_ack.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_factory.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_authz.py https://osmosis-rpc.polkachu.com

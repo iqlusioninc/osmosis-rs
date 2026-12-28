@@ -29,36 +29,49 @@ pub(super) const HOOKS: &str = "hooks-for-ibc";
 const MAX_CAPABILITIES: u64 = 1_024;
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Callback {
     ibc_callback: String,
-    #[serde(default, deserialize_with = "forward_metadata")]
-    forward: Option<Value>,
-    #[serde(default, deserialize_with = "forward_metadata")]
-    orbiter: Option<Value>,
+    #[serde(flatten)]
+    remote: Remote,
 }
 
-// A present forward field must be an object. Treating JSON null as
-// absent would change the commitment after the local callback is stripped.
-fn forward_metadata<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
-    let value = Value::deserialize(d)?;
-    if !value.is_object() {
-        return Err(serde::de::Error::custom(
-            "expected packet forwarding metadata",
-        ));
-    }
-    Ok(Some(value))
+// Only one remote protocol may remain after removing the local callback.
+// Keep payload bytes as an array, which is what the Go memo map contains.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Remote {
+    Forward {
+        forward: serde_json::Map<String, Value>,
+    },
+    Orbiter {
+        orbiter: serde_json::Map<String, Value>,
+    },
+    Axelar {
+        destination_chain: String,
+        destination_address: String,
+        fee: AxelarFee,
+        payload: Vec<u8>,
+        #[serde(rename = "type")]
+        kind: u8,
+    },
+    Empty {},
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AxelarFee {
+    amount: String,
+    recipient: String,
 }
 
 impl Callback {
     fn remote_memo(self) -> Result<String> {
-        let remote = match (self.forward, self.orbiter) {
-            (None, None) => return Ok(String::new()),
-            (Some(forward), None) => json!({"forward":forward}),
-            (None, Some(orbiter)) => json!({"orbiter":orbiter}),
-            (Some(_), Some(_)) => bail!("multiple forwarding protocols unsupported"),
-        };
-        let bytes = crate::replay::tx::amino::hook_message(remote)?;
+        match &self.remote {
+            Remote::Empty {} => return Ok(String::new()),
+            Remote::Axelar { kind, .. } => ensure!(*kind == 2, "unsupported Axelar transfer type"),
+            Remote::Forward { .. } | Remote::Orbiter { .. } => {}
+        }
+        let bytes = crate::replay::tx::amino::hook_message(serde_json::to_value(self.remote)?)?;
         Ok(String::from_utf8(bytes)?)
     }
 }
@@ -443,6 +456,20 @@ mod tests {
     }
 
     #[test]
+    fn callback_rejects_mixed_protocols_and_invalid_payloads() {
+        for memo in [
+            r#"{"ibc_callback":"a","forward":{},"orbiter":{}}"#,
+            r#"{"ibc_callback":"a","destination_chain":"base","forward":{}}"#,
+            r#"{"ibc_callback":"a","destination_chain":"base","destination_address":"b","payload":[256],"fee":{"amount":"1","recipient":"c"},"type":2}"#,
+            r#"{"ibc_callback":"a","destination_chain":"base","destination_address":"b","payload":[3],"fee":{"amount":"1","recipient":"c"},"type":1}"#,
+        ] {
+            let result = local_callback(memo)
+                .and_then(|hook| hook.context("expected callback")?.remote_memo());
+            assert!(result.is_err(), "unexpectedly accepted {memo}");
+        }
+    }
+
+    #[test]
     fn remote_instructions_cannot_hide_a_local_callback() -> Result<()> {
         assert!(local_callback("remote").is_ok_and(|v| v.is_none()));
         assert!(local_callback(r#"{"wasm":{"msg":{"ibc_callback":"nested"}}}"#)?.is_none());
@@ -454,3 +481,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "wasm"))]
+mod axelar_tests;
