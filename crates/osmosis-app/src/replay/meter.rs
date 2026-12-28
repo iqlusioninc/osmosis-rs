@@ -5,6 +5,7 @@ mod delegation;
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::auth::v1beta1::Params;
+use cosmos_sdk_gas::ante::{Key, SignatureCosts, charge_signature, charge_size};
 use cosmos_sdk_gas::{GasConfig, StoreCharge, TransactionGas};
 use cosmos_sdk_store::{auth, bank, length_prefixed, tokenfactory, wasmd};
 use osmosis_state::{Changes, Store};
@@ -121,13 +122,12 @@ impl Meter {
         }
         let raw = meter.read(store, "acc", auth::PARAMS)?;
         let params: Params = decode(&raw)?;
-        let size_cost = params
-            .tx_size_cost_per_byte
-            .wrapping_mul(u64::try_from(size)?);
-        meter
-            .0
-            .consume(size_cost, "txSize")
-            .map_err(|e| anyhow::anyhow!("tx size: {e:?}"))?;
+        charge_size(
+            u64::try_from(size)?,
+            params.tx_size_cost_per_byte,
+            |cost, label| meter.0.consume(cost, label),
+        )
+        .map_err(|e| anyhow::anyhow!("tx size: {e:?}"))?;
         meter.read(store, "params", SMART_ACTIVE)?;
 
         let collector = balances::module("fee_collector");
@@ -146,10 +146,14 @@ impl Meter {
         meter.cached(auth::PARAMS, &raw)?;
         meter.cached(auth::PARAMS, &raw)?;
         meter.cached(&key, &account)?;
-        meter
-            .0
-            .consume(params.sig_verify_cost_secp256k1, "ante verify: secp256k1")
-            .map_err(|e| anyhow::anyhow!("signature gas: {e:?}"))?;
+        let costs = SignatureCosts {
+            ed25519: params.sig_verify_cost_ed25519,
+            secp256k1: params.sig_verify_cost_secp256k1,
+        };
+        charge_signature(crate::SDK_VERSION, Key::Secp256k1, costs, |cost, label| {
+            meter.0.consume(cost, label)
+        })
+        .map_err(|e| anyhow::anyhow!("signature gas: {e:?}"))?;
         meter.cached(&key, &account)?;
 
         // IncrementSequence and the collections account-number index.
