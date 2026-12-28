@@ -717,12 +717,13 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,258,001. The 801 transactions and block handlers produced
-39,655 writes across 3,000 consecutive blocks. Each commit matched the
+reached 79,259,001. The 943 transactions and block handlers produced
+50,818 writes across 4,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
-fixture in `osmosis-verify`. At 79,257,001 and 79,258,001 all 39 reopened
-store roots matched proofs from a second archive. The final app hash was
-`A7B8417A7C03FCDFB65834DA704574592ABF5429DD5F2CBDBFEA9DFC2B943C35`.
+fixture in `osmosis-verify`. At 79,257,001, 79,258,001 and 79,259,001 all
+39 reopened store roots matched proofs from a second archive. The final
+app hash was
+`F109C1E6F904FC75C32B5492E11432CF78AC067DCA507D1E28AE8BE0A3CE2527`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -763,8 +764,9 @@ updated contract state. The combined response and all 129 writes in the
 block matched the signed commitments.
 
 With `wasm`, a signed `MsgExec` can dispatch up to eight messages. These can
-be exact-input poolmanager or GAMM swaps, full position withdrawals, Wasm contract executions or
-native bank sends to base accounts. Each sender must be
+be exact-input poolmanager swaps (single or split), single-route GAMM swaps,
+full position withdrawals, Wasm contract executions or native bank sends
+to base accounts. Each sender must be
 the signer or have a current grant to that signer for the exact message
 type. Replay supports generic grants and the bank's spend-limited
 `SendAuthorization`. Other authorizations and nested grants stop replay.
@@ -772,6 +774,11 @@ The transaction at
 79,255,183 spends the granter's tokens through pools 3497 and 3539. The
 outer response carries the final swap amount of 29,825,957. Full replay
 matched both the signed receipt and the next header's app hash.
+
+At 79,258,948 both paths of a delegated split swap pass through pool 3497.
+The signed minimum applies to their combined output of 25,248,938 units.
+The generic authorization must name `MsgSplitRouteSwapExactAmountIn`.
+A single-route grant cannot authorize this trade.
 
 At 79,255,749 a signer pays the fee for a contract call with funds from
 the granter. A swap grant cannot authorize this call.
