@@ -43,7 +43,17 @@ func main() {
 		{Pools: stepsOut, TokenOutAmount: output.Amount},
 		{Pools: []pm.SwapAmountOutRoute{{PoolId: 736, TokenInDenom: input.Denom}}, TokenOutAmount: math.NewInt(59)},
 	}
+	shares, ok := math.NewIntFromString("18065961821079114028911")
+	if !ok {
+		panic("bad join shares")
+	}
+	inputs := sdk.NewCoins(
+		sdk.NewInt64Coin("ibc/447A0DCE83691056289503DDAB8EB08E52E167A73629F2ACC59F056B92F51CE8", 2333642497170075002),
+		sdk.NewInt64Coin("ibc/D189335C6E4A68B513C10AB227BF1C1D38C746766278BA3EEB4FB14124F1D858", 3827725),
+	)
 	for _, msg := range []proto.Message{
+		&gamm.MsgJoinPool{Sender: "osmo1cw44ucscven38knc79vjgrhj20ymqkxnf5t7nw", PoolId: 976, ShareOutAmount: shares, TokenInMaxs: inputs},
+		&gamm.MsgJoinPool{Sender: sender, PoolId: 9007199254740993, ShareOutAmount: shares},
 		&gamm.MsgSwapExactAmountIn{Sender: sender, Routes: stepsIn, TokenIn: input, TokenOutMinAmount: minimum},
 		&pm.MsgSwapExactAmountIn{Sender: sender, Routes: stepsIn, TokenIn: input, TokenOutMinAmount: minimum},
 		&gamm.MsgSwapExactAmountOut{Sender: sender, Routes: stepsOut, TokenOut: output, TokenInMaxAmount: cap},
@@ -68,6 +78,8 @@ func main() {
 		}
 		address := sender
 		switch position := msg.(type) {
+		case *gamm.MsgJoinPool:
+			address = position.Sender
 		case *cl.MsgWithdrawPosition:
 			address = position.Sender
 		case *cl.MsgCreatePosition:
