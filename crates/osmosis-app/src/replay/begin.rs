@@ -72,7 +72,8 @@ fn history_key(height: i64) -> Vec<u8> {
 }
 
 fn history(store: &impl Store, header: &Header, changes: &mut Changes) -> Result<()> {
-    let params = Params::decode(read(store, "staking", &[0x51])?.as_slice())?;
+    let params =
+        Params::decode(read(store, "staking", cosmos_sdk_store::staking::PARAMS)?.as_slice())?;
     ensure!(params.historical_entries > 0, "staking history disabled");
     let height = header.height;
     let prior = read(store, "staking", &history_key(height - 1))?;

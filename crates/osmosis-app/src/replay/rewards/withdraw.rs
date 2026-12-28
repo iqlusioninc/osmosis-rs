@@ -3,7 +3,6 @@
 //! height and period. Read it from the same parent as the delegation.
 
 use anyhow::{Context as _, Result, ensure};
-use bech32::{FromBase32 as _, Variant};
 use celestia_proto::cosmos::{
     distribution::v1beta1::{
         DelegatorStartingInfo, FeePool, MsgWithdrawDelegatorReward,
@@ -19,21 +18,12 @@ use prost::Message;
 use sdk::{coins::Coin, dec_coins::DecCoins};
 
 use super::{STORE, fraction};
+use crate::replay::staking::operator;
 use crate::replay::{amount, balances, decode, read, tx};
 
 pub(in crate::replay) const WITHDRAW: &str =
     "/cosmos.distribution.v1beta1.MsgWithdrawDelegatorReward";
 const MAX_SLASH_EVENTS: usize = 128;
-
-fn operator(s: &str) -> Result<Vec<u8>> {
-    let (prefix, digits, variant) = bech32::decode(s)?;
-    let bytes = Vec::from_base32(&digits)?;
-    ensure!(
-        prefix == "osmovaloper" && variant == Variant::Bech32 && bytes.len() == 20,
-        "invalid validator operator"
-    );
-    Ok(bytes)
-}
 
 fn key(prefix: u8, address: &[u8]) -> Result<Vec<u8>> {
     Ok(address_key(prefix, &length_prefixed(address)?))

@@ -250,6 +250,16 @@ order comes from the previous verified header. The slashing test compares
 the bitmaps and counters for a new absence and an expired miss at
 79,255,003 with the next committed state. Blocks that would jail a validator remain unsupported.
 
+At the end of each block, replay uses ordered reads to drain the staking
+queues up to and including the block time. It retains entries on hold,
+pays unbonded funds to existing base accounts and updates redelegation
+indexes. The limit is 64 timestamps per queue, 256 records across both
+queues and 64 KiB per record or batch. The signed block at 79,255,449
+and its successor check a 70 OSMO unbonding against pre-state and
+post-state proofs. Empty bank and staking index values are checked against
+their primary records. Local replay also reproduced the signed IAVL root
+including both indexes. Validator set changes remain unsupported.
+
 Every 50th block distributes accumulated fees using the prior validator
 set, including absent voters. Replay uses the shared SDK decimal coin
 operations for power shares, commission and community pool rounding.
@@ -515,6 +525,7 @@ python3 scripts/record_return.py https://rpc.osmosis.zone
 python3 scripts/record_limits.py https://rpc.osmosis.zone
 python3 scripts/record_protocol.py https://rpc.osmosis.zone
 python3 scripts/record_native.py https://rpc.osmosis.zone
+python3 scripts/record_unbonding.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_packets.py https://rpc.osmosis.zone

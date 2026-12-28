@@ -17,6 +17,10 @@ const NOW: Time = Time {
 struct Recording(Value);
 
 impl Recording {
+    fn with_queues(base: Value) -> Result<Self> {
+        Self(base).proofs(include_str!("fixtures/staking-queues.json"))
+    }
+
     fn proofs(mut self, bytes: &str) -> Result<Self> {
         let extra: serde_json::Map<String, Value> = serde_json::from_str(bytes)?;
         self.0
@@ -33,7 +37,7 @@ impl Recording {
         base.as_object_mut()
             .context("expected RPC recording")?
             .extend(extra);
-        Self(base)
+        Self::with_queues(base)?
             .proofs(include_str!("fixtures/slashing-79255001.json"))?
             .proofs(include_str!("fixtures/pricing-79255001.json"))
     }
@@ -91,6 +95,19 @@ fn check_writes(
             wrote_updates = true;
             continue;
         }
+        if name == "staking" && key.first() == Some(&0x33) {
+            // Neighboring reverse-index leaves have empty values. ICS-23
+            // cannot authenticate those gaps. Check the index against the
+            // proven primary record, then check both in the local IAVL replay.
+            ensure!(
+                key.len() == 43 && key[1] == 20 && key[22] == 20,
+                "unexpected staking index"
+            );
+            let primary = cosmos_sdk_store::staking::unbonding(&key[22..], &key[1..22]);
+            let present = after.get(name, &primary)?.is_some();
+            assert_eq!(changed, present.then_some(&[][..]));
+            continue;
+        }
         if name == "bank" && key.first() == Some(&3) {
             // ICS-23 does not accept empty values as membership proofs.
             // Check each index against its corresponding proven balance.
@@ -99,7 +116,9 @@ fn check_writes(
             indices.insert((key.to_vec(), changed.is_some()));
             continue;
         }
-        let expected = after.get(name, key)?;
+        let expected = after
+            .get(name, key)
+            .with_context(|| format!("prove {name}/{}", hex::encode(key)))?;
         assert_eq!(
             changed,
             expected.as_deref(),
@@ -173,7 +192,7 @@ fn two_sequential_legacy_swaps_then_an_empty_block() -> Result<()> {
     base.as_object_mut()
         .context("expected recording")?
         .extend(extra);
-    let source = Recording(base)
+    let source = Recording::with_queues(base)?
         .proofs(include_str!("fixtures/slashing-79256000.json"))?
         .proofs(include_str!("fixtures/slashing-79256001.json"))?
         .proofs(include_str!("fixtures/pricing-79256000.json"))?;
@@ -204,9 +223,9 @@ fn two_sequential_legacy_swaps_then_an_empty_block() -> Result<()> {
 
 #[test]
 fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()> {
-    let rpc = Recording(serde_json::from_str(include_str!(
+    let rpc = Recording::with_queues(serde_json::from_str(include_str!(
         "fixtures/bank-79255336.json"
-    ))?)
+    ))?)?
     .proofs(include_str!("fixtures/slashing-79255336.json"))?;
     let hash = hex::decode("51F2AB8F1BA13CB83925EF8E3B2D07FCE0928AC6DBC159A949AC9395F5C5B9E3")?;
     let mut follower = Follower::new(&rpc, 79_255_336, &hash, Config::default())?;
@@ -251,9 +270,9 @@ fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()>
 #[test]
 fn four_consecutive_swaps_use_one_parent_and_their_own_writes() -> Result<()> {
     const START: i64 = 79_255_657;
-    let rpc = Recording(serde_json::from_str(include_str!(
+    let rpc = Recording::with_queues(serde_json::from_str(include_str!(
         "fixtures/native-79255657.json"
-    ))?)
+    ))?)?
     .proofs(include_str!("fixtures/slashing-79255657.json"))?
     .proofs(include_str!("fixtures/pricing-79255657.json"))?;
     let hash = hex::decode("4CAEABC6E3A4FF611C8BAFB8370DEA2C51383311A203B63B76BF0E3E91409944")?;
@@ -353,7 +372,7 @@ fn tendermint_clients_advance_and_prune_expired_consensus_states() -> Result<()>
         ),
     ];
     for (height, anchor, data, trusted) in cases {
-        let rpc = Recording(serde_json::from_str(data)?);
+        let rpc = Recording::with_queues(serde_json::from_str(data)?)?;
         let mut follower = Follower::new(&rpc, height, &hex::decode(anchor)?, Config::default())?;
         let block = follower.advance(&rpc, NOW)?;
         let next = follower.advance(&rpc, NOW)?;
@@ -401,9 +420,9 @@ fn tendermint_clients_advance_and_prune_expired_consensus_states() -> Result<()>
 
 #[test]
 fn exact_output_matches_the_gamm_response_and_net_volume() -> Result<()> {
-    let rpc = Recording(serde_json::from_str(include_str!(
+    let rpc = Recording::with_queues(serde_json::from_str(include_str!(
         "fixtures/exact-out-79255042.json"
-    ))?)
+    ))?)?
     .proofs(include_str!("fixtures/pricing-79255042.json"))?;
     let anchor = hex::decode("46453CC34C5C37719C87F441D60FA27425BC9647AB048B91256BB723EC0D036F")?;
     let mut follower = Follower::new(&rpc, 79_255_042, &anchor, Config::default())?;
@@ -418,10 +437,35 @@ fn exact_output_matches_the_gamm_response_and_net_volume() -> Result<()> {
 }
 
 #[test]
-fn distributes_fees_over_the_previous_validator_set() -> Result<()> {
+fn completes_the_due_unbonding_from_verified_queue_proofs() -> Result<()> {
+    const PARENT: i64 = 79_255_448;
     let rpc = Recording(serde_json::from_str(include_str!(
-        "fixtures/rewards-79270449.json"
+        "fixtures/unbonding-79255448.json"
     ))?);
+    let hash = hex::decode("664953C7DAD92907F87585252C449AE05764F5997EBBD270A3F77E3D8188D61D")?;
+    let mut follower = Follower::new(&rpc, PARENT, &hash, Config::default())?;
+    let now = Time::from_unix(1_798_380_900, 0);
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let restricted = Before(&rpc, PARENT);
+    let parent = State::new(&restricted, &block);
+    let result = replay::execute(&parent, block.block(), block.previous_validators())
+        .context("execute unbonding")?;
+    result.check_results(next.previous_results())?;
+    let after = State::new(&rpc, &next);
+    check_writes(&result.changes, &after, 13, 2, 4)?;
+    let owner = "osmo1g32lq8few2695px392lfm2z76dux7t2ym0hj56";
+    let paid = bank::balance(&after, owner, "uosmo")?
+        .checked_sub(&bank::balance(&parent, owner, "uosmo")?)?;
+    assert_eq!(paid.to_string(), "70000000");
+    Ok(())
+}
+
+#[test]
+fn distributes_fees_over_the_previous_validator_set() -> Result<()> {
+    let rpc = Recording::with_queues(serde_json::from_str(include_str!(
+        "fixtures/rewards-79270449.json"
+    ))?)?;
     let height = 79_270_449;
     let hash = hex::decode("FAC64C97AEC5F74E3D45693F2F289E210291ECDC4D61D8F64082A314227B11DC")?;
     let now = Time::from_unix(1_798_393_380, 0);
@@ -449,9 +493,9 @@ fn distributes_fees_over_the_previous_validator_set() -> Result<()> {
 
 #[test]
 fn withdraws_from_two_validators_in_message_order() -> Result<()> {
-    let rpc = Recording(serde_json::from_str(include_str!(
+    let rpc = Recording::with_queues(serde_json::from_str(include_str!(
         "fixtures/withdraw-79271441.json"
-    ))?);
+    ))?)?;
     let height = 79_271_441;
     let hash = hex::decode("0C9E7F7F4D267916BE04EA0C4FDA96CD2DF61A9702605FB0C661E94B51F2863C")?;
     let now = Time::from_unix(1_798_394_220, 0);
@@ -478,9 +522,9 @@ fn withdraws_from_two_validators_in_message_order() -> Result<()> {
 }
 
 fn return_headers() -> Result<(Recording, Verified, Verified)> {
-    let rpc = Recording(serde_json::from_str(include_str!(
+    let rpc = Recording::with_queues(serde_json::from_str(include_str!(
         "fixtures/limits-79255110.json"
-    ))?);
+    ))?)?;
     let anchor = hex::decode("95EE6B28C8EE82D05E12DEB5B5709AA43F7ACF140BA0BC8D63FA6FDEAE80CF83")?;
     let mut follower = Follower::new(&rpc, 79_255_110, &anchor, Config::default())?;
     let now = Time::from_unix(1_798_380_300, 0);

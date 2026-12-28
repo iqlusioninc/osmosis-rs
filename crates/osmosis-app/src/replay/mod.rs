@@ -12,6 +12,7 @@ mod ibc;
 mod protocol;
 mod rewards;
 mod send;
+mod staking;
 mod swaps;
 mod twap;
 mod tx;
@@ -149,6 +150,7 @@ fn execute_inner(
         cosmos_sdk_store::staking::VALIDATOR_UPDATES.to_vec(),
         Vec::new(),
     );
+    staking::complete(store, block.header.time, &mut changes)?;
     // TWAP's EndBlock writes once per pool at its final price.
     for prices in block_prices.into_values() {
         twap::update(store, &mut changes, &block.header, prices)?;
