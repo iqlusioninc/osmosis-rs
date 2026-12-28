@@ -90,7 +90,6 @@ fn serial_reply_chain_preserves_order_data_and_the_message_budget() -> Result<()
     let view = dispatch.changes.overlay(&state);
     let last: cosmwasm_std::Reply = serde_json::from_slice(&read(&view, "wasm", &key)?)?;
     assert_eq!(last.id, 9);
-    drop(view);
     let depth = dispatch.respond(ADAPTER, Changes::default(), response.clone(), MAX_DEPTH);
     assert!(depth.is_err_and(|e| e.to_string().contains("depth")));
     dispatch.remaining = 1;

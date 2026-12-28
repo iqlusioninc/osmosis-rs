@@ -406,7 +406,10 @@ override and the absence of a before-send hook. Each uses the shared
 Osmosis keeper order and publishes writes only after all checks pass.
 Multi-send accepts one native input. A transfer to a new address creates
 a base account using the same counter and index as an incoming voucher.
-Repeated outputs reuse the account. At 79,258,029 the transfer of
+Repeated outputs reuse the account. A proven absent collections counter
+starts at zero on Osmosis. Missing proofs, malformed records, counter
+overflow and occupied numbers still stop replay. Signer updates replace the
+old number index even if its address is unchanged. At 79,258,029 the transfer of
 6,013,464,549 uosmo created account 4,735,537. The test compares its
 protobuf bytes with the chain, and replay matched all 17 writes together
 against the next signed header.

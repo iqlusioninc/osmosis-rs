@@ -2,6 +2,7 @@
 //! Only the sender's available balance and the enabled send policy are modeled.
 
 use super::*;
+use anyhow::Context as _;
 use celestia_proto::cosmos::bank::v1beta1::{Input, MsgMultiSend, Output};
 use celestia_proto::cosmos::base::v1beta1::Coin as SdkCoin;
 use cosmos_sdk_store::auth;
@@ -133,5 +134,59 @@ fn multi_send_allocates_once_per_new_address_and_rolls_back_on_collision() -> Re
         writes.get(&before, "acc", &[2])?,
         Some((NEXT + 2).to_be_bytes().to_vec())
     );
+    Ok(())
+}
+
+#[test]
+fn absent_counter_starts_at_zero_without_a_legacy_read() -> Result<()> {
+    struct EmptyAccounts;
+    impl Store for EmptyAccounts {
+        fn get(&self, name: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            assert_eq!(name, "acc");
+            anyhow::ensure!(key != b"globalAccountNumber", "unexpected legacy lookup");
+            Ok(None)
+        }
+    }
+    let address = balances::address(TO)?;
+    let mut changes = Changes::default();
+    tx::ensure_recipient(&EmptyAccounts, &mut changes, &address)?;
+    assert_eq!(
+        changes.get(&EmptyAccounts, "acc", &[2])?,
+        Some(1_u64.to_be_bytes().to_vec())
+    );
+    assert_eq!(
+        changes.get(&EmptyAccounts, "acc", &auth::number_key(0))?,
+        Some(address)
+    );
+    assert_eq!(changes.iter().count(), 3);
+    Ok(())
+}
+
+#[test]
+fn invalid_or_unproven_counters_leave_the_account_store_unchanged() -> Result<()> {
+    struct Accounts(Option<Vec<u8>>);
+    impl Store for Accounts {
+        fn get(&self, _: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            if key == [2] {
+                return self
+                    .0
+                    .clone()
+                    .map(Some)
+                    .context("unproven account sequence");
+            }
+            Ok(None)
+        }
+    }
+    let address = balances::address(TO)?;
+    for raw in [
+        None,
+        Some(vec![]),
+        Some(vec![0; 7]),
+        Some(u64::MAX.to_be_bytes().to_vec()),
+    ] {
+        let mut changes = Changes::default();
+        assert!(tx::ensure_recipient(&Accounts(raw), &mut changes, &address).is_err());
+        assert_eq!(changes.iter().count(), 0);
+    }
     Ok(())
 }
