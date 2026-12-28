@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use anyhow::{Result, ensure};
 use kvdb::{BackendKind, DbOptions, KvBackend};
@@ -75,6 +76,20 @@ impl Local {
             "local store roots disagree with commit"
         );
         Ok(local)
+    }
+
+    /// Export the latest committed version as an unpacked SDK snapshot.
+    /// Supply the database directory containing the code inventories. All
+    /// referenced binaries are checked against the committed state. The
+    /// destination must be new. Cancelling leaves the destination absent.
+    pub fn export(
+        &self,
+        state: &Path,
+        output: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<snapshots::Snapshot> {
+        let source = cosmos_sdk_restore::export::Source::new(crate::SDK_VERSION, &self.store)?;
+        source.write(state, output, cancel)
     }
 
     /// The latest persisted height and its app hash.

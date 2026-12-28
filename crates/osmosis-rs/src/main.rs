@@ -40,6 +40,12 @@ enum Command {
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=1000))]
         blocks: u32,
     },
+    /// Export the latest committed height of --state as an unpacked SDK snapshot.
+    Export {
+        /// New directory for the descriptor and numbered chunks.
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Import an unpacked SDK snapshot at trust-height into a new database.
     Restore {
         /// Directory containing _snapshot and the numbered chunk files.
@@ -194,7 +200,10 @@ fn summary(block: &Verified) -> Value {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    run(Cli::parse())
+}
+
+fn run(cli: Cli) -> Result<()> {
     if let Some(path) = cli.state {
         let local = Local::open(&path)?;
         let commit = local.commit_id()?;
@@ -202,6 +211,15 @@ fn main() -> Result<()> {
             "chain_id": CHAIN_ID, "state_height": commit.version,
             "app_hash": hex::encode_upper(commit.hash),
         });
+        if let Command::Export { output } = &cli.command {
+            let export = local.export(&path, output, &std::sync::atomic::AtomicBool::new(false))?;
+            let mut result = result;
+            result["snapshot_format"] = json!(export.format);
+            result["snapshot_hash"] = json!(hex::encode_upper(export.hash));
+            result["chunks"] = json!(export.chunks);
+            println!("{result}");
+            return Ok(());
+        }
         #[cfg(feature = "wasm")]
         if let Command::Smart { contract, msg } = &cli.command {
             let response = osmosis_app::wasm::smart_query(&local, &path, contract, msg.as_bytes())?;
@@ -213,6 +231,10 @@ fn main() -> Result<()> {
         }
         return query(&local, cli.command, result);
     }
+    ensure!(
+        !matches!(cli.command, Command::Export { .. }),
+        "export requires --state"
+    );
     let endpoint = cli.rpc.as_deref().unwrap_or("https://rpc.osmosis.zone");
     ensure!(
         endpoint.starts_with("https://"),
@@ -310,6 +332,7 @@ fn main() -> Result<()> {
 
 fn query(state: &impl View, command: Command, mut result: Value) -> Result<()> {
     match command {
+        Command::Export { .. } => anyhow::bail!("export requires --state"),
         Command::Follow { .. } | Command::Restore { .. } | Command::Replay { .. } => {
             anyhow::bail!("this command requires a trusted RPC checkpoint")
         }
@@ -490,6 +513,30 @@ mod tests {
             Cli::try_parse_from(args)?.command,
             Command::Restore { .. }
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn export_requires_a_local_database_and_new_destination() -> Result<()> {
+        let cli = Cli::try_parse_from(["osmo", "--state", "data", "export", "--output", "dump"])?;
+        assert!(
+            matches!(cli.command, Command::Export { output } if output == std::path::Path::new("dump"))
+        );
+        assert!(Cli::try_parse_from(["osmo", "--state", "data", "export"]).is_err());
+        let rpc = Cli::try_parse_from([
+            "osmo",
+            "--trust-height",
+            "1",
+            "--trust-hash",
+            "abcd",
+            "export",
+            "--output",
+            "dump",
+        ])?;
+        assert_eq!(
+            run(rpc).err().context("RPC export succeeded")?.to_string(),
+            "export requires --state"
+        );
         Ok(())
     }
 

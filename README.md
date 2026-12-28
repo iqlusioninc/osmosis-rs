@@ -206,6 +206,24 @@ The default backend is redb. To create RocksDB databases, build with
 `target/release` for both restore and queries. This requires a C++ compiler
 and libclang.
 
+## Export a committed local snapshot
+
+Run the same build that opens your trusted database. Choose a new output
+directory on a filesystem with enough room for the complete dump.
+
+```sh
+target/release/osmosis-rs --state osmosis-state export --output snapshot-copy
+```
+
+Export pins the latest committed version and streams the 39 IAVL stores
+through the shared SDK writer. It checks the Wasm and IBC client binaries
+against their on-chain checksums, then publishes the directory containing
+`_snapshot` and numbered files. A missing or changed binary stops publication.
+The JSON output gives the state height, app hash, format, chunk count and
+digest of the compressed stream. That digest can change with compression.
+To authenticate the exported state, restore it into a fresh directory using
+a trusted checkpoint at the exported height.
+
 ## Query a restored contract
 
 The VM dependency requires Rust 1.99 or newer. Build with the optional `wasm` feature and the backend used at restore.
