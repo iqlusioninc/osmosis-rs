@@ -199,23 +199,6 @@ fn verify(client: &Client, prior: &Consensus, update: &ClientHeader, now: Time) 
     Ok(header)
 }
 
-struct Keys {
-    state: Vec<u8>,
-    time: Vec<u8>,
-    height: Vec<u8>,
-    index: Vec<u8>,
-}
-
-fn keys(client_id: &str, height: WireHeight) -> Keys {
-    let key = |suffix: Vec<u8>| tm_store::client_key(client_id, &suffix);
-    Keys {
-        state: host::full_consensus_state_key(client_id, height),
-        time: key(tm_store::processed_time_key(height)),
-        height: key(tm_store::processed_height_key(height)),
-        index: key(tm_store::iteration_key(height)),
-    }
-}
-
 fn iteration_range(client_id: &str) -> Result<(Vec<u8>, Vec<u8>)> {
     let start = tm_store::client_key(
         client_id,
@@ -290,11 +273,11 @@ fn prune(
     // Earlier transactions in the block may already have deleted entries.
     let (start, end) = iteration_range(client_id)?;
     let (oldest, time) = indexed_state(store, client_id, &start, &end, false)?;
-    if time.unix_nanos() + i128::from(period) > now.unix_nanos() {
+    if !tm_store::is_expired(time.unix_nanos(), i128::from(period), now.unix_nanos()) {
         return Ok(None);
     }
-    let keys = keys(client_id, oldest);
-    for key in [keys.state, keys.time, keys.height, keys.index] {
+    let keys = tm_store::ConsensusKeys::new(client_id, oldest);
+    for key in keys.deletion_order() {
         changes.remove(STORE, key);
     }
     Ok(Some(oldest))
@@ -442,11 +425,9 @@ mod tests {
             revision_number: 1,
             revision_height: 1,
         };
-        assert!(keys("test", wire_height(&a)).index < keys("test", wire_height(&b)).index);
-        assert_eq!(
-            keys("test", wire_height(&b)).state,
-            b"clients/test/consensusStates/1-1"
-        );
+        let keys = |h| tm_store::ConsensusKeys::new("test", wire_height(h));
+        assert!(keys(&a).iteration() < keys(&b).iteration());
+        assert_eq!(keys(&b).state(), b"clients/test/consensusStates/1-1");
         Ok(())
     }
 }

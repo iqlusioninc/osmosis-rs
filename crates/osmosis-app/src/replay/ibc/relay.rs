@@ -33,7 +33,7 @@ fn verify_delay(
     nanos: u64,
 ) -> Result<()> {
     use celestia_proto::ibc::core::connection::v1::Params;
-    use cosmos_sdk_ibc::tendermint::{Delay, DelayError};
+    use cosmos_sdk_ibc::tendermint::{ConsensusKeys, Delay, DelayError};
 
     if nanos == 0 {
         return Ok(());
@@ -41,14 +41,14 @@ fn verify_delay(
     ensure!(header.chain_id == "osmosis-1", "wrong delay host chain");
     let params: Params = super::decode(&read(store, STORE, host::CONNECTION_PARAMS_KEY)?)?;
     let delay = Delay::from_connection(nanos, params.max_expected_time_per_block);
-    let keys = super::keys(id, wire_height(proof));
+    let keys = ConsensusKeys::new(id, wire_height(proof));
     let now = u64::try_from(header.time.unix_nanos())?;
     delay
         .verify(
             &mut (),
             now,
             |()| {
-                let Some(raw) = store.get(STORE, &keys.time)? else {
+                let Some(raw) = store.get(STORE, &keys.processed_time())? else {
                     return Ok(None);
                 };
                 let bytes = raw
@@ -57,7 +57,7 @@ fn verify_delay(
                 Ok(Some(u64::from_be_bytes(bytes)))
             },
             |()| {
-                let Some(raw) = store.get(STORE, &keys.height)? else {
+                let Some(raw) = store.get(STORE, &keys.processed_height())? else {
                     return Ok(None);
                 };
                 Ok(Some(

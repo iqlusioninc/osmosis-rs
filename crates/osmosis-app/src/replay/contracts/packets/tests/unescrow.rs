@@ -64,7 +64,7 @@ fn verify(
         packet.destination_port.as_str(),
         packet.destination_channel.as_str(),
     );
-    let local = IbcGo::V8.receive_denom(
+    let local = cosmos_sdk_ibc::IbcGo::V8.receive_denom(
         (&packet.source_port, &packet.source_channel),
         source,
         &data.denom,

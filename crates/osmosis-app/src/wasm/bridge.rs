@@ -5,7 +5,7 @@
 use std::sync::mpsc::{Sender, channel};
 
 use anyhow::Result;
-use cosmos_sdk_wasmd::{AddressApi, GAS_MULTIPLIER as MULTIPLIER, Verifier, Version};
+use cosmos_sdk_wasmd::{AddressApi, GAS_MULTIPLIER as MULTIPLIER, Verifier};
 use cosmwasm_std::{Binary, ContractResult, Order, Record, SystemResult};
 use cosmwasm_vm::{BackendApi, BackendError, BackendResult, GasInfo, Querier, Storage};
 
@@ -104,7 +104,7 @@ pub(super) struct Api;
 
 pub(super) const HOST: AddressApi<'static> = AddressApi {
     prefix: "osmo",
-    version: Version::V0_54_12,
+    version: crate::MODULES.wasmd.expect("v33 requires wasmd"),
     verifier: Verifier::Osmosis,
 };
 

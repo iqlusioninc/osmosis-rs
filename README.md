@@ -7,7 +7,9 @@ set of finalized blocks and compare its computed app hash with the next
 signed header. It cannot validate proposals, sign transactions, participate
 in P2P consensus or operate as a validator.
 
-The SDK version is the Osmosis fork at `v0.50.14-v30-osmo`. Shared
+`osmosis_state::MODULES` selects the Osmosis SDK fork at `v0.50.14-v30-osmo`,
+upstream ibc-go `v8.8.0` and wasmd `v0.54.12`. State import, transfer
+handling and Wasm address calls use this same release selection. Shared
 [cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs) crates
 supply integer and fixed-point arithmetic, delegation exchange rates, reward
 allocation, denomination rules, store keys, bank index updates, commitment

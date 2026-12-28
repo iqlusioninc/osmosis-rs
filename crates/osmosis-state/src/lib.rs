@@ -10,9 +10,17 @@ pub use changes::{Candidate, Changes, Overlay, Preview, Retained};
 pub use local::Local;
 pub use restore::{Restored, read_contract, restore};
 
-/// The SDK replacement pinned by Osmosis v33.0.0.
-pub const SDK_VERSION: cosmos_sdk_version::SdkVersion =
-    cosmos_sdk_version::SdkVersion::OsmosisV0_50_14V30;
+use cosmos_sdk_version::{IbcVersion, ModuleVersions, SdkVersion, WasmdVersion};
+
+/// Effective Go modules from the Osmosis v33.0.0 binary.
+pub const MODULES: ModuleVersions = ModuleVersions {
+    sdk: SdkVersion::OsmosisV0_50_14V30,
+    ibc: IbcVersion::UpstreamV8_8_0,
+    wasmd: Some(WasmdVersion::V0_54_12),
+};
+
+/// SDK shared by state import and transaction execution.
+pub const SDK_VERSION: SdkVersion = MODULES.sdk;
 
 /// Reads at one state height. Only a missing key returns Ok(None).
 pub trait Store {
