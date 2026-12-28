@@ -127,7 +127,15 @@ fn execute_inner(
     let mut block_prices = std::collections::BTreeMap::new();
     for index in 0..block.data.txs.len() {
         let mut ante = Changes::default();
-        let tx = tx::authenticate_at(&changes.overlay(store), block, index, &mut ante)?;
+        let admission = tx::authenticate_at(
+            &changes.overlay(store),
+            block,
+            index,
+            &mut ante,
+            #[cfg(feature = "wasm")]
+            vm.as_mut(),
+        )?;
+        let tx = admission.tx;
         changes.extend(ante);
         let delivered = run_messages(
             &changes.overlay(store),
@@ -139,6 +147,20 @@ fn execute_inner(
             u32::try_from(index)?,
         )?;
         changes.extend(delivered.changes);
+        #[cfg(feature = "wasm")]
+        if let Some(hooks) = admission.hooks {
+            ensure!(
+                delivered.receipt.code == 0,
+                "unsupported failed smart account transaction"
+            );
+            let confirmed = hooks.confirm(
+                vm.as_mut()
+                    .context("smart account requires a Wasm runtime")?,
+                &changes.overlay(store),
+                u32::try_from(index)?,
+            )?;
+            changes.extend(confirmed);
+        }
         block_prices.extend(delivered.touched.prices);
         receipts.push(delivered.receipt);
     }

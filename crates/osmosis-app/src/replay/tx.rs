@@ -2,6 +2,10 @@
 
 pub(super) mod amino;
 mod auction;
+#[cfg(feature = "wasm")]
+mod smart;
+#[cfg(all(test, feature = "wasm"))]
+mod smart_tests;
 
 pub(super) use auction::BID;
 
@@ -10,7 +14,7 @@ const MAX_TX_BYTES: usize = 128 * 1024;
 use anyhow::{Context as _, Result, ensure};
 use cosmos_sdk_store::{auth, wasmd};
 use ctypes::Header;
-use osmosis_state::{Changes, Store};
+use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 use ripemd::Ripemd160;
 use secp256k1::{PublicKey, Secp256k1, ecdsa::Signature};
@@ -41,6 +45,9 @@ struct Body {
     memo: String,
     #[prost(uint64, tag = "3")]
     timeout: u64,
+    #[cfg(feature = "wasm")]
+    #[prost(message, repeated, tag = "2047")]
+    extensions: Vec<Any>,
 }
 
 #[derive(Clone, Message)]
@@ -183,31 +190,65 @@ pub(super) fn receive_account(
     Ok(address)
 }
 
+pub(super) struct Admission {
+    pub tx: Authenticated,
+    #[cfg(feature = "wasm")]
+    pub hooks: Option<smart::Hooks>,
+}
+
 pub(super) fn authenticate_at(
-    store: &impl Store,
+    store: &impl OrderedStore,
     block: &ctypes::Block,
     index: usize,
     changes: &mut Changes,
-) -> Result<Authenticated> {
+    #[cfg(feature = "wasm")] vm: Option<&mut crate::wasm::Runtime<'_>>,
+) -> Result<Admission> {
     let raw = block.data.txs.get(index).context("missing transaction")?;
-    let tx = authenticate(
+    let mut staged = Changes::default();
+    let admission = admit(
         store,
         &block.header,
         &raw.0,
-        u32::try_from(index + 1)?,
-        changes,
+        u32::try_from(index)?,
+        &mut staged,
+        #[cfg(feature = "wasm")]
+        vm,
     )?;
-    auction::apply(store, block, index, &tx, changes)?;
-    Ok(tx)
+    auction::apply(store, block, index, &admission.tx, &mut staged)?;
+    changes.extend(staged);
+    Ok(admission)
 }
 
+#[cfg(test)]
 pub(super) fn authenticate(
-    store: &impl Store,
+    store: &impl OrderedStore,
     header: &Header,
     bytes: &[u8],
     count: u32,
     changes: &mut Changes,
 ) -> Result<Authenticated> {
+    let mut staged = Changes::default();
+    let admission = admit(
+        store,
+        header,
+        bytes,
+        count.checked_sub(1).context("invalid transaction count")?,
+        &mut staged,
+        #[cfg(feature = "wasm")]
+        None,
+    )?;
+    changes.extend(staged);
+    Ok(admission.tx)
+}
+
+fn admit(
+    store: &impl OrderedStore,
+    header: &Header,
+    bytes: &[u8],
+    index: u32,
+    changes: &mut Changes,
+    #[cfg(feature = "wasm")] mut vm: Option<&mut crate::wasm::Runtime<'_>>,
+) -> Result<Admission> {
     ensure!(
         bytes.len() <= MAX_TX_BYTES,
         "transaction outside replay size limit"
@@ -239,6 +280,22 @@ pub(super) fn authenticate(
         account.sequence == signer.sequence,
         "account sequence mismatch"
     );
+    #[cfg(feature = "wasm")]
+    let selected = smart::select(store, &body, &account)?;
+    #[cfg(feature = "wasm")]
+    let pubkey = if let Some(authority) = &selected {
+        ensure!(
+            signer.mode == DIRECT,
+            "smart account requires direct signing"
+        );
+        ensure!(
+            account.public_key.is_some(),
+            "smart account requires an existing key"
+        );
+        authority.key
+    } else {
+        pubkey
+    };
     if let Some(existing) = &account.public_key {
         ensure!(existing == public, "account key mismatch");
     } else {
@@ -268,7 +325,7 @@ pub(super) fn authenticate(
         ),
         _ => anyhow::bail!("unsupported sign mode"),
     };
-    let digest = Sha256::digest(sign_bytes);
+    let digest = Sha256::digest(&sign_bytes);
     let sig = Signature::from_compact(&raw.signatures[0])?;
     Secp256k1::verification_only()
         .verify_ecdsa(
@@ -281,6 +338,38 @@ pub(super) fn authenticate(
     super::restrictions::check_signer(header, &address)?;
     fee.check_payer(&account.address)?;
     ensure!(fee.amount.len() <= 1, "multiple fee tokens unsupported");
+    // The Wasm keeper counts delivered transactions per height even if the
+    // tx has no contract messages.
+    changes.set(
+        wasmd::STORE,
+        wasmd::TX_COUNTER.to_vec(),
+        wasmd::encode_count(
+            header.height,
+            index.checked_add(1).context("transaction count overflow")?,
+        ),
+    );
+    #[cfg(feature = "wasm")]
+    let hooks = selected
+        .map(|authority| {
+            authority.hooks(
+                &account,
+                &header.chain_id,
+                &body,
+                &fee,
+                sign_bytes,
+                &raw.signatures[0],
+            )
+        })
+        .transpose()?;
+    #[cfg(feature = "wasm")]
+    if let Some(hooks) = &hooks {
+        hooks.authenticate(
+            vm.as_deref_mut()
+                .context("smart account requires a Wasm runtime")?,
+            &changes.overlay(store),
+            index,
+        )?;
+    }
     if let Some(coin) = fee.amount.first() {
         let collector = fee_collector(store, &coin.denom)?;
         let value = amount(&coin.amount)?;
@@ -294,23 +383,30 @@ pub(super) fn authenticate(
             &value,
         )?;
     }
+    #[cfg(feature = "wasm")]
+    if let Some(hooks) = &hooks {
+        let tracked = hooks.track(
+            vm.context("smart account requires a Wasm runtime")?,
+            &changes.overlay(store),
+            index,
+        )?;
+        changes.extend(tracked);
+    }
     account.sequence = account
         .sequence
         .checked_add(1)
         .context("sequence overflow")?;
     write_account(changes, &address, &account);
-    // The Wasm keeper counts delivered transactions per height even if the
-    // tx has no contract messages.
-    changes.set(
-        wasmd::STORE,
-        wasmd::TX_COUNTER.to_vec(),
-        wasmd::encode_count(header.height, count),
-    );
-    Ok(Authenticated {
+    let tx = Authenticated {
         sender: account.address,
         address,
         messages: body.messages,
         gas_wanted: i64::try_from(fee.gas_limit)?,
+    };
+    Ok(Admission {
+        tx,
+        #[cfg(feature = "wasm")]
+        hooks,
     })
 }
 

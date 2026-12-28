@@ -20,7 +20,15 @@ fn charges_the_escrow_in_ante_and_preserves_the_bundle() -> Result<()> {
     let parent = State::new(&rpc, &verified);
     let block = verified.block();
     let mut ante = Changes::default();
-    let tx = tx::authenticate_at(&parent, block, 0, &mut ante)?;
+    let tx = tx::authenticate_at(
+        &parent,
+        block,
+        0,
+        &mut ante,
+        #[cfg(feature = "wasm")]
+        None,
+    )?
+    .tx;
     let delivery = run_messages(
         &ante.overlay(&parent),
         &block.header,
