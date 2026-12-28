@@ -437,3 +437,66 @@ fn a_contract_send_debits_only_the_contract_and_obeys_bank_policy() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn sumtree_v2_verifies_a_rejection_with_its_own_query_schema() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut state = pool(dir.path())?;
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 1,
+        time: ctypes::Time::from_unix(1_798_380_000, 0),
+        ..Default::default()
+    };
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let prefix = cosmos_sdk_store::wasmd::storage_prefix(&balances::address(ADAPTER)?);
+    let key = |method: &str| -> Result<Vec<u8>> {
+        let request = json!({(method):{
+            "token_in":{"denom":"ucash","amount":"7"},
+            "token_out_denom":"uout","swap_fee":"0.000000000000000000"
+        }});
+        Ok([prefix.as_slice(), &serde_json::to_vec(&request)?].concat())
+    };
+    state.remove("wasm", key("calc_out_amt_given_in")?);
+    let data = Binary::from(br#"{"token_out":{"amount":"3","denom":"uout"}}"#.as_slice());
+    state.set(
+        "wasm",
+        key("calc_out_amount_given_in")?,
+        serde_json::to_vec(&json!({"ok":data}))?,
+    );
+    for (version, expected) in [
+        ("1.0.0", None),
+        ("2.0.0", Some(swaps::MinimumOutput::Contract)),
+    ] {
+        state.set(
+            "wasm",
+            [prefix.as_slice(), b"contract_info"].concat(),
+            serde_json::to_vec(
+                &json!({"version":version,"contract":"crates.io:sumtree-orderbook"}),
+            )?,
+        );
+        let store = state.overlay(&Empty);
+        let mut writes = Changes::default();
+        let mut activity = swaps::Activity::default();
+        let mut dispatch = Dispatch::new(&store, &mut writes, &mut vm, 0, &header, &mut activity);
+        let hop = Hop {
+            pool_id: 9,
+            token_out: "uout".into(),
+        };
+        let token = Coin {
+            denom: "ucash".into(),
+            amount: b"8".to_vec(),
+        };
+        let error = dispatch
+            .swap_input(TRADER, &hop, token, &Int::from_u64(4), 0)
+            .err()
+            .context("expected rejection")?;
+        assert_eq!(
+            error.downcast_ref::<swaps::MinimumOutput>().copied(),
+            expected,
+            "{error:#}"
+        );
+        assert_eq!(writes.iter().count(), 0);
+    }
+    Ok(())
+}

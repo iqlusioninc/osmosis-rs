@@ -529,9 +529,11 @@ output credit and refunds unused input on success. The v33 keeper treats all
 contract pools as active. Replay queries the swap fee and requires zero
 spread. A quote over the maximum and an explicit rejection
 by the contract together establish Wasm code 5. For exact input, replay queries
-the pool on its pre-swap state after an explicit contract rejection. It
-requires the quoted output denomination to match and the quoted amount
-to fall below the signed minimum before accepting code 5. The same typed
+the pool on its pre-swap state after an explicit contract rejection.
+The CW2 name and version select the Sumtree orderbook 2.0.0 query
+spelling. A failed quote stops replay. Replay requires the quoted output
+denomination to match and the quoted amount to fall below the signed
+minimum before accepting code 5. The same typed
 price errors can terminate a direct contract call or an authorized
 execution, including after successful messages in the same transaction. If the parent requested an error callback,
 replay stops. VM errors also stop replay.
