@@ -129,13 +129,21 @@ pub(super) struct Pair {
     denom1: String,
     price0: LegacyDec,
     price1: LegacyDec,
+    price_error: bool,
 }
 
 impl Pair {
-    fn new(id: u64, a: &str, b: &str, first: LegacyDec, second: LegacyDec) -> Result<Self> {
+    fn new(
+        id: u64,
+        a: &str,
+        b: &str,
+        first: LegacyDec,
+        second: LegacyDec,
+        price_error: bool,
+    ) -> Result<Self> {
         ensure!(a != b, "repeated TWAP denomination");
         ensure!(
-            first.is_positive() && second.is_positive(),
+            price_error || (first.is_positive() && second.is_positive()),
             "zero spot price"
         );
         let (a, b, price0, price1) = if a < b {
@@ -149,6 +157,7 @@ impl Pair {
             denom1: b.to_owned(),
             price0,
             price1,
+            price_error,
         })
     }
 
@@ -159,7 +168,7 @@ impl Pair {
             "invalid CL price"
         );
         let (first, second) = spots(&raw.parse()?)?;
-        Self::new(pool.id, &pool.token0, &pool.token1, first, second)
+        Self::new(pool.id, &pool.token0, &pool.token1, first, second, false)
     }
 
     fn osmo_spot(&self, denom: &str) -> Result<LegacyDec> {
@@ -188,7 +197,16 @@ pub(super) fn update(
                 for &b in &denoms[i + 1..] {
                     // Go rounds the two directions independently. Even
                     // pairs untouched by the trade accrue elapsed time.
-                    let pair = Pair::new(pool.id(), a, b, pool.spot(a, b)?, pool.spot(b, a)?)?;
+                    let first = pool.observe(a, b)?;
+                    let second = pool.observe(b, a)?;
+                    let pair = Pair::new(
+                        pool.id(),
+                        a,
+                        b,
+                        first.price,
+                        second.price,
+                        first.error.is_some() || second.error.is_some(),
+                    )?;
                     update_pair(store, changes, header, pair)?;
                 }
             }
@@ -209,6 +227,7 @@ fn update_pair(
         denom1: b,
         price0,
         price1,
+        price_error,
     } = prices;
     let recent = format!("recent_twap|{id:020}|{a}|{b}").into_bytes();
     let mut record: Record = decode(&read(store, "twap", &recent)?)?;
@@ -225,7 +244,11 @@ fn update_pair(
     let p1 = LegacyDec::unmarshal(&record.price1)?;
     record.arithmetic0 = accumulate(&record.arithmetic0, &p0, delta)?;
     record.arithmetic1 = accumulate(&record.arithmetic1, &p1, delta)?;
-    record.geometric = accumulate(&record.geometric, &log2(&p0)?, delta)?;
+    // v33 advances both arithmetic totals even for a zero previous
+    // price. Its logarithm is undefined, so the geometric total stays put.
+    if !p0.is_zero() {
+        record.geometric = accumulate(&record.geometric, &log2(&p0)?, delta)?;
+    }
     record.price0 = price0.marshal();
     record.price1 = price1.marshal();
     record.height = header.height;
@@ -233,6 +256,11 @@ fn update_pair(
         seconds: header.time.seconds,
         nanos: header.time.nanos,
     };
+    // getSpotPrices carries the original error time across a recovery.
+    // Only the new observations can replace it at this block.
+    if price_error {
+        record.last_error_time = record.time.encode_to_vec();
+    }
     let history = format!(
         "historical_pool_index|{id}|{a}|{b}|{}",
         timestamp(header.time)?

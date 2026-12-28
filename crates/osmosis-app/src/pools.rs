@@ -393,6 +393,12 @@ mod tests {
 
     struct Fixture(Vec<(&'static str, &'static [u8], Vec<u8>)>);
 
+    impl osmosis_state::OrderedStore for Fixture {
+        fn neighbors(&self, _: &str, _: &[u8]) -> Result<osmosis_state::Neighbors> {
+            anyhow::bail!("unexpected tick read")
+        }
+    }
+
     impl Store for Fixture {
         fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
             Ok(self
@@ -453,6 +459,85 @@ mod tests {
         assert_eq!(value["pool_assets"][0]["token"]["amount"], amount);
         assert_eq!(value["pool_assets"][0]["weight"], "100");
         assert_eq!(value["pool_params"]["swap_fee"], "0.001000000000000000");
+        Ok(())
+    }
+
+    #[test]
+    fn tiny_gamm_probes_only_skip_rounded_output() -> Result<()> {
+        use crate::fees::{Int, TakerFee};
+        let coins = ["uatom", "uosmo"].map(|denom| Coin {
+            denom: denom.to_owned(),
+            amount: "1000000".to_owned(),
+        });
+        let balancer = Balancer {
+            id: 258,
+            pool_params: params(),
+            pool_assets: coins
+                .iter()
+                .cloned()
+                .map(|token| Asset {
+                    token,
+                    weight: "100".to_owned(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let stable = Stableswap {
+            id: 258,
+            pool_params: params(),
+            scaling_factors: vec![1, 1],
+            pool_liquidity: coins.to_vec(),
+            ..Default::default()
+        };
+        for store in [
+            gamm_store(BALANCER, balancer),
+            gamm_store(STABLESWAP, stable),
+        ] {
+            let probe = |denom, amount| {
+                quotes::quote_with_fee(
+                    &store,
+                    258,
+                    "uatom",
+                    denom,
+                    &Int::from_u64(amount),
+                    Kind::ExactIn,
+                    TakerFee::Protocol,
+                )
+            };
+            assert!(matches!(probe("uosmo", 1), Err(error)
+                if matches!(error.downcast_ref::<NoQuote>(), Some(NoQuote::ZeroOutput))));
+            assert_eq!(probe("uosmo", 2)?.output(), &Int::from_u64(1));
+            assert!(matches!(probe("other", 1), Err(error) if !error.is::<NoQuote>()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_twap_uses_the_keepers_capped_price() -> Result<()> {
+        let asset = |denom: &str, amount: &str| Asset {
+            token: Coin {
+                denom: denom.to_owned(),
+                amount: amount.to_owned(),
+            },
+            weight: "1".to_owned(),
+        };
+        let pool = Gamm::Balancer(Balancer {
+            id: 258,
+            pool_params: params(),
+            pool_assets: vec![
+                asset("uatom", "1000000000000000000000000000000000000000"),
+                asset("uosmo", "1"),
+            ],
+            ..Default::default()
+        });
+        assert!(pool.spot("uatom", "uosmo").is_err());
+        let high = pool.observe("uatom", "uosmo")?;
+        assert!(high.error.is_some());
+        assert_eq!(high.price.truncate_int().to_string(), u128::MAX.to_string());
+        let low = pool.observe("uosmo", "uatom")?;
+        assert!(low.error.is_some());
+        assert!(low.price.is_zero());
+        assert!(pool.observe("other", "uosmo").is_err());
         Ok(())
     }
 

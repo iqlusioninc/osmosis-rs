@@ -15,6 +15,13 @@ pub(crate) enum Gamm {
     Stableswap(Stableswap),
 }
 
+/// The GAMM keeper can return a usable TWAP value alongside an error.
+/// A caller requesting a regular spot quote still gets that error.
+pub(crate) struct Observation {
+    pub(crate) price: LegacyDec,
+    pub(crate) error: Option<&'static str>,
+}
+
 impl Gamm {
     pub(crate) fn id(&self) -> u64 {
         match self {
@@ -46,6 +53,14 @@ impl Gamm {
     }
 
     pub(crate) fn spot(&self, quote: &str, base: &str) -> Result<LegacyDec> {
+        let observation = self.observe(quote, base)?;
+        if let Some(error) = observation.error {
+            bail!(error);
+        }
+        Ok(observation.price)
+    }
+
+    pub(crate) fn observe(&self, quote: &str, base: &str) -> Result<Observation> {
         let price = match self {
             Self::Balancer(pool) => {
                 let (q, qw) = pool.asset(quote)?;
@@ -54,11 +69,20 @@ impl Gamm {
             }
             Self::Stableswap(pool) => pool.spot(quote, base)?,
         };
-        ensure!(
-            price <= Int::from_bigint(u128::MAX.into())?.to_legacy_dec(),
-            "spot price overflow"
-        );
-        ensure!(price > LegacyDec::zero(), "empty spot price");
+        let maximum = Int::from_bigint(u128::MAX.into())?.to_legacy_dec();
+        if price > maximum {
+            return Ok(Observation {
+                price: maximum,
+                error: Some("spot price overflow"),
+            });
+        }
+        if price.is_zero() {
+            return Ok(Observation {
+                price,
+                error: Some("empty spot price"),
+            });
+        }
+        ensure!(price.is_positive(), "negative spot price");
         // osmomath.SigFigRound uses eight decimal places with extra leading
         // zeros below 0.1. Match its intermediate SDK banker's rounding.
         let mut scaled = price;
@@ -72,7 +96,10 @@ impl Gamm {
             factor = factor.checked_mul_raw(10)?;
         }
         let rounded = scaled.checked_mul_int64(100_000_000)?.round_int()?;
-        Ok(rounded.to_legacy_dec().checked_quo_int(&factor)?)
+        Ok(Observation {
+            price: rounded.to_legacy_dec().checked_quo_int(&factor)?,
+            error: None,
+        })
     }
 }
 

@@ -1,6 +1,6 @@
 //! Balancer weighted constant-product math as used by Osmosis v33.
 
-use super::{Balancer, Kind};
+use super::{Balancer, Kind, NoQuote};
 use crate::fees::{Int, LegacyDec as Dec};
 use anyhow::{Context as _, Result, bail, ensure};
 
@@ -89,6 +89,9 @@ pub(super) fn calculate(
                 .truncate_int()
         }
     };
+    if kind == Kind::ExactIn && result.is_zero() {
+        return Err(NoQuote::ZeroOutput.into());
+    }
     ensure!(result.is_positive(), "swap rounds to zero");
     Ok(result)
 }
