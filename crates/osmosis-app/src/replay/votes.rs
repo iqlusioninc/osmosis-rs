@@ -1,7 +1,6 @@
 //! Missed votes in the SDK fork used by Osmosis v33.
 
 use anyhow::{Context as _, Result, ensure};
-use bech32::{FromBase32 as _, Variant};
 use cosmos_sdk_math::LegacyDec;
 use cosmos_sdk_slashing::{Chunk, MissedBlocks, SigningWindow};
 use ctypes::{BLOCK_ID_FLAG_ABSENT, BLOCK_ID_FLAG_COMMIT, BLOCK_ID_FLAG_NIL, Block, ValidatorSet};
@@ -119,11 +118,9 @@ fn update(
     ensure!(address.len() == 20, "unexpected consensus address length");
     let key = [&[1, 20][..], address].concat();
     let mut info: SigningInfo = decode(&read(store, STORE, &key)?)?;
-    let (hrp, data, variant) = bech32::decode(&info.address)?;
-    ensure!(
-        hrp == "osmovalcons" && variant == Variant::Bech32 && Vec::from_base32(&data)? == address,
-        "signing address mismatch"
-    );
+    let signing = cosmos_sdk_types::address::bech32::Codec::Sdk("osmovalcons")
+        .decode(info.address.as_bytes())?;
+    ensure!(signing == address, "signing address mismatch");
     ensure!(!info.tombstoned, "tombstoned validator");
     ensure!(
         (0..=height).contains(&info.start),
@@ -190,7 +187,7 @@ mod tests {
 
     #[test]
     fn unchanged_votes_skip_both_writes_and_keep_index_offset() -> Result<()> {
-        use bech32::ToBase32 as _;
+        use bech32::{ToBase32 as _, Variant};
         struct Votes {
             key: Vec<u8>,
             info: SigningInfo,

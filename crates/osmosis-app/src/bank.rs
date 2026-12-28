@@ -1,7 +1,6 @@
 //! SDK account, bank balance and module address encodings.
 
 use anyhow::{Result, ensure};
-use bech32::{FromBase32 as _, Variant};
 use cosmos_sdk_store::{bank as layout, length_prefixed};
 use osmosis_state::{Changes, Store};
 
@@ -13,12 +12,7 @@ pub(crate) fn address(s: &str) -> Result<Vec<u8>> {
         s.len() <= 90 && !s.bytes().any(|b| b.is_ascii_uppercase()),
         "expected lowercase Osmosis address"
     );
-    let (hrp, digits, variant) = bech32::decode(s)?;
-    ensure!(
-        hrp == "osmo" && variant == Variant::Bech32,
-        "wrong address format"
-    );
-    let addr = Vec::from_base32(&digits)?;
+    let addr = cosmos_sdk_types::address::bech32::Codec::Sdk("osmo").decode(s.as_bytes())?;
     ensure!(
         matches!(addr.len(), 20 | 32),
         "invalid Osmosis address length"

@@ -469,7 +469,7 @@ contract order, including liquidity without agreements in each pool's
 total. The six records at height 79,255,400 kept their values, but writing
 them again changed the IAVL versions and reproduced the signed root.
 This requires Wasm, with a maximum of 16 pools and 256 assets per pool.
-The existing block limits on VM calls and distinct binaries still apply.
+The existing block limits on VM calls and compilations still apply.
 Zero liquidity skips the pool. Unsupported query errors stop replay.
 
 The poolmanager and legacy GAMM message names work in either direction.
@@ -679,14 +679,17 @@ replies include both the original protobuf data and its typed response. A self-c
 can carry up to 1,024 events, 8,192 attributes and 1 MiB of event text.
 Nested Wasm replies, per-message gas limits, new contracts and
 account creation outside the intermediary path are unsupported. A transaction can
-make up to 32 VM calls. EndBlock queries share a separate 32-call limit.
+make up to 64 VM calls. EndBlock queries share a separate 32-call limit.
 Smart queries can nest four levels below a root call. Each query
 loads the target's checksum-verified code into a separate read-only VM.
 It sees the caller's pending writes and shares the transaction and block
 limits. The local query command uses the same runtime. Unsupported
 queries and child errors stop execution.
-A block can make up to 128 calls across eight binaries. Each invocation
-reserves up to 140 billion VM gas and returns unused gas to a shared
+A block can make up to 128 calls. The runtime keeps eight compiled
+modules resident and evicts an idle module before loading a new one.
+Each block can compile up to 32 modules and 64 MiB of source bytecode,
+including reloads after eviction. A single binary is limited to 8 MiB.
+Each invocation reserves up to 140 billion VM gas and returns unused gas to a shared
 4.48 trillion VM gas budget. Replay also caps host traffic at 64 MiB
 per block. These local limits do not determine the on-chain gas charge.
 

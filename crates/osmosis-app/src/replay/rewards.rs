@@ -4,7 +4,6 @@
 pub(super) mod withdraw;
 
 use anyhow::{Context as _, Result, ensure};
-use bech32::{FromBase32 as _, Variant};
 use celestia_proto::cosmos::base::v1beta1 as pb;
 use celestia_proto::cosmos::distribution::v1beta1::{
     FeePool, Params, ValidatorAccumulatedCommission, ValidatorCurrentRewards,
@@ -101,9 +100,8 @@ fn validator(store: &impl Store, cons: &[u8]) -> Result<(Vec<u8>, LegacyDec)> {
     ensure!(operator.len() == 20, "unexpected operator address length");
     let key = address_key(staking::VALIDATORS, &length_prefixed(&operator)?);
     let val = Validator::decode(read(store, "staking", &key)?.as_slice())?;
-    let (hrp, data, variant) = bech32::decode(&val.operator_address)?;
     ensure!(
-        hrp == "osmovaloper" && variant == Variant::Bech32 && Vec::from_base32(&data)? == operator,
+        super::staking::operator(&val.operator_address)? == operator,
         "staking operator mismatch"
     );
     let commission = val

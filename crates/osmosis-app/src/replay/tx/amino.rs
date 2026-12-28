@@ -229,11 +229,7 @@ pub(in crate::replay) fn sorted_text(mut doc: Value) -> Result<String> {
 }
 
 pub(super) fn escape_html(text: String) -> String {
-    text.replace('&', "\\u0026")
-        .replace('<', "\\u003c")
-        .replace('>', "\\u003e")
-        .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029")
+    cosmos_sdk_json::escape_encoded(text, cosmos_sdk_json::Escaping::Go).into_owned()
 }
 
 #[cfg(test)]

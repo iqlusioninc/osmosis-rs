@@ -14,7 +14,6 @@ use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
 use super::{amount, balances, begin, decode, read, tx};
-use bech32::{FromBase32 as _, Variant};
 
 const STORE: &str = "staking";
 const MAX_TIMES: usize = 64;
@@ -22,12 +21,9 @@ const MAX_RECORDS: usize = 256;
 const MAX_BYTES: usize = 64 * 1024;
 
 pub(in crate::replay) fn operator(s: &str) -> Result<Vec<u8>> {
-    let (prefix, digits, variant) = bech32::decode(s)?;
-    let bytes = Vec::from_base32(&digits)?;
-    ensure!(
-        prefix == "osmovaloper" && variant == Variant::Bech32 && bytes.len() == 20,
-        "invalid validator operator"
-    );
+    let bytes =
+        cosmos_sdk_types::address::bech32::Codec::Sdk("osmovaloper").decode(s.as_bytes())?;
+    ensure!(bytes.len() == 20, "invalid validator operator");
     Ok(bytes)
 }
 

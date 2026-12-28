@@ -5,15 +5,13 @@
 use std::sync::mpsc::{Sender, channel};
 
 use anyhow::Result;
-use bech32::ToBase32 as _;
+use cosmos_sdk_wasmd::{AddressApi, GAS_MULTIPLIER as MULTIPLIER, Verifier, Version};
 use cosmwasm_std::{Binary, ContractResult, Order, Record, SystemResult};
 use cosmwasm_vm::{BackendApi, BackendError, BackendResult, GasInfo, Querier, Storage};
 
 use super::host::Host;
-use crate::bank::address;
 
 // These are client execution bounds. The VM does not simulate SDK gas.
-const MULTIPLIER: u64 = 140_000;
 type Job = Box<dyn FnOnce(&mut Host<'_>) + Send>;
 
 pub(super) enum Request {
@@ -104,24 +102,29 @@ impl Querier for Bridge {
 #[derive(Clone, Copy)]
 pub(super) struct Api;
 
-fn parse(human: &str) -> Result<Vec<u8>, BackendError> {
-    address(human).map_err(|err| BackendError::user_err(err.to_string()))
+const HOST: AddressApi<'static> = AddressApi {
+    prefix: "osmo",
+    version: Version::V0_54_12,
+    verifier: Verifier::Osmosis,
+};
+
+fn host_result<T>((result, gas): cosmos_sdk_wasmd::Call<T>) -> BackendResult<T> {
+    (
+        result.map_err(BackendError::user_err),
+        GasInfo::with_cost(gas),
+    )
 }
 
 impl BackendApi for Api {
     fn addr_validate(&self, input: &str) -> BackendResult<()> {
-        (parse(input).map(|_| ()), GasInfo::with_cost(9 * MULTIPLIER))
+        host_result(HOST.validate(input.as_bytes()))
     }
+
     fn addr_canonicalize(&self, human: &str) -> BackendResult<Vec<u8>> {
-        (parse(human), GasInfo::with_cost(4 * MULTIPLIER))
+        host_result(HOST.canonicalize(human.as_bytes()))
     }
+
     fn addr_humanize(&self, canonical: &[u8]) -> BackendResult<String> {
-        let result = if matches!(canonical.len(), 20 | 32) {
-            bech32::encode("osmo", canonical.to_base32(), bech32::Variant::Bech32)
-                .map_err(|err| BackendError::user_err(err.to_string()))
-        } else {
-            Err(BackendError::user_err("invalid canonical address length"))
-        };
-        (result, GasInfo::with_cost(5 * MULTIPLIER))
+        host_result(HOST.humanize(canonical))
     }
 }
