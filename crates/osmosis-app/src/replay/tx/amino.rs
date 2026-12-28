@@ -1,7 +1,9 @@
 //! Legacy Amino JSON sign bytes in the Osmosis SDK x/tx encoder.
 
 use anyhow::{Context as _, Result};
-use celestia_proto::cosmos::distribution::v1beta1::MsgWithdrawDelegatorReward;
+use celestia_proto::cosmos::distribution::v1beta1::{
+    MsgWithdrawDelegatorReward, MsgWithdrawValidatorCommission,
+};
 use celestia_proto::cosmos::staking::v1beta1::MsgDelegate;
 use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
 use cosmos_sdk_signing::{Extensions, SignDoc, json_string};
@@ -155,6 +157,13 @@ pub(super) fn sign_bytes(
             }
             crate::replay::liquidity::position::ADD => {
                 crate::replay::liquidity::position::legacy(&entry.value)?
+            }
+            crate::replay::rewards::withdraw::COMMISSION => {
+                let msg: MsgWithdrawValidatorCommission = decode(&entry.value)?;
+                json!({
+                    "type":"cosmos-sdk/MsgWithdrawValCommission",
+                    "value":{"validator_address":msg.validator_address},
+                })
             }
             WITHDRAW => {
                 let msg: MsgWithdrawDelegatorReward = decode(&entry.value)?;

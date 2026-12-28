@@ -1,6 +1,8 @@
 //! Osmosis app/distrmodule invokes SDK allocation every 50 blocks.
 //! Use the SDK decimal coin operations for consensus rounding.
 
+#[cfg(test)]
+mod commission_tests;
 pub(super) mod withdraw;
 
 use anyhow::{Context as _, Result, ensure};

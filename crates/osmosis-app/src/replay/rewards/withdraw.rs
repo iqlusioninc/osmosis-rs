@@ -176,6 +176,93 @@ fn earned(
     Ok(coins::add(&total, &between(&prior, &end.ratio, &stake)?)?)
 }
 
+fn transfer_rewards(
+    store: &impl Store,
+    changes: &mut Changes,
+    delegator: &[u8],
+    paid: &[(String, Int)],
+) -> Result<()> {
+    let address = store.get(STORE, &key(keys::WITHDRAW_ADDR, delegator)?)?;
+    let recipient = address.as_deref().unwrap_or(delegator);
+    if recipient != delegator {
+        tx::existing_recipient(store, recipient)?;
+    }
+    for (denom, amount) in paid {
+        ensure!(denom == "uosmo", "non-native reward transfer unsupported");
+        balances::transfer(
+            store,
+            changes,
+            &balances::module(STORE),
+            recipient,
+            denom,
+            amount,
+        )?;
+    }
+    Ok(())
+}
+
+fn response_coins(paid: Vec<(String, Int)>) -> Vec<Coin> {
+    paid.into_iter()
+        .map(|(denom, amount)| Coin {
+            denom,
+            amount: amount.to_string(),
+        })
+        .collect()
+}
+
+pub(in crate::replay) const COMMISSION: &str =
+    "/cosmos.distribution.v1beta1.MsgWithdrawValidatorCommission";
+
+pub(in crate::replay) fn commission(
+    store: &impl Store,
+    sender: &tx::Authenticated,
+    bytes: &[u8],
+    changes: &mut Changes,
+) -> Result<Vec<u8>> {
+    use celestia_proto::cosmos::distribution::v1beta1::{
+        MsgWithdrawValidatorCommission, MsgWithdrawValidatorCommissionResponse,
+        ValidatorAccumulatedCommission,
+    };
+    use distribution::CommissionStep;
+
+    let msg: MsgWithdrawValidatorCommission = decode(bytes)?;
+    let val = operator(&msg.validator_address)?;
+    ensure!(val == sender.address, "commission signer mismatch");
+    let k = key(keys::ACCUMULATED_COMMISSION, &val)?;
+    let record: ValidatorAccumulatedCommission = decode(&read(store, STORE, &k)?)?;
+    let earned = from_proto(&record.commission)?;
+    let plan = distribution::validator_commission(&earned, |d, n| (d.to_owned(), n))?
+        .context("no validator commission to withdraw")?;
+    let mut staged = Changes::default();
+    let paid = plan.settle(std::convert::identity, |step| -> Result<()> {
+        match step {
+            CommissionStep::Retain(fraction) => {
+                let retained = ValidatorAccumulatedCommission {
+                    commission: to_proto(&fraction),
+                };
+                staged.set(STORE, k.clone(), retained.encode_to_vec());
+            }
+            CommissionStep::Debit(whole) => {
+                let k = key(keys::OUTSTANDING_REWARDS, &val)?;
+                let mut current: ValidatorOutstandingRewards = decode(&read(store, STORE, &k)?)?;
+                let debit: Vec<_> = whole
+                    .iter()
+                    .map(|(denom, n)| DecCoin::new(denom, LegacyDec::from_int(n)))
+                    .collect();
+                current.rewards = to_proto(&subtract(&from_proto(&current.rewards)?, &debit)?);
+                staged.set(STORE, k, current.encode_to_vec());
+            }
+            CommissionStep::Pay(whole) => transfer_rewards(store, &mut staged, &val, whole)?,
+        }
+        Ok(())
+    })?;
+    changes.extend(staged);
+    Ok(MsgWithdrawValidatorCommissionResponse {
+        amount: response_coins(paid),
+    }
+    .encode_to_vec())
+}
+
 fn pay(
     store: &impl Store,
     changes: &mut Changes,
@@ -200,22 +287,7 @@ fn pay(
     );
     let mut paid = std::mem::take(&mut plan.whole);
     if plan.payment == Payment::Direct {
-        let address = store.get(STORE, &key(keys::WITHDRAW_ADDR, delegator)?)?;
-        let recipient = address.as_deref().unwrap_or(delegator);
-        if recipient != delegator {
-            tx::existing_recipient(store, recipient)?;
-        }
-        for (denom, amount) in &paid {
-            ensure!(denom == "uosmo", "non-native reward transfer unsupported");
-            balances::transfer(
-                store,
-                changes,
-                &balances::module(STORE),
-                recipient,
-                denom,
-                amount,
-            )?;
-        }
+        transfer_rewards(store, changes, delegator, &paid)?;
     } else {
         // The SDK response retains the zero coin even with no bank send.
         paid.push(("uosmo".to_owned(), Int::zero()));
@@ -235,13 +307,7 @@ fn pay(
         Ok(())
     })?;
     Ok(MsgWithdrawDelegatorRewardResponse {
-        amount: paid
-            .into_iter()
-            .map(|(denom, amount)| Coin {
-                denom,
-                amount: amount.to_string(),
-            })
-            .collect(),
+        amount: response_coins(paid),
     }
     .encode_to_vec())
 }

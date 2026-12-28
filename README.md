@@ -462,6 +462,11 @@ and reward keepers through `cosmos-sdk-math`. The SDK slashing rules use
 the validator's start height to select a missed-vote bit. Unchanged votes
 leave the bitmap and signing record untouched.
 
+At 79,241,363 a validator withdrew self-delegation rewards and commission
+in one transaction. The offline test checks the two ordered responses and
+the balances at its configured withdrawal address. Commission keeps its
+fractional part in the validator record and pays out only whole uosmo.
+
 Osmosis pays validator rewards every 50 blocks. The shared
 `cosmos-sdk-coins` crate handles power shares, commissions and changes
 in delegation stake after slashing. The staking queues and downtime
