@@ -7,6 +7,7 @@ mod calls;
 mod host;
 pub(crate) use calls::Runtime;
 
+use cosmos_sdk_store::wasmd;
 use std::path::Path;
 use std::sync::mpsc::channel;
 use std::thread;
@@ -71,7 +72,7 @@ fn block_info(store: &impl Store, height: i64) -> Result<BlockInfo> {
 
 pub(crate) fn contract_code_id(store: &(impl Store + ?Sized), addr: &[u8]) -> Result<u64> {
     let contract = store
-        .get("wasm", &[&[2][..], addr].concat())?
+        .get(wasmd::STORE, &wasmd::contract_key(addr))?
         .context("contract not found")?;
     let id = Contract::decode(contract.as_slice())?.code_id;
     ensure!(id > 0, "missing contract code ID");
@@ -81,7 +82,7 @@ pub(crate) fn contract_code_id(store: &(impl Store + ?Sized), addr: &[u8]) -> Re
 fn checksum(store: &(impl Store + ?Sized), addr: &[u8]) -> Result<[u8; 32]> {
     let id = contract_code_id(store, addr)?;
     let raw = store
-        .get("wasm", &[&[1][..], &id.to_be_bytes()].concat())?
+        .get(wasmd::STORE, &wasmd::code_key(id))?
         .context("missing contract code record")?;
     let code = Code::decode(raw.as_slice())?;
     code.checksum

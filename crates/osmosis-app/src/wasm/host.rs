@@ -3,6 +3,7 @@
 
 use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::cosmos::bank::v1beta1::QuerySupplyOfRequest;
+use cosmos_sdk_store::wasmd;
 use cosmwasm_std::{
     BankQuery, Binary, ContractResult, Empty, Order, QueryRequest, Record, SystemResult, WasmQuery,
 };
@@ -67,7 +68,7 @@ impl<'a> Host<'a> {
             time: None,
             smart: None,
             shared_bytes: None,
-            prefix: [&[3][..], contract].concat(),
+            prefix: wasmd::storage_prefix(contract),
             cursors: Vec::new(),
             remaining_calls: MAX_OPERATIONS,
             remaining_bytes: MAX_HOST_BYTES,
@@ -105,7 +106,7 @@ impl<'a> Host<'a> {
     }
 
     pub(super) fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        let value = self.changes.get(self.base, "wasm", &self.key(key))?;
+        let value = self.changes.get(self.base, wasmd::STORE, &self.key(key))?;
         self.charge(value.as_ref().map_or(0, Vec::len))?;
         Ok(value)
     }
@@ -115,8 +116,8 @@ impl<'a> Host<'a> {
         ensure!(!key.is_empty(), "empty contract key");
         let full = self.key(key);
         match value {
-            Some(bytes) => self.changes.set("wasm", full, bytes),
-            None => self.changes.remove("wasm", full),
+            Some(bytes) => self.changes.set(wasmd::STORE, full, bytes),
+            None => self.changes.remove(wasmd::STORE, full),
         }
         Ok(())
     }
@@ -154,7 +155,7 @@ impl<'a> Host<'a> {
             return Ok(None);
         }
         let row = self.changes.overlay(self.base).first_in_range(
-            "wasm",
+            wasmd::STORE,
             &cursor.start,
             &cursor.end,
             cursor.reverse,

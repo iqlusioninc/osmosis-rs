@@ -79,19 +79,8 @@ fn json_time(raw: &[u8]) -> Result<String> {
         (-62_135_596_800..=253_402_300_799).contains(&t.seconds),
         "invalid pool time"
     );
-    ensure!(
-        (0..1_000_000_000).contains(&t.nanos),
-        "invalid pool nanoseconds"
-    );
-    // gogoproto/jsonpb uses timestamp fractions in groups of three.
-    let mut out = cosmos_sdk_types::time::sortable(t.seconds, t.nanos);
-    for suffix in ["000", "000", ".000"] {
-        if out.ends_with(suffix) {
-            out.truncate(out.len() - suffix.len());
-        }
-    }
-    out.push('Z');
-    Ok(out)
+    cosmos_sdk_types::time::format_json_timestamp(t.seconds, t.nanos)
+        .context("invalid pool nanoseconds")
 }
 
 pub(crate) fn stargate_pool(store: &impl Store, data: &[u8]) -> Result<Vec<u8>> {

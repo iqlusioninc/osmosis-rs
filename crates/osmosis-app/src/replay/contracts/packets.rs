@@ -9,6 +9,7 @@ use celestia_proto::ibc::{
         ResponseResultType,
     },
 };
+use cosmos_sdk_store::wasmd;
 use cosmwasm_std::{Binary, Coin};
 use ibc_types::transfer;
 use osmosis_state::{Changes, OrderedStore, Store};
@@ -221,7 +222,9 @@ fn failed_callback(
     );
     let owner = bank::address(contract)?;
     ensure!(
-        state.get("wasm", &[&[2][..], &owner].concat())?.is_none(),
+        state
+            .get(wasmd::STORE, &wasmd::contract_key(&owner))?
+            .is_none(),
         "error acknowledgement for a live contract unsupported"
     );
     // Support a direct refund of a voucher previously burned on return.

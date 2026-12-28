@@ -15,6 +15,7 @@ use celestia_proto::{
     },
 };
 use cosmos_sdk_capability as capability;
+use cosmos_sdk_store::wasmd;
 use ctypes::Time;
 use ibc_types::{height, host, packet, transfer};
 use osmosis_state::{Changes, Store};
@@ -264,9 +265,9 @@ fn sender_and_memo(
         return Ok((owner, None));
     };
     ensure!(hook.ibc_callback == signer, "expected sender callback");
-    let key = [&[2][..], &owner].concat();
+    let key = wasmd::contract_key(&owner);
     ensure!(
-        !read(store, "wasm", &key)?.is_empty(),
+        !read(store, wasmd::STORE, &key)?.is_empty(),
         "missing callback contract"
     );
     Ok((owner, Some(hook.remote_memo()?)))
