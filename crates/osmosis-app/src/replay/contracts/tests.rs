@@ -201,6 +201,71 @@ fn contract_swaps_use_the_active_sender_and_only_publish_successful_hops() -> Re
 }
 
 #[test]
+fn repeated_native_pool_uses_the_first_hops_settled_reserves() -> Result<()> {
+    use crate::pools::{Kind, quote};
+
+    // Use the recorded Balancer pool in both directions. Model a default
+    // fee for the additional reverse pair.
+    let parent = Parent(serde_json::from_str(include_str!(
+        "../../../tests/fixtures/contract-route-79255110.json"
+    ))?);
+    let mut base = Changes::default();
+    base.remove("poolmanager", format!("\x04|{HOP}|{INPUT}").into_bytes());
+    let mut key = bank::prefix(&bank::address(ADAPTER)?)?;
+    key.extend_from_slice(INPUT.as_bytes());
+    base.set("bank", key, b"2777297".to_vec());
+    let store = base.overlay(&parent);
+    let route = |denom: &str| swaps::Route {
+        pool_id: 1339,
+        denom: denom.into(),
+    };
+    let trade = |input: &str, value: &Int, routes: Vec<swaps::Route>| {
+        let msg = swaps::ExactIn {
+            sender: ADAPTER.into(),
+            routes,
+            token_in: Coin {
+                denom: input.into(),
+                amount: value.marshal(),
+            },
+            minimum_output: b"1".to_vec(),
+        };
+        swaps::Trade::decode(ADAPTER, swaps::EXACT_IN, &msg.encode_to_vec())
+    };
+    let start = Int::from_u64(2_777_297);
+    let time = ctypes::Time::from_unix(1_798_380_096, 35_861_320);
+    let mut first = Changes::default();
+    trade(INPUT, &start, vec![route(HOP)])?.settle(
+        &store,
+        &mut first,
+        time,
+        &mut swaps::Activity::default(),
+    )?;
+    let after = first.overlay(&store);
+    let received = bank::balance(&after, ADAPTER, HOP)?;
+    let stale = quote(&store, 1339, HOP, INPUT, &received, Kind::ExactIn)?;
+    let current = quote(&after, 1339, HOP, INPUT, &received, Kind::ExactIn)?;
+    assert_ne!(stale.output(), current.output());
+
+    let mut writes = Changes::default();
+    let mut activity = swaps::Activity::default();
+    let response = trade(INPUT, &start, vec![route(HOP), route(INPUT)])?.settle(
+        &store,
+        &mut writes,
+        time,
+        &mut activity,
+    )?;
+    assert_eq!(response, current.output().marshal().encode_to_vec());
+    assert_eq!(
+        bank::balance(&writes.overlay(&store), ADAPTER, INPUT)?,
+        *current.output()
+    );
+    assert!(bank::balance(&writes.overlay(&store), ADAPTER, HOP)?.is_zero());
+    assert_eq!(activity.prices.len(), 1);
+    assert_eq!(activity.swaps.len(), 2);
+    Ok(())
+}
+
+#[test]
 #[allow(
     deprecated,
     reason = "compare both v33 input envelopes and reply fields"

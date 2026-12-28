@@ -214,10 +214,12 @@ impl Split {
                 "nonpositive swap amount"
             );
             for route in &path.pools {
-                ensure!(
-                    route.pool_id != 0 && seen.insert(route.pool_id),
-                    "invalid or repeated pool ID"
-                );
+                ensure!(route.pool_id != 0, "pool IDs start at one");
+                // Exact outputs still need a reverse planning pass that
+                // cannot predict the changed reserves of a revisited pool.
+                if kind == Kind::ExactOut {
+                    ensure!(seen.insert(route.pool_id), "repeated exact-output pool");
+                }
             }
             // v33 compares the whole path without its amount. Different
             // paths can revisit a pool after the previous path settles.
@@ -531,28 +533,45 @@ impl Trade {
         let mut minimum = MinimumOutput::Split;
         for path in &trade.paths {
             let (mut input, hops) = path.trading_order(&trade.denom, kind)?;
-            // A path never visits a pool twice. Quote all distinct reserves
-            // before performing transfers, even for a backwards calculation.
-            let quotes = pools::route(
-                &changes.overlay(store),
-                input,
-                &hops,
-                &amount(&path.specified)?,
-                kind,
-            )
-            .map_err(|err| settlement_error(kind, err))?;
-            let result = match kind {
-                Kind::ExactIn => {
-                    let last = quotes.last().context("no last hop")?;
-                    if !self.split_input {
-                        minimum = MinimumOutput::native(last);
-                    }
-                    last.output()
+            let mut specified = amount(&path.specified)?;
+            // RouteExactAmountIn quotes each hop on the state left by
+            // its predecessor. Only exact outputs are planned backwards.
+            let mut plan = match kind {
+                Kind::ExactIn => Vec::new(),
+                Kind::ExactOut => {
+                    pools::route(&changes.overlay(store), input, &hops, &specified, kind)?
                 }
-                Kind::ExactOut => &quotes.first().context("no first hop")?.input().gross,
-            };
-            total = total.checked_add(result)?;
-            for (hop, quote) in hops.iter().zip(&quotes) {
+            }
+            .into_iter();
+            for (index, hop) in hops.iter().enumerate() {
+                let quote = match kind {
+                    Kind::ExactIn => {
+                        let quote = pools::quote(
+                            &changes.overlay(store),
+                            hop.pool_id,
+                            input,
+                            &hop.token_out,
+                            &specified,
+                            kind,
+                        )
+                        .map_err(|err| settlement_error(kind, err))
+                        .with_context(|| {
+                            format!("quoting input hop {} in pool {}", index + 1, hop.pool_id)
+                        })?;
+                        specified.clone_from(quote.output());
+                        if index + 1 == hops.len() && !self.split_input {
+                            minimum = MinimumOutput::native(&quote);
+                        }
+                        quote
+                    }
+                    Kind::ExactOut => {
+                        let quote = plan.next().context("missing exact-output quote")?;
+                        if index == 0 {
+                            specified.clone_from(&quote.input().gross);
+                        }
+                        quote
+                    }
+                };
                 let mut step = Changes::default();
                 let prices = apply_hop(
                     &changes.overlay(store),
@@ -563,15 +582,16 @@ impl Trade {
                     },
                     input,
                     hop,
-                    quote,
+                    &quote,
                     kind,
                 )
                 .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
-                observe(input, hop, quote, &prices)?;
+                observe(input, hop, &quote, &prices)?;
                 activity.record(input, hop, prices);
                 changes.extend(step);
                 input = &hop.token_out;
             }
+            total = total.checked_add(&specified)?;
         }
         trade.check_limit(kind, &total, minimum)?;
         touched.prices.extend(activity.prices);
@@ -754,6 +774,13 @@ mod tests {
         trade.paths[1].pools = trade.paths[0].pools.clone();
         assert!(trade.validate(Kind::ExactIn).is_err());
         trade.paths[1].pools = vec![hop(1, "uosmo"), hop(1, "uatom")];
+        trade.validate(Kind::ExactIn)?;
+        let repeated = Split {
+            paths: vec![trade.paths[1].clone()],
+            ..trade.clone()
+        };
+        assert!(repeated.validate(Kind::ExactOut).is_err());
+        trade.paths[1].pools[0].pool_id = 0;
         assert!(trade.validate(Kind::ExactIn).is_err());
         trade.paths[1].pools.clear();
         assert!(trade.validate(Kind::ExactIn).is_err());
