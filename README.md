@@ -381,6 +381,19 @@ absence proof borders an empty reverse-index entry that ICS-23 cannot
 authenticate. A proof-only read stops there. Database replay reads the
 actual override and rejects disabled sends.
 
+With Wasm enabled, a direct swap can use a single v33 smart-account
+extension. Replay checks the on-chain AllOf configuration, verifies the
+delegated signature over the original sign bytes and requires an AnyOf
+list of type-only message filters. It discards writes from authentication,
+tracks the fee and confirms execution after protocol arbitrage. The
+supported configuration uses the account's existing key, one native fee
+coin and a CosmWasm authenticator with no submessages. Other compositions
+and failed smart-account transactions stop replay.
+
+The swaps at heights 79,256,432 and 79,256,549 use this path. The first
+charges 268,411 uosmo on a 33,551,318 uosmo input to pool 1635. The second
+uses a split route. Both resulting app hashes matched the next signed header.
+
 Direct signing borrows the original transaction body and authentication
 bytes. Both direct and legacy Amino encoding use cosmos-sdk-signing.
 The application uses the same `Int` and `LegacyDec` types as the bank
@@ -499,8 +512,10 @@ Other execution failures stop replay.
 
 With the optional `wasm` feature, local replay can execute existing contracts
 and nested bank sends, contract calls and exact-input swaps. Contract
-messages and signed transactions can mix native pools with zero-fee
-CosmWasm pools in either order. A contract pool’s input goes
+messages and signed transactions can mix native pools with zero-spread
+CosmWasm pools in either order. For exact input, the router sends the
+directional taker fee to the collector and records the gross volume.
+The contract receives the remaining amount. That payment goes
 to the registered module account after matching the module name, address
 and live contract code ID. The next hop uses the actual output credit.
 On a single route the final hop takes the caller’s minimum. Split routes

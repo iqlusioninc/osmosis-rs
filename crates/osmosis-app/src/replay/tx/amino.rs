@@ -225,12 +225,15 @@ pub(in crate::replay) fn sorted_text(mut doc: Value) -> Result<String> {
     doc.sort_all_objects();
     // encoding/json.Marshal escapes HTML and the two JavaScript line
     // separators, including in transaction memos.
-    Ok(serde_json::to_string(&doc)?
-        .replace('&', "\\u0026")
+    Ok(escape_html(serde_json::to_string(&doc)?))
+}
+
+pub(super) fn escape_html(text: String) -> String {
+    text.replace('&', "\\u0026")
         .replace('<', "\\u003c")
         .replace('>', "\\u003e")
         .replace('\u{2028}', "\\u2028")
-        .replace('\u{2029}', "\\u2029"))
+        .replace('\u{2029}', "\\u2029")
 }
 
 #[cfg(test)]
@@ -247,6 +250,12 @@ mod tests {
         sender: &'static str,
         number: u64,
         sequence: u64,
+    }
+
+    impl osmosis_state::OrderedStore for Before {
+        fn neighbors(&self, _: &str, _: &[u8]) -> Result<osmosis_state::Neighbors> {
+            anyhow::bail!("unexpected ordered read")
+        }
     }
 
     impl Store for Before {

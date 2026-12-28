@@ -142,6 +142,25 @@ fn pool(dir: &std::path::Path) -> Result<Changes> {
     for limit in ["3", "4"] {
         reply(sudo_input(limit), json!({"error":"swap rejected"}))?;
     }
+    let received: cosmwasm_std::Response = cosmwasm_std::Response::new()
+        .add_message(BankMsg::Send {
+            to_address: TRADER.into(),
+            amount: vec![Funds::new(3u128, "uout")],
+        })
+        .set_data(br#"{"token_out_amount":"3"}"#.as_slice());
+    let mut accepted = sudo_input("2");
+    accepted["swap_exact_amount_in"]["token_in"]["denom"] = json!("uosmo");
+    reply(accepted, json!({"ok":received}))?;
+    state.set(
+        "bank",
+        [balances::prefix(&user)?, b"uosmo".to_vec()].concat(),
+        b"20".to_vec(),
+    );
+    state.set(
+        "poolmanager",
+        b"\x03|9|".to_vec(),
+        b"\x0a\x0a\x0a\x05uosmo\x12\x015".to_vec(),
+    );
     Ok(state)
 }
 
@@ -251,5 +270,66 @@ fn input_below_minimum_needs_both_a_quote_and_a_contract_rejection() -> Result<(
         );
         assert_eq!(writes.iter().count(), 0);
     }
+    Ok(())
+}
+
+#[test]
+fn exact_input_charges_the_fee_before_sudo_and_rolls_back_both_debits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let fixture = pool(dir.path())?;
+    let store = fixture.overlay(&Empty);
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 1,
+        time: ctypes::Time::from_unix(1_798_380_000, 0),
+        ..Default::default()
+    };
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let mut run = |denom: &str, min, writes: &mut Changes| {
+        let mut activity = swaps::Activity::default();
+        let mut dispatch = Dispatch::new(&store, writes, &mut vm, 0, &header, &mut activity);
+        let hop = Hop {
+            pool_id: 9,
+            token_out: "uout".into(),
+        };
+        // The only fixture entry takes seven units. Truncating 8 * 0.9
+        // leaves one for the collector and seven for the contract.
+        let token = Coin {
+            denom: denom.into(),
+            amount: b"8".to_vec(),
+        };
+        dispatch.swap_input(TRADER, &hop, token, &Int::from_u64(min), 0)
+    };
+    let mut writes = Changes::default();
+    let rejected = run("ucash", 4, &mut writes)
+        .err()
+        .context("accepted a low quote")?;
+    assert_eq!(
+        rejected.downcast_ref::<swaps::MinimumOutput>(),
+        Some(&swaps::MinimumOutput::Contract),
+        "{rejected:#}"
+    );
+    assert_eq!(writes.iter().count(), 0);
+    assert_eq!(run("uosmo", 2, &mut writes)?, Int::from_u64(3));
+    let after = writes.overlay(&store);
+    assert_eq!(
+        balances::balance(&after, TRADER, "uosmo")?,
+        Int::from_u64(12)
+    );
+    assert_eq!(
+        balances::balance(&after, ADAPTER, "uosmo")?,
+        Int::from_u64(7)
+    );
+    let collector = balances::prefix(&balances::module("taker_fee_collector"))?;
+    assert_eq!(
+        read(&after, "bank", &[collector, b"uosmo".to_vec()].concat())?,
+        b"1"
+    );
+    assert_eq!(balances::balance(&after, TRADER, "uout")?, Int::from_u64(3));
+    // The five units of prior volume increase by eight, not seven.
+    assert_eq!(
+        read(&after, "poolmanager", b"\x03|9|")?,
+        b"\x0a\x0b\x0a\x05uosmo\x12\x0213"
+    );
     Ok(())
 }

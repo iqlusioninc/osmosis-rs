@@ -1,4 +1,4 @@
-//! Exact-input swaps through a zero-fee Wasm pool. A contract error
+//! Exact-input swaps through a zero-spread Wasm pool. A contract error
 //! counts as a minimum failure only when a fresh query on the same
 //! pre-swap state independently quotes a smaller output.
 
@@ -40,30 +40,39 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         fees::validate_denom(output)?;
         ensure!(&input.denom != output, "same denomination swap");
         let (pool, address) = self.check_pool(id)?;
-        ensure!(
-            fees::trading_pair_fee(&self.changes.overlay(self.store), &input.denom, output)?
-                .is_zero(),
-            "nonzero contract pool taker fee unsupported"
-        );
-        let token = funds(&input)?;
-        fees::validate_denom(&token.denom)?;
-        ensure!(!token.amount.is_zero(), "zero transfer");
-        let value = amount(&input.amount)?;
+        fees::validate_denom(&input.denom)?;
+        let rate = fees::trading_pair_fee(&self.changes.overlay(self.store), &input.denom, output)?;
+        let quote = fees::exact_in(&amount(&input.amount)?, &rate)?;
+        ensure!(quote.net.is_positive(), "zero transfer after taker fee");
+        // The contract and its fallback query both receive the same net
+        // amount. The router tracks volume against the full user payment.
+        let token = funds(&Coin {
+            denom: input.denom.clone(),
+            amount: quote.net.marshal(),
+        })?;
         // The VM must see the transferred funds. Keep that debit
         // separate so a rejected call can be priced on its input state.
         let mut payment = Changes::default();
         let (start, writes, response) = {
             let state = self.changes.overlay(self.store);
+            let owner = balances::address(sender)?;
             balances::transfer(
                 &state,
                 &mut payment,
-                &balances::address(sender)?,
+                &owner,
+                &balances::module("taker_fee_collector"),
+                &input.denom,
+                &quote.fee,
+            )?;
+            balances::transfer(
+                &state,
+                &mut payment,
+                &owner,
                 &address,
                 &input.denom,
-                &value,
+                &quote.net,
             )?;
-            self.events
-                .taker_fee(sender, &fees::Int::zero(), &input.denom)?;
+            self.events.taker_fee(sender, &quote.fee, &input.denom)?;
             self.events
                 .transfer(sender, &pool.address, &token.to_string())?;
             let start = balances::balance(&state, sender, output)?;
@@ -131,7 +140,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             id,
             None,
             &input.denom,
-            &value,
+            &quote.gross,
         )?;
         self.changes.extend(delta);
         self.events.swap(
