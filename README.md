@@ -11,8 +11,8 @@ The SDK version is the Osmosis fork at `v0.50.14-v30-osmo`. Shared
 [cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs) crates
 supply integer and fixed-point arithmetic, delegation exchange rates, reward
 allocation, denomination rules, store keys, bank index updates, commitment
-proofs and missed-vote accounting. Coin validation uses the Go 1.26 Unicode
-15.0 tables selected for Osmosis v33. Both 18- and 36-place fixed-point
+proofs, missed-vote accounting and Wasmd event normalization. Coin
+validation uses the Go 1.26 Unicode 15.0 tables selected for Osmosis v33. Both 18- and 36-place fixed-point
 calculations use the same half-even rounding operation. Stableswap
 ratios and concentrated liquidity spot prices use the SDK division
 helper with 36 extra digits before rounding. The conversion to an
