@@ -44,18 +44,6 @@ struct Cursor {
     reverse: bool,
 }
 
-fn prefix_end(prefix: &[u8]) -> Result<Vec<u8>> {
-    let mut end = prefix.to_vec();
-    while let Some(last) = end.last_mut() {
-        if *last != u8::MAX {
-            *last += 1;
-            return Ok(end);
-        }
-        end.pop();
-    }
-    bail!("unbounded store prefix")
-}
-
 pub(super) struct Host<'a> {
     base: &'a dyn OrderedStore,
     prefix: Vec<u8>,
@@ -132,7 +120,7 @@ impl<'a> Host<'a> {
         let lower = self.key(start.unwrap_or_default());
         let upper = match end {
             Some(bound) => self.key(bound),
-            None => prefix_end(&self.prefix)?,
+            None => cosmos_sdk_store::prefix_end(&self.prefix).context("unbounded store prefix")?,
         };
         self.cursors.push(Cursor {
             start: lower,
@@ -207,7 +195,7 @@ impl<'a> Host<'a> {
             }
             QueryRequest::Bank(BankQuery::AllBalances { address: owner }) => {
                 let prefix = bank::prefix(&bank::address(&owner)?)?;
-                let end = prefix_end(&prefix)?;
+                let end = cosmos_sdk_store::prefix_end(&prefix).context("unbounded bank prefix")?;
                 let mut key = prefix.clone();
                 let mut balances = Vec::new();
                 for _ in 0..=MAX_BALANCES {

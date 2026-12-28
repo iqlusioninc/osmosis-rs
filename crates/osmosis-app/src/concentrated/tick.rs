@@ -37,8 +37,7 @@ impl Tick {
         current: i64,
         direction: Direction,
     ) -> Result<Option<Self>> {
-        let mut probe = key(pool_id, current).to_vec();
-        probe.push(0);
+        let probe = cosmos_sdk_store::inclusive_end(&key(pool_id, current));
         let gap = store.neighbors(STORE, &probe)?;
         let neighbor = match direction {
             Direction::Decreasing => gap.left,

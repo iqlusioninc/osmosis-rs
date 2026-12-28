@@ -5,7 +5,7 @@ use bech32::{FromBase32 as _, Variant};
 use cosmos_sdk_store::{bank as layout, length_prefixed};
 use osmosis_state::{Changes, Store};
 
-use crate::codec::{Coin, amount, decode};
+use crate::codec::amount;
 use crate::fees::{Int, validate_denom};
 
 pub(crate) fn address(s: &str) -> Result<Vec<u8>> {
@@ -69,17 +69,7 @@ pub fn supply(store: &(impl Store + ?Sized), denom: &str) -> Result<Int> {
 /// values. The denomination comes from the key in either encoding.
 /// Keep this fallback local to stored balances, never transaction amounts.
 pub(crate) fn stored_amount(raw: &[u8]) -> Result<Int> {
-    if raw.first() != Some(&0x0a) {
-        return amount(raw);
-    }
-    // Two length-delimited fields, a 128-byte denom and a 256-bit amount.
-    ensure!(raw.len() <= 3 + 128 + 2 + 78, "oversized bank coin");
-    let coin: Coin = decode(raw)?;
-    ensure!(
-        (3..=128).contains(&coin.denom.len()),
-        "invalid bank coin denomination"
-    );
-    amount(&coin.amount)
+    Ok(cosmos_sdk_coins::bank::BalanceCodec::Canonical.decode(raw)?)
 }
 
 pub(crate) fn transfer(
