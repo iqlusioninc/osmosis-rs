@@ -366,6 +366,35 @@ mod tests {
     }
 
     #[test]
+    fn signed_withdrawal_uses_scaled_liquidity() -> Result<()> {
+        let before = Before {
+            sender: "osmo1sftalsx2jnnpn6az2zm989x68haenu49myd0g2",
+            number: 700_605,
+            sequence: 4_548,
+        };
+        let bytes =
+            hex::decode(include_str!("../../../tests/fixtures/legacy-79259145.hex").trim())?;
+        let header = Header {
+            chain_id: "osmosis-1".into(),
+            height: 79_259_145,
+            ..Default::default()
+        };
+        let tx = authenticate(&before, &header, &bytes, 1, &mut Changes::default())?;
+        assert_eq!(tx.sender, before.sender);
+        let mut raw: Raw = decode(&bytes)?;
+        let mut body: Body = decode(&raw.body)?;
+        let encoded = &mut body.messages[0].value;
+        assert!(encoded.ends_with(b"2031501294112636287704667005"));
+        *encoded.last_mut().context("missing liquidity")? = b'6';
+        raw.body = body.encode_to_vec();
+        let mut writes = Changes::default();
+        let changed = authenticate(&before, &header, &raw.encode_to_vec(), 1, &mut writes);
+        assert!(changed.is_err_and(|e| e.to_string().contains("invalid legacy Amino signature")));
+        assert_eq!(writes.iter().count(), 0);
+        Ok(())
+    }
+
+    #[test]
     fn legacy_liquidity_messages_match_v33_amino() -> Result<()> {
         let mut count = 0;
         for row in include_str!("../../../tests/fixtures/legacy-swaps.tsv").lines() {
@@ -389,7 +418,7 @@ mod tests {
             );
             count += 1;
         }
-        assert_eq!(count, 8);
+        assert_eq!(count, 11);
         Ok(())
     }
 
