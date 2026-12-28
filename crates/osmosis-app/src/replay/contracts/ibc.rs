@@ -56,14 +56,16 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         sender: &str,
         msg: &MsgTransfer,
     ) -> Result<MsgTransferResponse> {
-        self.events.burn(msg)?;
         let (writes, packet, connection) = {
             let state = self.changes.overlay(self.store);
+            let outgoing = transfer::Outgoing::resolve(&state, msg)?;
+            self.events
+                .outbound(msg, outgoing.action, &outgoing.value)?;
             transfer::send(
                 &state,
                 self.header.time,
                 sender,
-                msg,
+                outgoing,
                 |debits, limiter, body| {
                     let (writes, response) = self
                         .vm

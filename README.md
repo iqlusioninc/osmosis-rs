@@ -640,9 +640,23 @@ Ordinary transfers require a base account.
 An isolated two-hop test checks the adapter’s
 Balancer trade through pools 1339 and 2477 at height 79,255,111.
 
-A signed `MsgTransfer` can return a single-hop voucher with no memo and
-a height or timestamp timeout. The client must be active and both specified
-limits must still be in the future. Plain packets keep ibc-go's sorted JSON
+Outgoing ICS-20 transfers resolve the local bank denomination and the
+packet path separately. If the path starts with the sending port and
+channel, ibc-go v8 burns the coins. Otherwise they go to that channel's
+escrow account. The keeper adds the local amount to the total across
+all channels, leaving supply unchanged. Bank send settings apply to both
+paths. A registered before-send hook stops replay. The rate limiter sees
+the staged bank writes before the packet and sequence are committed.
+
+At 79,259,236 the sender emptied a balance of 8,305,421 umilkTIA.
+The balance on channel-19774 reached 3,702,099,599 units and the
+module-wide total reached 15,709,211,214. Replay matched the signed
+result and next header's app hash, including the acknowledgement at
+79,259,244.
+
+A signed transfer can use a height or timestamp timeout.
+The client must be active and both specified limits must still be in the
+future. Plain packets keep ibc-go's sorted JSON
 bytes and create no callback record. At 79,255,296 the return to Kava
 burns 5,000,000 units and invokes the rate limiter. Replay matched the
 signed result for sequence 167,904 and the next header's app hash.
@@ -656,7 +670,7 @@ writes. Every transfer checks the current owner record for both the IBC
 and transfer keepers. Readers with only point proofs search at most the
 first 1,024 indices.
 
-Contract transfers can return a single-hop ICS-20 voucher with a
+Contract transfers can return an ICS-20 voucher with a
 timestamp timeout and a callback to the sender. Replay checks the channel
 owners on the same capability, debits and burns the voucher,
 calls the configured rate limiter, and strips the local callback before
@@ -668,15 +682,17 @@ supplies the destination, fee and byte array. Each fixture checks the
 stored callback and remote packet commitment against the next signed
 header.
 
-A test for the ATOM
-return at 79,255,111
-compares eight stored values or deletions with the archive. It substitutes
+The ATOM return test at 79,255,111 compares eight stored values or
+deletions with the archive. It substitutes
 small Wasm exports to check the authorization and reply messages. This
 fixture covers one leg of the transaction. A second test uses the
-shared SDK proof reader to verify 21 inputs and six resulting records against
+shared SDK proof reader to verify 23 inputs and six resulting records against
 the app hashes signed at 79,255,111 and 79,255,112. On each side it checks
 the two absent bank indices against the proven balance deletions or
 absences. Empty neighboring index values preclude direct ICS-23 proofs.
+The contract test models the absent bank send override for ATOM because
+its proof also has an empty neighboring index. Full database replay reads
+the override directly.
 
 On an open, unordered ICS-20 channel with zero connection delay, replay
 can also receive a voucher on an existing denomination trace. It checks
@@ -893,7 +909,8 @@ supplies integer and decimal arithmetic, snapshot framing and the
 importer. The classic IBC adapter converts the
 application's heights and packet fields to `cosmos-sdk-ibc` values. This
 crate computes store keys, timeouts, packet commitments and ICS-20
-denomination hashes. Its v8 encoder sorts plain transfer data and uses
+denomination hashes. It chooses escrow or burn using the v8 packet path.
+Its v8 encoder sorts plain transfer data and uses
 Go struct order when the callback hook rewrites a memo. Osmosis verifies
 proofs and handles the packets.
 

@@ -139,10 +139,23 @@ impl Events {
         self.push("tf_mint", [("amount", amount), ("mint_to_address", to)])
     }
 
-    pub(super) fn burn(&mut self, msg: &MsgTransfer) -> Result<()> {
+    pub(super) fn outbound(
+        &mut self,
+        msg: &MsgTransfer,
+        action: cosmos_sdk_ibc::transfer::SendAction,
+        value: &Int,
+    ) -> Result<()> {
+        use cosmos_sdk_ibc::transfer::{PORT_ID, SendAction};
+
         let token = msg.token.as_ref().context("missing transfer token")?;
-        let amount = format!("{}{}", token.amount, token.denom);
-        self.burn_coins(&msg.sender, cosmos_sdk_ibc::transfer::PORT_ID, &amount)
+        let amount = format!("{value}{}", token.denom);
+        match action {
+            SendAction::Burn => self.burn_coins(&msg.sender, PORT_ID, &amount),
+            SendAction::Escrow(address) => {
+                let recipient = bech32::encode("osmo", address.to_base32(), Variant::Bech32)?;
+                self.transfer(&msg.sender, &recipient, &amount)
+            }
+        }
     }
 
     pub(super) fn factory_burn(&mut self, from: &str, amount: &str) -> Result<()> {

@@ -15,6 +15,8 @@ MODULE = hashlib.sha256(b"transfer").digest()[:20]
 
 
 def inputs():
+    yield "bank", b"\x05"
+    yield "tokenfactory", b"denoms|" + ATOM + b"|beforesendhook"
     yield "ibc", b"channelEnds/ports/transfer/channels/channel-0"
     yield "ibc", b"connections/connection-1"
     yield "ibc", b"clients/07-tendermint-1/clientState"
