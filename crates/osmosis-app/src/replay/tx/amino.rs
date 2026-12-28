@@ -54,7 +54,7 @@ fn validate_numbers(value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn coins(input: &[Coin]) -> Result<Vec<Value>> {
+pub(in crate::replay) fn coins(input: &[Coin]) -> Result<Vec<Value>> {
     input
         .iter()
         .map(|c| {
@@ -154,6 +154,9 @@ pub(super) fn sign_bytes(
             }
             crate::replay::liquidity::position::withdraw::WITHDRAW => {
                 crate::replay::liquidity::position::withdraw::legacy(&entry.value)?
+            }
+            crate::replay::liquidity::position::create::CREATE => {
+                crate::replay::liquidity::position::create::legacy(&entry.value)?
             }
             crate::replay::liquidity::position::ADD => {
                 crate::replay::liquidity::position::legacy(&entry.value)?
@@ -427,7 +430,7 @@ mod tests {
             );
             count += 1;
         }
-        assert_eq!(count, 11);
+        assert_eq!(count, 13);
         Ok(())
     }
 

@@ -1,8 +1,9 @@
-//! v33 position exits and additions. MsgAddToPosition reopens a position
+//! v33 position creation, exits and additions. MsgAddToPosition reopens a position
 //! in the same range. The recorded deltas for withdrawal are negative,
 //! even though the bank sends positive amounts back to the owner.
 
 mod accumulators;
+pub(in crate::replay) mod create;
 pub(in crate::replay) mod spread;
 pub(in crate::replay) mod withdraw;
 
@@ -105,11 +106,10 @@ impl Keys {
         }
     }
 
-    fn replace(self, changes: &mut Changes, new: Self, value: &Position) {
-        self.remove(changes);
-        changes.set(STORE, new.position, value.encode_to_vec());
-        changes.set(STORE, new.owner, vec![1]);
-        changes.set(STORE, new.pool, vec![1]);
+    fn insert(self, changes: &mut Changes, value: &Position) {
+        changes.set(STORE, self.position, value.encode_to_vec());
+        changes.set(STORE, self.owner, vec![1]);
+        changes.set(STORE, self.pool, vec![1]);
     }
 }
 
@@ -196,10 +196,10 @@ fn pool_record(store: &impl Store, position: &Position) -> Result<(Vec<u8>, Conc
     Ok((pool_key, pool))
 }
 
-fn created(store: &impl Store, addr: &[u8], old: &Position) -> Result<(u64, Keys)> {
+fn created(store: &impl Store, addr: &[u8], pool: u64, prior: u64) -> Result<(u64, Keys)> {
     let id: u64 = decode(&read(store, STORE, NEXT_ID)?)?;
-    ensure!(id > old.id && id < u64::MAX, "invalid next position ID");
-    let new = Keys::unlocked(store, addr, old.pool, id)?;
+    ensure!(id > prior && id < u64::MAX, "invalid next position ID");
+    let new = Keys::unlocked(store, addr, pool, id)?;
     for key in [&new.position, &new.pool, &new.owner] {
         ensure!(
             store.get(STORE, key)?.is_none(),
@@ -228,6 +228,48 @@ fn add_full_range(
     Ok(())
 }
 
+// Opening a position and reopening after a withdrawal use the same
+// bank, pool, index and full-range accounting.
+struct Deposit<'a> {
+    position: &'a Position,
+    paid: &'a [Int; 2],
+    keys: Keys,
+    full: bool,
+}
+
+impl Deposit<'_> {
+    fn save(
+        self,
+        store: &impl Store,
+        changes: &mut Changes,
+        owner: &[u8],
+        (pool_key, mut pool): (Vec<u8>, Concentrated),
+        remaining: &LegacyDec,
+    ) -> Result<()> {
+        let address = balances::address(&pool.address)?;
+        for (denom, paid) in [&pool.token0, &pool.token1].into_iter().zip(self.paid) {
+            balances::transfer(store, changes, owner, &address, denom, paid)?;
+            // WithdrawPosition only counts positive deltas as tokens
+            // removed. A reopen records the entire deposit here.
+            swaps::update_liquidity(store, changes, STORE, denom, paid, true)?;
+        }
+        let fresh = decimal(&self.position.liquidity)?;
+        pool.current_tick_liquidity = remaining.checked_add(&fresh)?.as_scaled().to_string();
+        pool.last_liquidity_update = self.position.joined.clone();
+        changes.set(STORE, pool_key, pool.encode_to_vec());
+        changes.set(
+            STORE,
+            NEXT_ID.to_vec(),
+            (self.position.id + 1).encode_to_vec(),
+        );
+        self.keys.insert(changes, self.position);
+        if self.full {
+            add_full_range(store, changes, self.position.pool, &fresh)?;
+        }
+        Ok(())
+    }
+}
+
 pub(in crate::replay) fn apply(
     store: &impl OrderedStore,
     now: Time,
@@ -238,8 +280,8 @@ pub(in crate::replay) fn apply(
     let msg: Add = decode(bytes)?;
     ensure!(msg.sender == tx.sender, "liquidity signer mismatch");
     let (position, prior) = load(store, &tx.sender, &tx.address, msg.id)?;
-    let (next, new) = created(store, &tx.address, &position)?;
-    let (pool_key, mut pool) = pool_record(store, &position)?;
+    let (next, new) = created(store, &tx.address, position.pool, position.id)?;
+    let (pool_key, pool) = pool_record(store, &position)?;
     let range = Range::active(&pool, position.lower, position.upper)?;
     let old = decimal(&position.liquidity)?;
     let withdrawn = range.withdraw(&old)?;
@@ -278,24 +320,21 @@ pub(in crate::replay) fn apply(
     let address = balances::address(&pool.address)?;
     for (i, denom) in [&pool.token0, &pool.token1].into_iter().enumerate() {
         balances::transfer(store, changes, &address, owner, denom, &withdrawn[i])?;
-        balances::transfer(store, changes, owner, &address, denom, &paid[i])?;
-        // v33 WithdrawPosition adds only *positive* deltas to tokensRemoved.
-        // Its two deltas here are nonpositive. CreatePosition then records
-        // the full redeposit in KeyTotalLiquidity.
-        swaps::update_liquidity(store, changes, STORE, denom, &paid[i], true)?;
     }
-    pool.current_tick_liquidity = liquidity
-        .checked_sub(&old)?
-        .checked_add(&fresh)?
-        .as_scaled()
-        .to_string();
-    pool.last_liquidity_update = new_position.joined.clone();
-    changes.set(STORE, pool_key, pool.encode_to_vec());
-    changes.set(STORE, NEXT_ID.to_vec(), (next + 1).encode_to_vec());
-    prior.replace(changes, new, &new_position);
-    if range.full {
-        add_full_range(store, changes, position.pool, &fresh)?;
+    prior.remove(changes);
+    Deposit {
+        position: &new_position,
+        paid: &paid,
+        keys: new,
+        full: range.full,
     }
+    .save(
+        store,
+        changes,
+        owner,
+        (pool_key, pool),
+        &liquidity.checked_sub(&old)?,
+    )?;
     Ok(Response {
         id: next,
         amount0: paid[0].marshal(),
