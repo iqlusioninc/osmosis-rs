@@ -918,9 +918,15 @@ incoming packet. This path supports a string next memo, an integer timeout
 within the exact JSON number range and a successful acknowledgement.
 Other channels, object next memos, timeout retries and refunds stop replay.
 
-A Wasm hook instead mints
-to the sender's local intermediary and runs the contract. A new recipient
-gets a base account. The hook must return no data. Replay also supports
+A Wasm hook credits the sender's local intermediary before calling the
+contract. A new recipient gets a base account. A successful hook must
+return no data. When execution or a reply returns an explicit contract
+error, replay discards the application's writes and swap activity, keeps
+the packet receipt and commits the ibc-hooks error acknowledgement.
+A missing proof, unsupported response, VM trap or replay limit still
+stops execution.
+
+Replay also supports
 successful acknowledgements with or without a local Wasm callback.
 It verifies the remote acknowledgement and local packet commitment
 before deleting the commitment. A registered callback receives the original

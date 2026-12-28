@@ -5,7 +5,7 @@
 mod bridge;
 mod calls;
 mod host;
-pub(crate) use calls::Runtime;
+pub(crate) use calls::{ContractRejection, Runtime};
 
 use cosmos_sdk_store::wasmd;
 use std::path::Path;

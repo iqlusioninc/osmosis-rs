@@ -16,7 +16,7 @@ use super::{Consensus, STORE, packet_commitment, read, wire_height};
 
 pub(in crate::replay) const RECV: &str = "/ibc.core.channel.v1.MsgRecvPacket";
 pub(in crate::replay) const ACK: &str = "/ibc.core.channel.v1.MsgAcknowledgement";
-pub(in crate::replay) const SUCCESS: &[u8] = br#"{"result":"AQ=="}"#;
+pub(in crate::replay) use cosmos_sdk_ibc::acknowledgement::SUCCESS;
 
 enum Evidence<'a> {
     Packet(&'a [u8]),
