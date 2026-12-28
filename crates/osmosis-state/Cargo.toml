@@ -25,7 +25,6 @@ cosmos-sdk-version.workspace = true
 hex.workspace = true
 kvdb.workspace = true
 multistore.workspace = true
-snapshots.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true

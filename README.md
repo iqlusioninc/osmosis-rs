@@ -188,9 +188,9 @@ hash to that header. It also checks the Wasm and IBC client binaries against
 checksums in the restored state. The output path must be new. Keep enough
 disk space for both the input dump and the resulting database.
 
-The SDK reader in `celestia-rs` handles the format-3 framing and checks
-the compressed stream. The shared `cosmos-sdk-restore` adapter feeds the
-`cosmos-sdk-snapshots` importer. Osmosis supplies the SDK version from
+The shared `cosmos-sdk-snapshots` reader checks the format-3 descriptor,
+chunk hashes and compressed stream. The `cosmos-sdk-restore` adapter
+imports the verified items into IAVL. Osmosis supplies the SDK version from
 the v33 application, its store names, cache settings and trusted root.
 The importer checks both code inventories, the persisted commit and the
 working hash after reopening the staged database.
@@ -720,13 +720,11 @@ for RPC decoding, adjacent header and block verification, result checks and
 authenticated state reads. The query adapter returns the checked operation
 so an ordered tick query uses neighbors from that same proof. Osmosis supplies
 its chain ID and trust settings. [celestia-rs](https://github.com/celestiaorg/celestia-rs) supplies
-CometBFT types, light verification and SDK integer and decimal arithmetic.
-Application state and verification use one upstream Celestia revision.
-An explicit Cargo patch selects the [numeric adapter](https://github.com/celestiaorg/celestia-rs/pull/1185)
-using the same SDK revision as Osmosis. Client and packet keys come from the
-standalone [IBC helpers](https://github.com/celestiaorg/celestia-rs/pull/1183).
-The workspace patches keep the IBC and snapshot helpers on the same
-generated types as the shared verifier and state importer.
+CometBFT types, light verification and the IAVL database. The shared SDK
+supplies integer and decimal arithmetic, snapshot framing and the
+importer. Client and packet keys come from the standalone
+[IBC helpers](https://github.com/celestiaorg/celestia-rs/pull/1183).
+The Cargo patch aligns their generated types with the verifier.
 
 The offline checkpoints matched both `rpc.osmosis.zone` and
 `osmosis-rpc.publicnode.com` at capture.
