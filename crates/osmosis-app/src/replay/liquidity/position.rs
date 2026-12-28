@@ -3,6 +3,7 @@
 //! even though the bank sends positive amounts back to the owner.
 
 mod accumulators;
+pub(in crate::replay) mod spread;
 
 use anyhow::{Context as _, Result, ensure};
 use ctypes::Time;
@@ -138,13 +139,18 @@ fn check_pool(store: &impl OrderedStore, position: &Position) -> Result<()> {
     anyhow::bail!("missing other pool position")
 }
 
-fn load(store: &impl OrderedStore, tx: &tx::Authenticated, id: u64) -> Result<(Position, Keys)> {
+fn owned(store: &impl Store, tx: &tx::Authenticated, id: u64) -> Result<Position> {
     let position: Position = decode(&read(store, STORE, format!("\x08{id}").as_bytes())?)?;
     ensure!(
         position.id == id && id != 0 && position.pool != 0,
         "invalid position ID"
     );
     ensure!(position.owner == tx.sender, "sender does not own position");
+    Ok(position)
+}
+
+fn load(store: &impl OrderedStore, tx: &tx::Authenticated, id: u64) -> Result<(Position, Keys)> {
+    let position = owned(store, tx, id)?;
     let keys = Keys::unlocked(store, &tx.address, position.pool, id)?;
     ensure!(
         read(store, STORE, &keys.owner)? == [1],

@@ -225,6 +225,9 @@ fn run_messages(
                     &message.value,
                     &mut writes,
                 )?,
+                liquidity::position::spread::COLLECT => {
+                    liquidity::position::spread::apply(&parent, tx, &message.value, &mut writes)?
+                }
                 liquidity::position::ADD => liquidity::position::apply(
                     &parent,
                     header.time,

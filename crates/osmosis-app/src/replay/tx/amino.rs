@@ -145,6 +145,9 @@ pub(super) fn sign_bytes(
                     }
                 })
             }
+            crate::replay::liquidity::position::spread::COLLECT => {
+                crate::replay::liquidity::position::spread::legacy(&entry.value)?
+            }
             crate::replay::liquidity::position::ADD => {
                 crate::replay::liquidity::position::legacy(&entry.value)?
             }

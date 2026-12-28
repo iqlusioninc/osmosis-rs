@@ -60,6 +60,92 @@ impl Kind {
     }
 }
 
+impl Record {
+    // The interval itself may be negative. Growth since the previous
+    // claim must be nonnegative for every denomination.
+    fn rewards(
+        &self,
+        global: &[DecCoin],
+        outside: &[DecCoin],
+    ) -> Result<(Vec<DecCoin>, Vec<DecCoin>)> {
+        let (inside, _) = coins::safe_sub(global, outside)?;
+        let (growth, negative) = coins::safe_sub(&inside, &parse(&self.initial)?)?;
+        ensure!(!negative, "negative reward growth");
+        let earned = coins::add(
+            &parse(&self.earned)?,
+            &coins::mul(&growth, &decimal(&self.shares)?)?,
+        )?;
+        Ok((inside, earned))
+    }
+}
+
+fn outside(
+    store: &impl Store,
+    pos: &Position,
+    pool: &Concentrated,
+    global: &[DecCoin],
+) -> Result<Vec<DecCoin>> {
+    // The active range includes the lower tick and excludes the upper.
+    let boundary = |index: i64, flip: bool| -> Result<Vec<DecCoin>> {
+        let mut tick: Tick = decode(&read(store, STORE, &tick_key(pool.id, index))?)?;
+        ensure!(
+            decimal(&tick.gross)? >= decimal(&pos.liquidity)?,
+            "position exceeds tick liquidity"
+        );
+        if flip {
+            super::super::opposite(&mut tick.spread, global)?;
+        }
+        parse(&tick.spread)
+    };
+    Ok(coins::add(
+        &boundary(pos.lower, pool.current_tick < pos.lower)?,
+        &boundary(pos.upper, pool.current_tick >= pos.upper)?,
+    )?)
+}
+
+pub(super) fn collect(
+    store: &impl Store,
+    changes: &mut Changes,
+    pos: &Position,
+    pool: &Concentrated,
+) -> Result<Vec<(String, Int)>> {
+    ensure!(pos.lower < pos.upper, "invalid spread claim range");
+    let kind = Kind::Spread;
+    let key = format!("accum||acc||{}", kind.name(pool.id)).into_bytes();
+    let mut global: Accumulator = decode(&read(store, STORE, &key)?)?;
+    let shares = decimal(&global.shares)?;
+    let pos_key = kind.key(pos);
+    let mut record: Record = decode(&read(store, STORE, &pos_key)?)?;
+    ensure!(record.options.is_none(), "unsupported spread options");
+    ensure!(record.shares == pos.liquidity, "wrong position shares");
+    let own = decimal(&record.shares)?;
+    ensure!(own.is_positive() && own <= shares, "invalid spread shares");
+    let value = parse(&global.value)?;
+    let outside = outside(store, pos, pool, &value)?;
+    let (inside, earned) = record.rewards(&value, &outside)?;
+    record.initial = encode(&inside);
+    record.earned.clear();
+    let (scaled, dust) = coins::truncate(&earned, |d, n| (d.to_owned(), n))?;
+    let scale = Growth::Spread.scale(store, pool.id)?;
+    let mut payout = Vec::with_capacity(scaled.len());
+    for (denom, units) in scaled {
+        ensure!(units.is_positive(), "negative spread rewards");
+        let amount = units.checked_quo(&scale)?;
+        if !amount.is_zero() {
+            payout.push((denom, amount));
+        }
+    }
+    changes.set(STORE, pos_key, record.encode_to_vec());
+    // Migrated pools discard scaled dust. Earlier pools redistribute it
+    // over all shares after updating this position's interval.
+    if scale == Int::from_u64(1) && !dust.is_empty() {
+        let per_share = coins::quo_truncate(&dust, &shares)?;
+        global.value = encode(&coins::add(&value, &per_share)?);
+        changes.set(STORE, key, global.encode_to_vec());
+    }
+    Ok(payout)
+}
+
 struct Boundary {
     key: Vec<u8>,
     tick: Tick,
@@ -166,12 +252,7 @@ impl Replacement<'_> {
             &parse(self.lower.outside(kind))?,
             &parse(self.upper.outside(kind))?,
         )?;
-        // The interval itself may be negative. Growth since the previous
-        // claim must be nonnegative for every denomination.
-        let (inside, _) = coins::safe_sub(&value, &outside)?;
-        let (growth, negative) = coins::safe_sub(&inside, &parse(&prior.initial)?)?;
-        ensure!(!negative, "negative reward growth");
-        let earned = coins::add(&parse(&prior.earned)?, &coins::mul(&growth, &old)?)?;
+        let (inside, earned) = prior.rewards(&value, &outside)?;
         self.pay(store, changes, kind, &earned)?;
 
         match kind {
