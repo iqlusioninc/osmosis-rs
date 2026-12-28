@@ -5,6 +5,7 @@ use celestia_proto::cosmos::staking::v1beta1::{
     DvPair, DvPairs, DvvTriplet, DvvTriplets, Params, Redelegation, UnbondingDelegation,
 };
 use cosmos_sdk_store::{length_prefixed, staking as keys};
+use cosmos_sdk_types::time::unix_nanos;
 use ctypes::Time;
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
@@ -62,7 +63,7 @@ fn visit(
 
 pub(super) fn complete(store: &impl OrderedStore, time: Time, changes: &mut Changes) -> Result<()> {
     let formatted = begin::timestamp(time)?;
-    let now = i128::from(time.seconds) * 1_000_000_000 + i128::from(time.nanos);
+    let now = unix_nanos(time.seconds, time.nanos);
     let mut remaining = MAX_RECORDS;
     // No supported transaction changes the two time queues. Read them from
     // the verified parent and consult pending writes for records and balances.
@@ -136,7 +137,7 @@ fn unbond(
             entry
                 .completion_time
                 .as_ref()
-                .map_or(i128::MAX, sdk::time::to_nanos),
+                .map_or(i128::MAX, |time| unix_nanos(time.seconds, time.nanos)),
             entry.unbonding_on_hold_ref_count,
         )
     }) {
@@ -190,7 +191,7 @@ fn redelegate(store: &impl Store, changes: &mut Changes, now: i128, t: &DvvTripl
             entry
                 .completion_time
                 .as_ref()
-                .map_or(i128::MAX, sdk::time::to_nanos),
+                .map_or(i128::MAX, |time| unix_nanos(time.seconds, time.nanos)),
             entry.unbonding_on_hold_ref_count,
         )
     }) {

@@ -1,7 +1,7 @@
 //! Canonical SDK coin and message encodings shared by queries and replay.
 
 use anyhow::{Result, ensure};
-use math::Int;
+use cosmos_sdk_math::Int;
 use prost::Message;
 
 pub(crate) fn decode<M: Message + Default>(bytes: &[u8]) -> Result<M> {

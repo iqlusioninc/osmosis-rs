@@ -9,10 +9,11 @@ in P2P consensus or operate as a validator.
 
 The SDK version is the Osmosis fork at `v0.50.14-v30-osmo`. Shared
 [cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs) crates
-supply the integer scanner, denomination rules, store keys, bank index
-updates, commitment proofs and missed-vote layout. Coin validation uses the Go 1.26 Unicode
-15.0 tables selected for Osmosis v33. The 18- and 36-place fixed-point calculations share the same
-half-even rounding operation.
+supply integer and fixed-point arithmetic, delegation exchange rates, reward
+allocation, denomination rules, store keys, bank index updates, commitment
+proofs and missed-vote accounting. Coin validation uses the Go 1.26 Unicode
+15.0 tables selected for Osmosis v33. Both 18- and 36-place fixed-point
+calculations use the same half-even rounding operation.
 Osmosis selects the vote position relative to the bonding height and
 leaves the stored offset unchanged.
 
@@ -159,7 +160,7 @@ Reusing a pool would require simulating its changed state.
 
 ## Restore a snapshot and query it offline
 
-Use an unpacked Cosmos SDK format-3 snapshot for the same height as your
+Use a Cosmos SDK format-3 snapshot for the same height as your
 trusted header. A dump contains a protobuf file named `_snapshot` and
 numbered chunks beginning at `0`. A provider's archive of a Go node home
 contains a different database format. For a stopped local Go node that
@@ -168,12 +169,14 @@ retains height H, export the state with the matching version of osmosisd.
 ```sh
 osmosisd snapshots export --height "$HEIGHT"
 osmosisd snapshots dump "$HEIGHT" 3 --output snapshot.tar.gz
-mkdir snapshot
-tar -xzf snapshot.tar.gz -C snapshot
-osmo restore --snapshot snapshot --output osmosis-state
+osmo restore --snapshot snapshot.tar.gz --output osmosis-state
 ./target/debug/osmosis-rs --state osmosis-state stores
 ./target/debug/osmosis-rs --state osmosis-state pool --id 1136
 ```
+
+Pass the original archive from the dump command or its unpacked directory.
+For an archive, allow temporary disk space for the numbered chunks beside
+the new database. Restore removes these files when the import ends.
 
 The restore command verifies the header at H + 1 over HTTPS. It streams the
 snapshot into a private directory beside the requested output, checks
@@ -307,6 +310,17 @@ before paying the non-native fee collector in the original denomination.
 Epoch conversion is outside this path.
 Replay supports direct signatures and legacy Amino signatures for
 withdrawals, single-route exact-input swaps and ICS-20 transfers.
+The application uses the same `Int` and `LegacyDec` types as the bank
+and reward keepers through `cosmos-sdk-math`. The SDK slashing rules use
+the validator's start height to select a missed-vote bit. Unchanged votes
+leave the bitmap and signing record untouched.
+
+Osmosis pays validator rewards every 50 blocks. The shared
+`cosmos-sdk-coins` crate handles power shares, commissions and changes
+in delegation stake after slashing. The staking queues and downtime
+detector use the shared UTC key encoding with nine fractional digits.
+These paths no longer depend on Celestia's full SDK crate.
+
 The shared `cosmos-sdk-signing` crate writes the outer sign document.
 Osmosis supplies its registered message names and canonical JSON values. The signed
 two-hop swap from block 79,255,089 checks the Amino name, memo and

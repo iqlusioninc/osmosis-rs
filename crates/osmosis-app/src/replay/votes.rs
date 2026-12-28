@@ -2,9 +2,9 @@
 
 use anyhow::{Context as _, Result, ensure};
 use bech32::{FromBase32 as _, Variant};
-use cosmos_sdk_slashing::{CHUNK_BITS, Chunk, MissedBlocks};
+use cosmos_sdk_math::LegacyDec;
+use cosmos_sdk_slashing::{Chunk, MissedBlocks, SigningWindow};
 use ctypes::{BLOCK_ID_FLAG_ABSENT, BLOCK_ID_FLAG_COMMIT, BLOCK_ID_FLAG_NIL, Block, ValidatorSet};
-use math::LegacyDec;
 use osmosis_state::{Changes, Store};
 use prost::Message;
 
@@ -39,7 +39,7 @@ struct SigningInfo {
 
 struct Limits {
     window: i64,
-    max_missed: i64,
+    min_signed: i64,
 }
 
 impl Limits {
@@ -57,7 +57,7 @@ impl Limits {
         let required = minimum.checked_mul_int64(p.window)?.round_int64()?;
         Ok(Self {
             window: p.window,
-            max_missed: p.window - required,
+            min_signed: required,
         })
     }
 }
@@ -135,7 +135,6 @@ fn update(
     );
     // Osmosis indexes by height relative to bonding, without incrementing
     // the legacy IndexOffset field each block.
-    let age = height - info.start;
     let vote = MISSED
         .position(limits.window, height, info.start, info.offset)
         .context("invalid signing window")?;
@@ -147,22 +146,28 @@ fn update(
         .transpose()
         .context("malformed vote bitmap")?
         .unwrap_or_default();
-    let bit = usize::try_from(vote.index % CHUNK_BITS)?;
-    if bitmap.set(bit, absent)? {
-        info.offset = vote.next_offset;
-        info.missed = info
-            .missed
-            .checked_add(if absent { 1 } else { -1 })
-            .context("missed votes overflow")?;
-        ensure!(
-            (0..=limits.window).contains(&info.missed),
-            "inconsistent missed vote counter"
-        );
+    let update = MISSED.record_bitmap(&mut bitmap, vote.index, info.missed, absent)?;
+    ensure!(
+        (0..=limits.window).contains(&update.counter),
+        "inconsistent missed vote counter"
+    );
+    if update.write_vote {
         changes.set(STORE, chunk, bitmap.encode());
+    }
+    if update.write_signing_info {
+        info.offset = vote.next_offset;
+        info.missed = update.counter;
         changes.set(STORE, key, info.encode_to_vec());
     }
+    let signing = SigningWindow {
+        start_height: info.start,
+        size: limits.window,
+        min_signed: limits.min_signed,
+    };
     ensure!(
-        age <= limits.window || info.missed <= limits.max_missed,
+        signing
+            .distribution_height(height, update.counter)
+            .is_none(),
         "downtime jailing unsupported"
     );
     Ok(())
@@ -180,6 +185,59 @@ mod tests {
         let address = [0x42; 20];
         let expected = [&[0x10, 20][..], &address, &1i64.to_le_bytes()].concat();
         assert_eq!(MISSED.key(&address, vote.index)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn unchanged_votes_skip_both_writes_and_keep_index_offset() -> Result<()> {
+        use bech32::ToBase32 as _;
+        struct Votes {
+            key: Vec<u8>,
+            info: SigningInfo,
+            chunk: Vec<u8>,
+        }
+
+        impl Store for Votes {
+            fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+                ensure!(store == STORE, "unexpected store");
+                if key == self.key {
+                    return Ok(Some(self.info.encode_to_vec()));
+                }
+                ensure!(key == self.chunk, "unexpected chunk");
+                Ok(None)
+            }
+        }
+
+        let address = [0x42; 20];
+        let state = Votes {
+            key: [&[1, 20][..], &address].concat(),
+            info: SigningInfo {
+                address: bech32::encode("osmovalcons", address.to_base32(), Variant::Bech32)?,
+                start: 100,
+                offset: 7,
+                ..Default::default()
+            },
+            chunk: MISSED.key(&address, 1025)?,
+        };
+        let limits = Limits {
+            window: 2000,
+            min_signed: 1000,
+        };
+        let mut changes = Changes::default();
+        update(&state, &mut changes, &limits, 3125, &address, false)?;
+        assert_eq!(changes.iter().count(), 0);
+        update(&state, &mut changes, &limits, 3125, &address, true)?;
+        assert_eq!(changes.iter().count(), 2);
+        let next = changes
+            .get(&state, STORE, &state.key)?
+            .context("no signing info")?;
+        let info = SigningInfo::decode(next.as_slice())?;
+        assert_eq!(info.missed, 1);
+        assert_eq!(info.offset, 7);
+        let bitmap = changes
+            .get(&state, STORE, &state.chunk)?
+            .context("no bitmap")?;
+        assert!(Chunk::from_canonical(&bitmap)?.get(1)?);
         Ok(())
     }
 

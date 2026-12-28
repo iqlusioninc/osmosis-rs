@@ -3,6 +3,7 @@
 //! height and period. Read it from the same parent as the delegation.
 
 use anyhow::{Context as _, Result, ensure};
+use celestia_proto::cosmos::base::v1beta1::Coin;
 use celestia_proto::cosmos::{
     distribution::v1beta1::{
         DelegatorStartingInfo, FeePool, MsgWithdrawDelegatorReward,
@@ -11,13 +12,13 @@ use celestia_proto::cosmos::{
     },
     staking::v1beta1::{Delegation, Validator},
 };
+use cosmos_sdk_coins::{self as coins, DecCoin, distribution, staking::ExchangeRate};
+use cosmos_sdk_math::{Int, LegacyDec};
 use cosmos_sdk_store::{address_key, distribution as keys, length_prefixed, staking};
-use math::{Int, LegacyDec};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
-use sdk::{coins::Coin, dec_coins::DecCoins};
 
-use super::{STORE, fraction};
+use super::{STORE, accrue, fraction, from_proto, subtract, to_proto};
 use crate::replay::staking::operator;
 use crate::replay::{amount, balances, decode, read, tx};
 
@@ -33,10 +34,10 @@ fn historical(val: &[u8], period: u64) -> Result<Vec<u8>> {
     Ok(keys::historical(&length_prefixed(val)?, period))
 }
 
-fn ratio(store: &impl Store, val: &[u8], period: u64) -> Result<DecCoins> {
+fn ratio(store: &impl Store, val: &[u8], period: u64) -> Result<Vec<DecCoin>> {
     let history: ValidatorHistoricalRewards =
         decode(&read(store, STORE, &historical(val, period)?)?)?;
-    Ok(DecCoins::from_proto(&history.cumulative_reward_ratio)?)
+    from_proto(&history.cumulative_reward_ratio)
 }
 
 fn release(store: &impl Store, changes: &mut Changes, val: &[u8], period: u64) -> Result<()> {
@@ -59,7 +60,7 @@ fn release(store: &impl Store, changes: &mut Changes, val: &[u8], period: u64) -
 
 struct Period {
     number: u64,
-    ratio: DecCoins,
+    ratio: Vec<DecCoin>,
 }
 
 // Close the current period before calculating the delegator's share. The
@@ -76,11 +77,11 @@ fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) ->
         "withdrawal from empty validator unsupported"
     );
     let increase =
-        DecCoins::from_proto(&current.rewards)?.quo_dec_truncate(&LegacyDec::from_int(tokens))?;
-    let sum = ratio(store, val, previous)?.add(&increase)?;
+        coins::quo_truncate(&from_proto(&current.rewards)?, &LegacyDec::from_int(tokens))?;
+    let sum = coins::add(&ratio(store, val, previous)?, &increase)?;
     release(store, changes, val, previous)?;
     let history = ValidatorHistoricalRewards {
-        cumulative_reward_ratio: sum.to_proto(),
+        cumulative_reward_ratio: to_proto(&sum),
         reference_count: 2,
     };
     changes.set(
@@ -102,13 +103,8 @@ fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) ->
     })
 }
 
-fn between(start: &DecCoins, end: &DecCoins, stake: &LegacyDec) -> Result<DecCoins> {
-    let (delta, negative) = end.safe_sub(start)?;
-    ensure!(
-        !negative && !stake.is_negative(),
-        "negative reward or stake"
-    );
-    Ok(delta.mul_dec_truncate(stake)?)
+fn between(start: &[DecCoin], end: &[DecCoin], stake: &LegacyDec) -> Result<Vec<DecCoin>> {
+    distribution::between(start, end, stake)?.context("negative reward or stake")
 }
 
 fn earned(
@@ -118,18 +114,18 @@ fn earned(
     end: &Period,
     current_stake: &LegacyDec,
     height: u64,
-) -> Result<DecCoins> {
+) -> Result<Vec<DecCoin>> {
     ensure!(
         start.height <= height && start.previous_period < end.number,
         "invalid reward interval"
     );
     if start.height == height {
-        return Ok(DecCoins::new());
+        return Ok(Vec::<DecCoin>::new());
     }
     let mut stake = LegacyDec::unmarshal(start.stake.as_bytes())?;
     let mut period = start.previous_period;
     let mut prior = ratio(store, val, period)?;
-    let mut total = DecCoins::new();
+    let mut total = Vec::<DecCoin>::new();
     let prefix = key(keys::SLASH_EVENT, val)?;
     let mut seek = keys::slash_height(&length_prefixed(val)?, start.height);
     for count in 0..=MAX_SLASH_EVENTS {
@@ -157,25 +153,16 @@ fn earned(
         if event.validator_period > period {
             period = event.validator_period;
             let next = ratio(store, val, period)?;
-            total = total.add(&between(&prior, &next, &stake)?)?;
-            stake = stake.checked_mul_truncate(
-                &LegacyDec::one().checked_sub(&fraction(&event.fraction)?)?,
-            )?;
+            total = coins::add(&total, &between(&prior, &next, &stake)?)?;
+            stake = distribution::after_slash(&stake, &fraction(&event.fraction)?)?;
             prior = next;
         }
         seek = leaf.key;
         seek.push(0);
     }
-    // The SDK permits at most three 10^-18 units of accumulated rounding.
-    if stake > *current_stake {
-        let margin = LegacyDec::smallest().checked_mul_int64(3)?;
-        ensure!(
-            stake <= current_stake.checked_add(&margin)?,
-            "delegation stake mismatch"
-        );
-        stake = current_stake.clone();
-    }
-    Ok(total.add(&between(&prior, &end.ratio, &stake)?)?)
+    let stake = distribution::reconcile_stake(stake, current_stake)?
+        .context("delegation stake mismatch")?;
+    Ok(coins::add(&total, &between(&prior, &end.ratio, &stake)?)?)
 }
 
 fn pay(
@@ -183,46 +170,48 @@ fn pay(
     changes: &mut Changes,
     val: &[u8],
     delegator: &[u8],
-    earned: &DecCoins,
+    earned: &[DecCoin],
 ) -> Result<Vec<u8>> {
     let k = key(keys::OUTSTANDING_REWARDS, val)?;
     let mut outstanding: ValidatorOutstandingRewards = decode(&read(store, STORE, &k)?)?;
-    let total = DecCoins::from_proto(&outstanding.rewards)?;
-    let rewards = earned.intersect(&total);
-    let (mut paid, remainder) = rewards.truncate_decimal()?;
+    let total = from_proto(&outstanding.rewards)?;
+    let rewards = coins::intersect(earned, &total);
+    let (mut paid, remainder) =
+        coins::truncate(&rewards, |denom, amount| (denom.to_owned(), amount))?;
     if !paid.is_empty() {
         let address = store.get(STORE, &key(keys::WITHDRAW_ADDR, delegator)?)?;
         let recipient = address.as_deref().unwrap_or(delegator);
         if recipient != delegator {
             tx::existing_recipient(store, recipient)?;
         }
-        for coin in paid.iter() {
-            ensure!(
-                coin.denom == "uosmo",
-                "non-native reward transfer unsupported"
-            );
+        for (denom, amount) in &paid {
+            ensure!(denom == "uosmo", "non-native reward transfer unsupported");
             balances::transfer(
                 store,
                 changes,
                 &balances::module(STORE),
                 recipient,
-                &coin.denom,
-                &coin.amount,
+                denom,
+                amount,
             )?;
         }
     } else {
         // The SDK response retains the zero coin even with no bank send.
-        paid.0.push(Coin::new("uosmo", 0));
+        paid.push(("uosmo".to_owned(), Int::zero()));
     }
-    outstanding.rewards = total.sub(&rewards)?.to_proto();
+    outstanding.rewards = to_proto(&subtract(&total, &rewards)?);
     changes.set(STORE, k, outstanding.encode_to_vec());
     let mut pool: FeePool = decode(&read(store, STORE, &[0])?)?;
-    pool.community_pool = DecCoins::from_proto(&pool.community_pool)?
-        .add(&remainder)?
-        .to_proto();
+    pool.community_pool = accrue(&pool.community_pool, &remainder)?;
     changes.set(STORE, vec![0], pool.encode_to_vec());
     Ok(MsgWithdrawDelegatorRewardResponse {
-        amount: paid.to_proto(),
+        amount: paid
+            .into_iter()
+            .map(|(denom, amount)| Coin {
+                denom,
+                amount: amount.to_string(),
+            })
+            .collect(),
     }
     .encode_to_vec())
 }
@@ -259,8 +248,11 @@ pub(in crate::replay) fn apply(
         shares.is_positive() && shares <= supply,
         "invalid delegation shares"
     );
-    let numerator = shares.checked_mul_int(&tokens)?;
-    let current_stake = numerator.checked_quo(&supply)?;
+    let rate = ExchangeRate {
+        tokens: &tokens,
+        shares: &supply,
+    };
+    let current_stake = rate.tokens_from_shares(&shares)?;
     let starting_key = keys::starting_info(&length_prefixed(&val)?, &length_prefixed(del)?);
     let start: DelegatorStartingInfo = decode(&read(store, STORE, &starting_key)?)?;
     let end = close(store, changes, &val, &tokens)?;
@@ -269,7 +261,10 @@ pub(in crate::replay) fn apply(
     release(store, changes, &val, start.previous_period)?;
     let next = DelegatorStartingInfo {
         previous_period: end.number,
-        stake: String::from_utf8(numerator.checked_quo_truncate(&supply)?.marshal())?,
+        stake: rate
+            .tokens_from_shares_truncated(&shares)?
+            .as_scaled()
+            .to_string(),
         height,
     };
     changes.set(STORE, starting_key, next.encode_to_vec());
@@ -280,11 +275,10 @@ pub(in crate::replay) fn apply(
 mod tests {
     use super::*;
     use osmosis_state::{Leaf, Neighbors};
-    use sdk::dec_coins::DecCoin;
 
     struct Periods;
-    fn rewards(n: i64) -> DecCoins {
-        DecCoins(vec![DecCoin::new("uosmo", LegacyDec::new(n))])
+    fn rewards(n: i64) -> Vec<DecCoin> {
+        vec![DecCoin::new("uosmo", LegacyDec::new(n))]
     }
 
     impl Store for Periods {
@@ -294,7 +288,7 @@ mod tests {
                 if k == historical(&[7; 20], i)? {
                     return Ok(Some(
                         ValidatorHistoricalRewards {
-                            cumulative_reward_ratio: rewards(i64::try_from(i)?).to_proto(),
+                            cumulative_reward_ratio: to_proto(&rewards(i64::try_from(i)?)),
                             reference_count: 2,
                         }
                         .encode_to_vec(),
@@ -337,7 +331,7 @@ mod tests {
         // 10 * (2 - 1) before the slash, then 5 * (4 - 2).
         assert_eq!(calculate(LegacyDec::new(5), 50)?, rewards(20));
         assert!(calculate(LegacyDec::new(4), 50).is_err());
-        assert_eq!(calculate(LegacyDec::new(10), 40)?, DecCoins::new());
+        assert_eq!(calculate(LegacyDec::new(10), 40)?, Vec::<DecCoin>::new());
         Ok(())
     }
 
