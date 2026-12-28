@@ -259,8 +259,8 @@ pub(super) fn endpoint(
 
 // The send hook looks for a top-level callback only. Retain the original
 // memo bytes for remote contracts, including their whitespace and key order.
-fn local_callback(memo: &str) -> Result<Option<Callback>> {
-    ensure!(memo.len() <= 4 << 10, "transfer memo outside replay limit");
+fn local_callback(receiver: &str, memo: &str) -> Result<Option<Callback>> {
+    transfer::validate_destination(receiver.as_bytes(), memo.as_bytes())?;
     if !memo.trim_start().starts_with('{') {
         return Ok(None);
     }
@@ -289,7 +289,7 @@ fn sender_and_memo(
         height.revision_height != 0 || (height.revision_number == 0 && msg.timeout_timestamp != 0),
         "missing or invalid transfer timeout"
     );
-    let Some(hook) = local_callback(&msg.memo)? else {
+    let Some(hook) = local_callback(&msg.receiver, &msg.memo)? else {
         return Ok((owner, None));
     };
     ensure!(hook.ibc_callback == signer, "expected sender callback");
@@ -471,13 +471,13 @@ mod tests {
     #[test]
     fn callback_leaves_orbiter_instructions_for_the_remote_chain() -> Result<()> {
         let memo = r#"{"orbiter":{"pre_actions":[],"forwarding":{"attributes":{"destination_domain":3}}},"ibc_callback":"sender"}"#;
-        let callback = local_callback(memo)?.context("missing callback")?;
+        let callback = local_callback("dest", memo)?.context("missing callback")?;
         assert_eq!(callback.ibc_callback, "sender");
         assert_eq!(
             callback.remote_memo()?,
             r#"{"orbiter":{"forwarding":{"attributes":{"destination_domain":3}},"pre_actions":[]}}"#
         );
-        assert!(local_callback(r#"{"ibc_callback":"sender","orbiter":null}"#).is_err());
+        assert!(local_callback("dest", r#"{"ibc_callback":"sender","orbiter":null}"#).is_err());
         Ok(())
     }
 
@@ -489,7 +489,7 @@ mod tests {
             r#"{"ibc_callback":"a","destination_chain":"base","destination_address":"b","payload":[256],"fee":{"amount":"1","recipient":"c"},"type":2}"#,
             r#"{"ibc_callback":"a","destination_chain":"base","destination_address":"b","payload":[3],"fee":{"amount":"1","recipient":"c"},"type":1}"#,
         ] {
-            let result = local_callback(memo)
+            let result = local_callback("dest", memo)
                 .and_then(|hook| hook.context("expected callback")?.remote_memo());
             assert!(result.is_err(), "unexpectedly accepted {memo}");
         }
@@ -497,13 +497,21 @@ mod tests {
 
     #[test]
     fn remote_instructions_cannot_hide_a_local_callback() -> Result<()> {
-        assert!(local_callback("remote").is_ok_and(|v| v.is_none()));
-        assert!(local_callback(r#"{"wasm":{"msg":{"ibc_callback":"nested"}}}"#)?.is_none());
-        assert!(local_callback(r#"{"ibc_callback":null}"#).is_err());
-        assert!(local_callback(r#"{"ibc_callback":"local","wasm":{}}"#).is_err());
-        assert!(local_callback(r#"{"ibc_callback":"a","ibc_callback":"b"}"#).is_err());
-        assert!(local_callback(r#"{"ibc_callback":"local"}"#)?.is_some());
-        assert!(local_callback(&"x".repeat(4097)).is_err());
+        assert!(local_callback("dest", "remote").is_ok_and(|v| v.is_none()));
+        assert!(local_callback("dest", r#"{"wasm":{"msg":{"ibc_callback":"nested"}}}"#)?.is_none());
+        assert!(local_callback("dest", r#"{"ibc_callback":null}"#).is_err());
+        assert!(local_callback("dest", r#"{"ibc_callback":"local","wasm":{}}"#).is_err());
+        assert!(local_callback("dest", r#"{"ibc_callback":"a","ibc_callback":"b"}"#).is_err());
+        assert!(local_callback("dest", r#"{"ibc_callback":"local"}"#)?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_hook_enforces_the_ics20_limit_in_bytes() -> Result<()> {
+        let mut memo = "é".repeat(16_384);
+        assert!(local_callback("dest", &memo)?.is_none());
+        memo.push('x');
+        assert!(local_callback("dest", &memo).is_err());
         Ok(())
     }
 }
