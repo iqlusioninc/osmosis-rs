@@ -241,14 +241,20 @@ pub(super) fn authenticate(
     Ok(admission.tx)
 }
 
-fn admit(
-    store: &impl OrderedStore,
-    header: &Header,
-    bytes: &[u8],
-    index: u32,
-    changes: &mut Changes,
-    #[cfg(feature = "wasm")] mut vm: Option<&mut crate::wasm::Runtime<'_>>,
-) -> Result<Admission> {
+// Inspecting the signer for an auction never substitutes for ordinary
+// admission. Each transaction still verifies its signature and sequence.
+struct Envelope {
+    raw: Raw,
+    body: Body,
+    public: Any,
+    pubkey: PublicKey,
+    address: Vec<u8>,
+    sequence: u64,
+    mode: Vec<u8>,
+    fee: Option<Fee>,
+}
+
+fn envelope(bytes: &[u8], height: i64) -> Result<Envelope> {
     ensure!(
         bytes.len() <= MAX_TX_BYTES,
         "transaction outside replay size limit"
@@ -261,33 +267,59 @@ fn admit(
         "expected one to eight messages"
     );
     ensure!(
-        body.timeout == 0 || body.timeout >= u64::try_from(header.height)?,
+        body.timeout == 0 || body.timeout >= u64::try_from(height)?,
         "transaction expired"
     );
+    let [signer]: [Signer; 1] = auth
+        .signers
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("expected one signer and signature"))?;
     ensure!(
-        auth.signers.len() == 1 && raw.signatures.len() == 1,
+        raw.signatures.len() == 1,
         "expected one signer and signature"
     );
-    let signer = &auth.signers[0];
-
-    let public = signer.public_key.as_ref().context("missing signer key")?;
+    let public = signer.public_key.context("missing signer key")?;
     ensure!(public.type_url == SECP256K1, "unsupported public key");
     let key: Vec<u8> = decode(&public.value)?;
     let pubkey = PublicKey::from_byte_array_compressed(key.as_slice().try_into()?)?;
     let address = Ripemd160::digest(Sha256::digest(&key)).to_vec();
+    Ok(Envelope {
+        raw,
+        body,
+        public,
+        pubkey,
+        address,
+        sequence: signer.sequence,
+        mode: signer.mode,
+        fee: auth.fee,
+    })
+}
+
+fn admit(
+    store: &impl OrderedStore,
+    header: &Header,
+    bytes: &[u8],
+    index: u32,
+    changes: &mut Changes,
+    #[cfg(feature = "wasm")] mut vm: Option<&mut crate::wasm::Runtime<'_>>,
+) -> Result<Admission> {
+    let Envelope {
+        raw,
+        body,
+        public,
+        pubkey,
+        address,
+        sequence,
+        mode,
+        fee,
+    } = envelope(bytes, header.height)?;
     let mut account = base_account(store, &address)?;
-    ensure!(
-        account.sequence == signer.sequence,
-        "account sequence mismatch"
-    );
+    ensure!(account.sequence == sequence, "account sequence mismatch");
     #[cfg(feature = "wasm")]
     let selected = smart::select(store, &body, &account)?;
     #[cfg(feature = "wasm")]
     let pubkey = if let Some(authority) = &selected {
-        ensure!(
-            signer.mode == DIRECT,
-            "smart account requires direct signing"
-        );
+        ensure!(mode == DIRECT, "smart account requires direct signing");
         ensure!(
             account.public_key.is_some(),
             "smart account requires an existing key"
@@ -297,12 +329,12 @@ fn admit(
         pubkey
     };
     if let Some(existing) = &account.public_key {
-        ensure!(existing == public, "account key mismatch");
+        ensure!(existing == &public, "account key mismatch");
     } else {
-        account.public_key = Some(public.clone());
+        account.public_key = Some(public);
     }
-    let fee = auth.fee.context("missing fee")?;
-    let (sign_bytes, invalid) = match signer.mode.as_slice() {
+    let fee = fee.context("missing fee")?;
+    let (sign_bytes, invalid) = match mode.as_slice() {
         DIRECT => (
             cosmos_sdk_signing::Direct {
                 body: &raw.body,

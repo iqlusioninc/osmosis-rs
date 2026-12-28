@@ -357,13 +357,18 @@ prunes at most one expired consensus state. Offline examples cover clients
 for Gitopia, Lumera and XRPL EVM. The Wasm feature adds the packet paths
 described below. Misbehaviour and client upgrades are outside this subset.
 
-For the auction lane, the first transaction may be a direct bid for one
-transaction with the same timeout at this height. Replay checks the bundle
-bytes against the next transaction, reads the reserve and escrow address
-from the auction store and transfers the bid in ante. The next transaction
-still runs once through normal replay. Nonzero proposer fees, transfer
-hooks and larger bundles are unsupported. The example at 79,256,286
-checks the escrow transfer and response against the next signed header.
+For the auction lane, a leading bid may bundle one or more single-signer
+transactions up to the on-chain limit. Replay checks their exact bytes and
+order against the block. When front-running protection is enabled, one
+outside signer may precede the bidder. Once the bidder appears, every
+remaining transaction must be theirs. Only the bidder's transactions must
+share the bid's expiry at this height. Replay transfers the bid in ante
+and runs each bundled transaction once during ordinary block execution.
+Nonzero proposer fees and transfer hooks are unsupported.
+
+The examples at 79,256,286 and 79,257,799 check the escrow transfers and
+responses against signed headers. The latter includes a third-party swap
+followed by three transactions from the bidder.
 
 Replay supports empty blocks and up to 64
 single-signer transactions of at most 128 KiB each. Each transaction must
@@ -805,6 +810,7 @@ python3 scripts/record_delegate.py https://rpc.osmosis.zone
 python3 scripts/record_multisend.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_twap.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_auction.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_bundle.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_smart.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_registration.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_spread.py https://osmosis-rpc.polkachu.com

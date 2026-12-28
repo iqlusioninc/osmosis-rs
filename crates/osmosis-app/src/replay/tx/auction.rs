@@ -7,7 +7,7 @@ use ctypes::Block;
 use osmosis_state::{Changes, Store};
 use prost::Message;
 
-use super::{Authenticated, Body, Coin, Raw, amount, balances, decode, existing_recipient, read};
+use super::{Authenticated, Coin, amount, balances, decode, envelope, existing_recipient, read};
 
 pub(crate) const BID: &str = "/sdk.auction.v1.MsgAuctionBid";
 
@@ -37,39 +37,46 @@ struct Params {
     proposer_fee: Vec<u8>,
 }
 
-fn timed_body(bytes: &[u8], height: i64) -> Result<Body> {
+fn validate_bundle(block: &Block, bid: &Bid, params: &Params) -> Result<()> {
+    let count = bid.transactions.len();
     ensure!(
-        bytes.len() <= super::MAX_TX_BYTES,
-        "oversized auction transaction"
+        count > 0 && u32::try_from(count)? <= params.max_bundle,
+        "invalid auction bundle size"
     );
-    let raw: Raw = decode(bytes)?;
-    let body: Body = decode(&raw.body)?;
+    let txs = block
+        .data
+        .txs
+        .get(..=count)
+        .context("missing bundled transaction")?;
+    let height = block.header.height;
+    let timeout = envelope(&txs[0].0, height)?.body.timeout;
     ensure!(
-        body.timeout == u64::try_from(height)?,
+        timeout == u64::try_from(height)?,
         "unexpected auction timeout"
     );
-    Ok(body)
-}
-
-fn validate_bundle(block: &Block, bid: &Bid) -> Result<()> {
-    // For one bundled transaction there is no split sequence of signers.
-    // Require the same expiry even for a different signer. The ordinary
-    // transaction loop authenticates the bundle and executes it once.
-    let [expected] = bid.transactions.as_slice() else {
-        anyhow::bail!("expected one bundled transaction");
-    };
-    let txs = &block.data.txs;
-    let next = txs.get(1).context("missing bundled transaction")?;
-    ensure!(
-        &next.0 == expected,
-        "bundle does not match the next transaction"
-    );
-    timed_body(&txs[0].0, block.header.height)?;
-    let body = timed_body(expected, block.header.height)?;
-    ensure!(
-        !body.messages.iter().any(|m| m.type_url == BID),
-        "nested auction bid"
-    );
+    let bidder = balances::address(&bid.bidder)?;
+    let mut previous = None;
+    for (entry, expected) in txs[1..].iter().zip(&bid.transactions) {
+        ensure!(&entry.0 == expected, "bundle does not match block order");
+        let tx = envelope(expected, height)?;
+        ensure!(
+            !tx.body.messages.iter().any(|m| m.type_url == BID),
+            "nested auction bid"
+        );
+        if tx.address == bidder {
+            ensure!(
+                tx.body.timeout == timeout,
+                "bidder transaction timeout mismatch"
+            );
+        } else if params.front_running_protection
+            && let Some(signer) = &previous
+        {
+            // With one signer per tx, the intersection in ValidateAuctionBundle
+            // can change only once, from the original signer to the bidder.
+            ensure!(signer == &tx.address, "outside signer after signer change");
+        }
+        previous = Some(tx.address);
+    }
     Ok(())
 }
 
@@ -80,7 +87,6 @@ fn extract(
     params: &Params,
     changes: &mut Changes,
 ) -> Result<()> {
-    ensure!(params.max_bundle >= 1, "auction bundles disabled");
     ensure!(
         params.proposer_fee == b"0",
         "auction proposer reward unsupported"
@@ -130,9 +136,9 @@ pub(super) fn apply(
     );
     let bid: Bid = decode(&message.value)?;
     ensure!(bid.bidder == tx.sender, "auction signer mismatch");
-    validate_bundle(block, &bid)?;
     // FinalizeBlock has no mempool highest bid to increment.
     let params: Params = decode(&read(store, "auction", &[1])?)?;
+    validate_bundle(block, &bid, &params)?;
     extract(store, tx, &bid.coin, &params, changes)
 }
 
