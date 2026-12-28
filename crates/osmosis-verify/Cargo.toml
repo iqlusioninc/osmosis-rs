@@ -21,6 +21,7 @@ ctypes.workspace = true
 osmosis-state.workspace = true
 
 [dev-dependencies]
+cosmos-sdk-store.workspace = true
 base64.workspace = true
 hex.workspace = true
 kvdb.workspace = true
