@@ -220,20 +220,46 @@ impl Split {
         Ok(())
     }
 
-    fn check_limit(&self, kind: Kind, total: &Int) -> Result<()> {
+    fn check_limit(&self, kind: Kind, total: &Int, minimum: MinimumOutput) -> Result<()> {
         let limit = amount(&self.limit)?;
         match kind {
-            Kind::ExactIn => ensure!(total >= &limit, MinimumOutput),
+            Kind::ExactIn => ensure!(total >= &limit, minimum),
             Kind::ExactOut => ensure!(total <= &limit, "maximum input exceeded"),
         }
         Ok(())
     }
 }
 
-/// A fully priced swap failed its signed minimum. This is the only
-/// failure the replay engine currently turns into a GAMM error receipt.
-#[derive(Debug)]
-pub(super) struct MinimumOutput;
+/// The last pool enforces a single route's minimum. A split route
+/// checks its aggregate in x/poolmanager, even for just one path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MinimumOutput {
+    Concentrated,
+    Gamm,
+    Split,
+    #[cfg(feature = "wasm")]
+    UncheckedReturn,
+}
+
+impl MinimumOutput {
+    pub(super) fn native(quote: &Estimate) -> Self {
+        match quote {
+            Estimate::Concentrated(_) => Self::Concentrated,
+            Estimate::Balancer(_) | Estimate::Stableswap(_) => Self::Gamm,
+        }
+    }
+
+    pub(super) fn code(self) -> Option<u32> {
+        match self {
+            // ErrLimitMinAmount is registered with the SDK. The CL and
+            // poolmanager price protection errors are ordinary Go errors.
+            Self::Gamm => Some(7),
+            Self::Concentrated | Self::Split => Some(1),
+            #[cfg(feature = "wasm")]
+            Self::UncheckedReturn => None,
+        }
+    }
+}
 
 impl std::fmt::Display for MinimumOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -274,7 +300,6 @@ pub(super) struct ContractOutput<'a> {
 /// delegated grant before reading the pool or any balances.
 pub(super) struct Trade {
     trade: Split,
-    #[cfg(feature = "wasm")]
     split_input: bool,
     kind: Kind,
     address: Vec<u8>,
@@ -326,12 +351,12 @@ impl ContractInput {
                     &one
                 };
                 value = execute(denom, leg, &value, limit)?;
-                ensure!(&value >= limit, MinimumOutput);
+                ensure!(&value >= limit, MinimumOutput::UncheckedReturn);
                 denom = &leg.hop.token_out;
             }
             total = total.checked_add(&value)?;
         }
-        ensure!(total >= self.minimum, MinimumOutput);
+        ensure!(total >= self.minimum, MinimumOutput::Split);
         Ok(total.marshal().encode_to_vec())
     }
 }
@@ -354,7 +379,6 @@ impl Trade {
         check(&trade.sender, &address)?;
         Ok(Self {
             trade,
-            #[cfg(feature = "wasm")]
             split_input: url == SPLIT_IN,
             kind,
             address,
@@ -463,6 +487,7 @@ impl Trade {
         self.check_sender_fee(store)?;
         let mut total = Int::zero();
         let mut activity = Activity::default();
+        let mut minimum = MinimumOutput::Split;
         for path in &trade.paths {
             let (mut input, hops) = path.trading_order(&trade.denom, kind)?;
             // A path never visits a pool twice. Quote all distinct reserves
@@ -475,7 +500,13 @@ impl Trade {
                 kind,
             )?;
             let result = match kind {
-                Kind::ExactIn => quotes.last().context("no last hop")?.output(),
+                Kind::ExactIn => {
+                    let last = quotes.last().context("no last hop")?;
+                    if !self.split_input {
+                        minimum = MinimumOutput::native(last);
+                    }
+                    last.output()
+                }
                 Kind::ExactOut => &quotes.first().context("no first hop")?.input().gross,
             };
             total = total.checked_add(result)?;
@@ -497,7 +528,7 @@ impl Trade {
                 input = &hop.token_out;
             }
         }
-        trade.check_limit(kind, &total)?;
+        trade.check_limit(kind, &total, minimum)?;
         touched.prices.extend(activity.prices);
         touched.swaps.extend(activity.swaps);
         Ok(total.marshal().encode_to_vec())
@@ -851,7 +882,7 @@ mod tests {
         assert_eq!(visited, [3497, 1319, 3497, 3536]);
         assert_eq!(data, b"12".to_vec().encode_to_vec());
         let failed = trade(13).settle(|_, _, value, _| Ok(value.clone()));
-        assert!(failed.is_err_and(|e| e.is::<MinimumOutput>()));
+        assert!(failed.is_err_and(|e| e.downcast_ref() == Some(&MinimumOutput::Split)));
         Ok(())
     }
 
@@ -877,10 +908,10 @@ mod tests {
         assert_eq!(input, "uion");
         assert_eq!(hops[0].token_out, "uosmo");
         assert_eq!(hops[1].token_out, "uatom");
-        trade.check_limit(Kind::ExactOut, &Int::from_u64(25))?;
+        trade.check_limit(Kind::ExactOut, &Int::from_u64(25), MinimumOutput::Split)?;
         assert!(
             trade
-                .check_limit(Kind::ExactOut, &Int::from_u64(26))
+                .check_limit(Kind::ExactOut, &Int::from_u64(26), MinimumOutput::Split)
                 .is_err()
         );
         trade.paths[1].pools[0].denom = "uatom".into();

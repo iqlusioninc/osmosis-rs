@@ -355,10 +355,15 @@ account sequences and signatures, charges the transaction and taker fees,
 updates balances, pool state, spread rewards, tracked volume and TWAP, and
 applies a subset of the begin-block writes.
 
-At 79,255,119 a legacy GAMM exact-input transaction misses its signed
-minimum. For that specific failure in a single-message transaction, replay
-keeps the fee, account and sequence updates, drops the swap writes and
-checks code 1, gas wanted and the empty response against the signed results.
+For a single exact-input message, replay distinguishes a missed minimum
+in the final concentrated pool (code 1) from the GAMM limit error in a
+Balancer or Stableswap pool (code 7). A split route checks the aggregate
+minimum in poolmanager (code 1). Both swap message names use these rules.
+A supported generic grant can also dispatch a swap for another account.
+The fee and sequence update survive a failed delivery. Replay discards all
+message writes and checks the code, gas wanted and empty response against
+the signed results. Unknown failures still stop replay.
+
 With the `wasm` feature, replay also recognizes the failed voucher
 acknowledgement at 79,255,192. The callback address has no Wasm contract.
 The [hooks module](https://github.com/osmosis-labs/osmosis/blob/x/ibc-hooks/v0.0.22/x/ibc-hooks/wasm_hook.go)

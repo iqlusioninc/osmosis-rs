@@ -156,7 +156,7 @@ fn contract_swaps_use_the_active_sender_and_only_publish_successful_hops() -> Re
     let wrong = dispatch.message(other, message("1"), 1);
     assert!(wrong.is_err_and(|e| e.to_string().contains("signer mismatch")));
     let protected = dispatch.message(ADAPTER, message("867147"), 1);
-    assert!(protected.is_err_and(|e| e.is::<swaps::MinimumOutput>()));
+    assert!(protected.is_err_and(|e| e.downcast_ref() == Some(&swaps::MinimumOutput::Gamm)));
     assert_eq!(dispatch.changes.iter().count(), 1);
     assert!(dispatch.touched.prices.is_empty());
     assert!(dispatch.touched.swaps.is_empty());
@@ -319,6 +319,66 @@ fn reject_invalid_or_excessive_reply_attributes() -> Result<()> {
         let mut events = events::Events::default();
         events.start()?;
         assert!(events.call("execute", ADAPTER, &response).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_and_delegated_balancer_minimums_discard_every_hop() -> Result<()> {
+    use crate::replay::{Any, run_messages};
+    use celestia_proto::cosmos::authz::v1beta1::MsgExec;
+
+    let parent = Parent(serde_json::from_str(include_str!(
+        "../../../tests/fixtures/contract-route-79255110.json"
+    ))?);
+    let header = Header {
+        chain_id: "osmosis-1".to_owned(),
+        height: 79_255_111,
+        time: ctypes::Time::from_unix(1_798_380_096, 35_861_320),
+        ..Header::default()
+    };
+    let dir = tempfile::tempdir()?;
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let sender = bank::address(ADAPTER)?;
+    let mut key = bank::prefix(&sender)?;
+    key.extend_from_slice(INPUT.as_bytes());
+    let mut ante = Changes::default();
+    ante.set("bank", key, b"2777297".to_vec());
+    let CosmosMsg::Any(swap) = message("867147") else {
+        bail!("expected an SDK swap");
+    };
+    let delegated = MsgExec {
+        grantee: ADAPTER.into(),
+        msgs: vec![celestia_proto::any::Any {
+            type_url: swaps::EXACT_IN.into(),
+            value: swap.value.to_vec(),
+        }],
+    };
+    for (url, value) in [
+        (swaps::GAMM_EXACT_IN, swap.value.to_vec()),
+        (swaps::EXACT_IN, swap.value.to_vec()),
+        (EXEC, delegated.encode_to_vec()),
+    ] {
+        let tx = tx::Authenticated {
+            sender: ADAPTER.into(),
+            address: sender.clone(),
+            messages: vec![Any {
+                type_url: url.into(),
+                value,
+            }],
+            gas_wanted: 1_000_000,
+        };
+        let delivered = run_messages(&ante.overlay(&parent), &header, &tx, Some(&mut vm), 0)?;
+        assert_eq!(delivered.receipt.code, 7);
+        assert_eq!(delivered.receipt.gas_wanted, tx.gas_wanted);
+        assert!(delivered.receipt.data.is_empty());
+        assert_eq!(delivered.changes.iter().count(), 0);
+        assert!(delivered.touched.prices.is_empty());
+        assert!(delivered.touched.swaps.is_empty());
+        assert_eq!(
+            bank::balance(&ante.overlay(&parent), ADAPTER, INPUT)?,
+            Int::from_u64(2_777_297)
+        );
     }
     Ok(())
 }

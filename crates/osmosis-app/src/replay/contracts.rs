@@ -209,8 +209,15 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         for sub in response.messages {
             ensure!(sub.gas_limit.is_none(), "contract gas caps unsupported");
             let wants_reply = matches!(sub.reply_on, ReplyOn::Success | ReplyOn::Always);
-            // Replay only handles successful children. An error still
-            // rejects the whole candidate even for ReplyOn::Error.
+            // A failed child may be handled by the parent. Never turn
+            // it into a transaction receipt until the reply is modeled.
+            let child_error = |error: anyhow::Error| {
+                if matches!(sub.reply_on, ReplyOn::Always | ReplyOn::Error) {
+                    anyhow::anyhow!("contract error replies unsupported ({error:#})")
+                } else {
+                    error
+                }
+            };
             let reply = if let Some(msg) = ibc::parse(contract, &sub.msg)? {
                 ensure!(depth < MAX_DEPTH, "transfer exceeds contract call depth");
                 let sent = self.transfer(contract, &msg)?;
@@ -230,11 +237,14 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                     "reply to a different contract unsupported"
                 );
                 self.events.start()?;
-                let result = self.execute(contract, contract, funds, &msg, depth + 1)?;
+                let result = self
+                    .execute(contract, contract, funds, &msg, depth + 1)
+                    .map_err(child_error)?;
                 let events = self.events.finish();
                 Some(execute_reply(sub.id, sub.payload, result, events))
             } else {
-                self.message(contract, sub.msg, depth + 1)?;
+                self.message(contract, sub.msg, depth + 1)
+                    .map_err(child_error)?;
                 None
             };
             if let Some(reply) = reply {
@@ -395,6 +405,10 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                     &quote,
                     Kind::ExactIn,
                 )?;
+                ensure!(
+                    quote.output() >= limit,
+                    swaps::MinimumOutput::native(&quote)
+                );
                 self.events
                     .native(&state, sender, input, hop, &quote, &prices)?;
                 (prices, quote.output().clone())
