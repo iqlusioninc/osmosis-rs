@@ -7,7 +7,7 @@ use cosmos_sdk_signing::{Extensions, SignDoc, json_string};
 use serde_json::{Value, json};
 
 use super::{Body, Fee};
-use crate::replay::{Coin, amount, decode, rewards::withdraw::WITHDRAW, swaps};
+use crate::replay::{Coin, amount, decode, rewards::withdraw::WITHDRAW, send, swaps};
 
 #[cfg(feature = "wasm")]
 pub(in crate::replay) const EXECUTE: &str = "/cosmwasm.wasm.v1.MsgExecuteContract";
@@ -113,6 +113,17 @@ pub(super) fn sign_bytes(
                         "funds":coins(&exec.funds)?,
                         "msg":inline,
                         "sender":exec.sender,
+                    }
+                })
+            }
+            send::MSG_SEND => {
+                let msg: send::Send = decode(&entry.value)?;
+                json!({
+                    "type":"cosmos-sdk/MsgSend",
+                    "value":{
+                        "amount":coins(&msg.coins)?,
+                        "from_address":msg.from,
+                        "to_address":msg.to,
                     }
                 })
             }
@@ -236,6 +247,41 @@ mod tests {
             }
             Ok(None)
         }
+    }
+
+    #[test]
+    fn signed_bank_send_binds_the_recipient_and_coin() -> Result<()> {
+        let before = Before {
+            sender: "osmo1qu3wfqnvfm9relynajdzalm6e9avwsd4n4g3d4",
+            number: 795_518,
+            sequence: 17,
+        };
+        let bytes =
+            hex::decode(include_str!("../../../tests/fixtures/legacy-79255633.hex").trim())?;
+        let header = Header {
+            chain_id: "osmosis-1".into(),
+            height: 79_255_633,
+            ..Default::default()
+        };
+        let tx = authenticate(&before, &header, &bytes, 1, &mut Changes::default())?;
+        assert_eq!(tx.sender, before.sender);
+        let mut raw: Raw = decode(&bytes)?;
+        let mut body: Body = decode(&raw.body)?;
+        let transfer: send::Send = decode(&body.messages[0].value)?;
+        assert_eq!(transfer.coins[0].amount, b"50000");
+        let mut redirected = transfer.clone();
+        redirected.to.clone_from(&transfer.from);
+        let mut raised = transfer;
+        raised.coins[0].amount = b"50001".to_vec();
+        for changed in [redirected, raised] {
+            body.messages[0].value = changed.encode_to_vec();
+            raw.body = body.encode_to_vec();
+            let mut writes = Changes::default();
+            let bad = authenticate(&before, &header, &raw.encode_to_vec(), 1, &mut writes);
+            assert!(bad.is_err_and(|e| e.to_string().contains("invalid legacy Amino signature")));
+            assert_eq!(writes.iter().count(), 0);
+        }
+        Ok(())
     }
 
     #[test]

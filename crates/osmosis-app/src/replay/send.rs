@@ -9,13 +9,13 @@ use super::{Coin, amount, balances, decode, tx};
 pub(super) const MSG_SEND: &str = "/cosmos.bank.v1beta1.MsgSend";
 
 #[derive(Clone, Message)]
-struct Send {
+pub(super) struct Send {
     #[prost(string, tag = "1")]
-    from: String,
+    pub(super) from: String,
     #[prost(string, tag = "2")]
-    to: String,
+    pub(super) to: String,
     #[prost(message, repeated, tag = "3")]
-    coins: Vec<Coin>,
+    pub(super) coins: Vec<Coin>,
 }
 
 /// Reuse the SDK balance/index updates used by swaps. Limit this path to
