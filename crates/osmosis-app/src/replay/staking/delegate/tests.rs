@@ -251,3 +251,174 @@ fn redelegation_releases_the_old_period_and_moves_only_the_payout() -> Result<()
     );
     Ok(())
 }
+
+// The message settles rewards, removes the delegation, and starts the full
+// payout in the unbonding queue. Its reduced voting power takes effect at H+2.
+#[test]
+fn undelegating_the_last_share_moves_the_payout_into_the_queue() -> Result<()> {
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../../../osmosis-verify/tests/fixtures/undelegate-79260989.json"
+    ))?);
+    let anchor = hex::decode("F50CB9A5E0843BB8CDEFDEDF1E69D2C9233CD6580F1B582BB9D59B42133D910B")?;
+    let mut follower = Follower::new(&rpc, 79_260_989, &anchor, Config::default())?;
+    let now = Time::from_unix(1_798_386_000, 0);
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let effective = follower.advance(&rpc, now)?;
+    let header = &block.block().header;
+    assert_ne!(
+        header.validators_hash,
+        next.block().header.next_validators_hash
+    );
+    assert_eq!(
+        next.block().header.next_validators_hash,
+        effective.block().header.validators_hash
+    );
+    let parent = State::new(&rpc, &block);
+    let after = State::new(&rpc, &next);
+    let [bytes] = block.block().data.txs.as_slice() else {
+        anyhow::bail!("expected one transaction")
+    };
+    let mut changes = Changes::default();
+    let tx = tx::authenticate(&parent, header, &bytes.0, 1, &mut changes)?;
+    let delivery = run_messages(
+        &changes.overlay(&parent),
+        header,
+        &tx,
+        #[cfg(feature = "wasm")]
+        None,
+        #[cfg(feature = "wasm")]
+        0,
+    )?;
+    changes.extend(delivery.changes);
+    let mut transition = Transition {
+        changes,
+        receipts: vec![delivery.receipt],
+    };
+    transition.check_results(next.previous_results())?;
+    power::finish(&parent, &mut transition.changes)?;
+    let changes = &transition.changes;
+    check_balances(&after, changes, 5)?;
+    let message: MsgUndelegate = decode(&tx.messages[0].value)?;
+    let op = length_prefixed(&operator(&message.validator_address)?)?;
+    let owner = length_prefixed(&tx.address)?;
+    let delegation = keys::delegation_by_validator(&op, &tx.address);
+    let unbonding = keys::unbonding_by_validator(&owner, &op);
+    let mut indexes = std::collections::BTreeMap::new();
+    for (name, key, value) in changes.iter() {
+        match (name, key[0]) {
+            ("bank", _) => continue,
+            (STORE, keys::DELEGATION_BY_VAL_INDEX | keys::UNBONDING_DELEGATION_BY_VAL_INDEX) => {
+                indexes.insert(key.to_vec(), value);
+                continue;
+            }
+            _ => {}
+        }
+        let actual = after
+            .get(name, key)
+            .with_context(|| format!("prove {name}/{}", hex::encode(key)))?;
+        assert_eq!(value, actual.as_deref(), "{name}/{}", hex::encode(key));
+    }
+    assert_eq!(
+        indexes,
+        std::collections::BTreeMap::from([(delegation, None), (unbonding, Some([].as_slice()))])
+    );
+    let key = keys::unbonding(&owner, &op);
+    let staged = changes.overlay(&parent);
+    let u: celestia_proto::cosmos::staking::v1beta1::UnbondingDelegation =
+        decode(&read(&staged, STORE, &key)?)?;
+    assert_eq!(u.entries.len(), 1);
+    let entry = &u.entries[0];
+    assert_eq!(entry.unbonding_id, 586_694);
+    assert_eq!(entry.balance, "179796874");
+    assert_eq!(entry.initial_balance, entry.balance);
+    assert_eq!(
+        entry.completion_time,
+        Some(Time::from_unix(1_799_594_748, 554_729_818).to_proto())
+    );
+    Ok(())
+}
+
+// Exercise the same signed parent with small synthetic requests. Two
+// withdrawals can share a time slot and leave consensus power unchanged.
+#[test]
+fn undelegations_merge_without_replacing_the_index_or_the_hold() -> Result<()> {
+    use celestia_proto::cosmos::staking::v1beta1::{DvPairs, UnbondingDelegation};
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../../../osmosis-verify/tests/fixtures/undelegate-79260989.json"
+    ))?);
+    let anchor = hex::decode("F50CB9A5E0843BB8CDEFDEDF1E69D2C9233CD6580F1B582BB9D59B42133D910B")?;
+    let mut follower = Follower::new(&rpc, 79_260_989, &anchor, Config::default())?;
+    let block = follower.advance(&rpc, Time::from_unix(1_798_386_000, 0))?;
+    let parent = State::new(&rpc, &block);
+    let header = &block.block().header;
+    let mut ante = Changes::default();
+    let tx = tx::authenticate(&parent, header, &block.block().data.txs[0].0, 1, &mut ante)?;
+    let mut msg: MsgUndelegate = decode(&tx.messages[0].value)?;
+    let op = length_prefixed(&operator(&msg.validator_address)?)?;
+    let key = keys::unbonding(&length_prefixed(&tx.address)?, &op);
+    let queue = keys::unbonding_queue(b"2027-01-10T15:25:48.554729818");
+    msg.amount.as_mut().context("amount")?.amount = "1000".into();
+    let mut first = Changes::default();
+    undelegate(
+        &ante.overlay(&parent),
+        header,
+        &tx,
+        &msg.encode_to_vec(),
+        &mut first,
+    )?;
+    let mut ubd: UnbondingDelegation = decode(&read(&first.overlay(&parent), STORE, &key)?)?;
+    assert_eq!(ubd.entries.len(), 1);
+    ubd.entries[0].balance = "901".into();
+    ubd.entries[0].unbonding_on_hold_ref_count = 1;
+    first.set(STORE, key.clone(), ubd.encode_to_vec());
+    ante.extend(first);
+
+    msg.amount.as_mut().context("amount")?.amount = "2000".into();
+    let encoded = msg.encode_to_vec();
+    let mut limited = Changes::default();
+    let mut params: Params = decode(&read(&parent, STORE, keys::PARAMS)?)?;
+    params.max_entries = 1;
+    limited.set(STORE, keys::PARAMS.to_vec(), params.encode_to_vec());
+    let mut rejected = Changes::default();
+    let inputs = ante.overlay(&parent);
+    assert!(
+        undelegate(
+            &limited.overlay(&inputs),
+            header,
+            &tx,
+            &encoded,
+            &mut rejected
+        )
+        .is_err_and(|e| e.to_string().contains("too many unbondings"))
+    );
+    assert_eq!(rejected.iter().count(), 0);
+
+    let mut second = Changes::default();
+    undelegate(&inputs, header, &tx, &encoded, &mut second)?;
+    assert!(!second.iter().any(|(name, key, _)| name == STORE
+        && matches!(key[0], keys::UNBONDING_INDEX | keys::UNBONDING_TYPE)));
+    ante.extend(second);
+    let staged = ante.overlay(&parent);
+    let ubd: UnbondingDelegation = decode(&read(&staged, STORE, &key)?)?;
+    assert_eq!(ubd.entries.len(), 1);
+    assert_eq!(ubd.entries[0].unbonding_id, 586_694);
+    assert_eq!(ubd.entries[0].unbonding_on_hold_ref_count, 1);
+    assert_eq!(ubd.entries[0].initial_balance, "3000");
+    assert_eq!(ubd.entries[0].balance, "2901");
+    assert_eq!(
+        read(&staged, STORE, keys::UNBONDING_ID)?,
+        586_695u64.to_be_bytes()
+    );
+    let batch: DvPairs = decode(&read(&staged, STORE, &queue)?)?;
+    assert_eq!(batch.pairs.len(), 2);
+    assert_eq!(batch.pairs[0], batch.pairs[1]);
+    power::finish(&parent, &mut ante)?;
+    assert_eq!(
+        read(&ante.overlay(&parent), STORE, keys::VALIDATOR_UPDATES)?,
+        Vec::<u8>::new()
+    );
+    assert!(!ante.iter().any(|(name, k, _)| name == STORE
+        && (k == keys::LAST_TOTAL_POWER || k == keys::last_validator_power(&op))));
+    Ok(())
+}

@@ -334,7 +334,7 @@ their primary records. Local replay also reproduced the signed IAVL root
 including both indexes.
 
 Replay handles native MsgDelegate transactions to bonded, unjailed
-validators when their final voting power increases. It settles rewards
+validators that stay in the active set. It settles rewards
 on the old stake, transfers the new principal and initializes the next
 reward period at the updated share price. The transaction at 79,255,753
 delegates 11,950 OSMO and collects 547,936 uosmo. Its updated validator
@@ -352,6 +352,16 @@ incoming redelegation index are empty. The offline test models that
 lookup and checks rejection when the delegator already has stake in
 transit. Database replay reads the index and reproduced the signed
 application hash including all 40 writes.
+
+Native `MsgUndelegate` can withdraw all or part of a delegator's
+stake from a bonded validator or a jailed, unbonded validator. It settles
+rewards, moves any bonded payout into the unbonded pool and schedules
+completion. Validator self-delegation is unsupported. The withdrawal at
+79,260,990 moved 179,796,874 uosmo and reduced the validator's power by
+180. Both the result and the app hash matched the signed successor after
+37 writes. Two withdrawals at the same height and completion time share
+one record entry. Each still
+advances the ID counter and appends a queue pair.
 
 Every 50th block distributes accumulated fees using the prior validator
 set, including absent voters. Replay uses the shared SDK decimal coin
@@ -816,13 +826,13 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,260,001. The 1,174 transactions and block handlers produced
-64,514 writes across 5,000 consecutive blocks. Each commit matched the
+reached 79,261,001. The 1,362 transactions and block handlers produced
+77,708 writes across 6,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At 79,257,001, 79,258,001, 79,259,001 and
 79,260,001 all 39 reopened store roots matched proofs from a second
-archive. The final app hash was
-`9A9B96BFDA0298E43DF1727D89A39C2F408EA86513A0880B0420CE506FE53FA4`.
+archive. At 79,261,001 the reopened database matched the signed app hash
+`4F532AB48082D8040E51910FD7A4830CE97B65FC73D89908F12B40524D6AB072`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -1038,6 +1048,7 @@ python3 scripts/record_position.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_position_exit.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_delegate.py https://rpc.osmosis.zone
 python3 scripts/record_redelegate.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_undelegate.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_delegations.py https://rpc.osmosis.zone
 python3 scripts/record_delegation_rewards.py https://rpc.osmosis.zone
 python3 scripts/record_multisend.py https://osmosis-rpc.polkachu.com

@@ -17,7 +17,9 @@ use crate::replay::rewards::withdraw::Delegator;
 use crate::replay::{amount, balances, decode, read, tx};
 
 mod redeem;
+mod unbond;
 pub(in crate::replay) use redeem::redelegate;
+pub(in crate::replay) use unbond::undelegate;
 
 pub(in crate::replay) const DELEGATE: &str = "/cosmos.staking.v1beta1.MsgDelegate";
 

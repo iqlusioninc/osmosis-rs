@@ -284,6 +284,9 @@ fn run_messages(
         let value = {
             let parent = changes.overlay(store);
             match message.type_url.as_str() {
+                staking::delegate::UNDELEGATE => {
+                    staking::delegate::undelegate(&parent, header, tx, &message.value, &mut writes)?
+                }
                 staking::delegate::REDELEGATE => staking::delegate::redelegate(
                     &parent,
                     header.height,
