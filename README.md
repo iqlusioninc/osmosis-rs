@@ -512,8 +512,9 @@ signed result and app hash without estimating exact gas consumed.
 A direct exact-output swap can also begin with a CosmWasm pool. Replay
 quotes the route backwards using each pool's requested input and rounded
 taker fee. It sends the signed maximum to the first contract, checks the
-output credit and refunds unused input on success. Contract pools must
-report zero spread. A quote over the maximum and an explicit rejection
+output credit and refunds unused input on success. The v33 keeper treats all
+contract pools as active. Replay queries the swap fee and requires zero
+spread. A quote over the maximum and an explicit rejection
 by the contract together establish Wasm code 5. For exact input, replay queries
 the pool on its pre-swap state after an explicit contract rejection. It
 requires the quoted output denomination to match and the quoted amount
@@ -535,8 +536,10 @@ commitments in the next header.
 Other execution failures stop replay.
 
 With the optional `wasm` feature, local replay can execute existing contracts
-and nested bank sends, contract calls and exact-input swaps. Contract
-messages and signed transactions can mix native pools with zero-spread
+and nested bank sends, contract calls and exact-input swaps. For an SDK
+`MsgSend` envelope the sender must be the emitting contract.
+Replay checks denomination overrides and stops on a before-send hook.
+Contract messages and signed transactions can mix native pools with zero-spread
 CosmWasm pools in either order. For exact input, the router sends the
 directional taker fee to the collector and records the gross volume.
 The contract receives the remaining amount. That payment goes

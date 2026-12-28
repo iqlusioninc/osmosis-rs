@@ -101,7 +101,8 @@ fn pool(dir: &std::path::Path) -> Result<Changes> {
         Ok(())
     };
     let ok = |value: serde_json::Value| json!({"ok":Binary::from(value.to_string().into_bytes())});
-    reply(json!({"is_active":{}}), ok(json!({"is_active":true})))?;
+    // Pool 3525 returns a bare boolean for is_active. The v33 keeper
+    // never asks the contract that question, so leave the key absent.
     reply(json!({"get_swap_fee":{}}), ok(json!({"swap_fee":"0"})))?;
     let output = json!({"denom":"uout","amount":"3"});
     reply(
@@ -330,6 +331,109 @@ fn exact_input_charges_the_fee_before_sudo_and_rolls_back_both_debits() -> Resul
     assert_eq!(
         read(&after, "poolmanager", b"\x03|9|")?,
         b"\x0a\x0b\x0a\x05uosmo\x12\x0213"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_v33_pool_model_only_queries_the_spread_factor() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut state = pool(dir.path())?;
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 1,
+        time: ctypes::Time::from_unix(1_798_380_000, 0),
+        ..Default::default()
+    };
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let mut check = |state: &Changes| {
+        let mut activity = swaps::Activity::default();
+        let mut writes = Changes::default();
+        let store = state.overlay(&Empty);
+        let mut dispatch = Dispatch::new(&store, &mut writes, &mut vm, 0, &header, &mut activity);
+        dispatch.check_pool(9).map(drop)
+    };
+    check(&state)?;
+    let address = balances::address(ADAPTER)?;
+    let key = [&[3][..], &address, br#"{"get_swap_fee":{}}"#].concat();
+    let fee = Binary::from(br#"{"swap_fee":"0.01"}"#.as_slice());
+    state.set("wasm", key.clone(), serde_json::to_vec(&json!({"ok":fee}))?);
+    let error = check(&state)
+        .err()
+        .context("accepted a nonzero pool spread")?;
+    assert!(error.to_string().contains("spread factor unsupported"));
+    state.remove("wasm", key);
+    assert!(check(&state).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_contract_send_debits_only_the_contract_and_obeys_bank_policy() -> Result<()> {
+    use crate::replay::send::{MSG_SEND, Send};
+    use celestia_proto::cosmos::bank::v1beta1::Params;
+    use cosmos_sdk_store::{bank, tokenfactory};
+
+    let dir = tempfile::tempdir()?;
+    let mut fixture = pool(dir.path())?;
+    let params = Params {
+        default_send_enabled: true,
+        ..Default::default()
+    };
+    fixture.set("bank", bank::PARAMS.to_vec(), params.encode_to_vec());
+    let store = fixture.overlay(&Empty);
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 1,
+        time: ctypes::Time::from_unix(1_798_380_000, 0),
+        ..Default::default()
+    };
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let mut dispatch = |sender: &str, writes: &mut Changes| {
+        let mut activity = swaps::Activity::default();
+        let mut dispatcher = Dispatch::new(&store, writes, &mut vm, 0, &header, &mut activity);
+        let msg = Send {
+            from: sender.into(),
+            to: TRADER.into(),
+            coins: vec![Coin {
+                denom: "uout".into(),
+                amount: b"3".to_vec(),
+            }],
+        };
+        let message = CosmosMsg::Any(cosmwasm_std::AnyMsg {
+            type_url: MSG_SEND.to_owned(),
+            value: msg.encode_to_vec().into(),
+        });
+        dispatcher.message(ADAPTER, message, 1)
+    };
+    let mut writes = Changes::default();
+    assert!(dispatch(TRADER, &mut writes).is_err());
+    assert_eq!(writes.iter().count(), 0);
+    for (name, key, value) in [
+        (
+            "bank",
+            bank::denom_key(bank::SEND_ENABLED, b"uout"),
+            false.encode_to_vec(),
+        ),
+        (
+            tokenfactory::STORE,
+            tokenfactory::before_send_hook_key("uout"),
+            b"hook".to_vec(),
+        ),
+    ] {
+        let mut denied = Changes::default();
+        denied.set(name, key, value);
+        assert!(dispatch(ADAPTER, &mut denied).is_err());
+        assert_eq!(denied.iter().count(), 1);
+    }
+    dispatch(ADAPTER, &mut writes)?;
+    let result = writes.overlay(&store);
+    assert_eq!(
+        crate::bank::balance(&result, ADAPTER, "uout")?,
+        Int::from_u64(2)
+    );
+    assert_eq!(
+        crate::bank::balance(&result, TRADER, "uout")?,
+        Int::from_u64(3)
     );
     Ok(())
 }
