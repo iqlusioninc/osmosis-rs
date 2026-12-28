@@ -1,4 +1,4 @@
-//! Register a v33 AllOf or use it for one direct, self-paying swap.
+//! Manage a v33 AllOf or use it for one direct, self-paying swap.
 //! All three children must be understood before a contract can run.
 
 pub(in crate::replay) mod register;
@@ -62,7 +62,7 @@ fn key(owner: &str, id: u64) -> Vec<u8> {
 
 #[derive(Clone, Copy)]
 enum Use<'a> {
-    Register,
+    Manage,
     Authorize(&'a Any),
 }
 
@@ -224,13 +224,17 @@ struct Authentication<'a> {
 }
 
 #[derive(Serialize)]
+struct Registration<'a> {
+    account: &'a str,
+    authenticator_params: &'a Binary,
+    authenticator_id: String,
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Sudo<'a> {
-    OnAuthenticatorAdded {
-        account: &'a str,
-        authenticator_params: &'a Binary,
-        authenticator_id: String,
-    },
+    OnAuthenticatorAdded(Registration<'a>),
+    OnAuthenticatorRemoved(Registration<'a>),
     Authenticate(Authentication<'a>),
     Track(Hook<'a>),
     ConfirmExecution(Hook<'a>),
@@ -384,15 +388,15 @@ mod tests {
             &serde_json::to_vec(&[&other, &matching])?,
             Use::Authorize(&msg),
         )?;
-        allowed(&serde_json::to_vec(&[&other, &other])?, Use::Register)?;
+        allowed(&serde_json::to_vec(&[&other, &other])?, Use::Manage)?;
         assert!(
             allowed(
                 &serde_json::to_vec(&[&matching, &conditional])?,
-                Use::Register
+                Use::Manage
             )
             .is_err()
         );
-        assert!(allowed(&serde_json::to_vec(&[&matching, &unknown])?, Use::Register).is_err());
+        assert!(allowed(&serde_json::to_vec(&[&matching, &unknown])?, Use::Manage).is_err());
         for filters in [
             [&other, &other],
             [&conditional, &other],
