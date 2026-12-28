@@ -87,7 +87,7 @@ impl Local {
         state: &Path,
         output: &Path,
         cancel: &AtomicBool,
-    ) -> Result<snapshots::Snapshot> {
+    ) -> Result<cosmos_sdk_snapshots::wire::Snapshot> {
         let source = cosmos_sdk_restore::export::Source::new(crate::SDK_VERSION, &self.store)?;
         source.write(state, output, cancel)
     }

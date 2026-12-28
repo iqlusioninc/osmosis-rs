@@ -6,16 +6,16 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context as _, Result};
+use cosmos_sdk_snapshots::wire::proto::snapshot_item::Item;
+use cosmos_sdk_snapshots::wire::proto::{
+    Metadata, Snapshot, SnapshotExtensionMeta, SnapshotExtensionPayload, SnapshotItem,
+};
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
 use multistore::{CommitId, Store as MultiStore, StoreKind};
 use osmosis_state::{Local, OrderedStore as _, STORES_V33, Store as _, View as _, restore};
 use prost::Message as _;
 use sha2::{Digest as _, Sha256};
-use snapshots::proto::snapshot_item::Item;
-use snapshots::proto::{
-    Metadata, Snapshot, SnapshotExtensionMeta, SnapshotExtensionPayload, SnapshotItem,
-};
 
 const CONTRACT: &[u8] = b"contract bytes";
 const CLIENT: &[u8] = b"IBC client bytes";
@@ -47,7 +47,7 @@ fn source() -> Result<(Vec<u8>, CommitId)> {
     }
     let commit = store.commit()?;
     let mut items = Vec::new();
-    snapshots::write_items(&store, 2, &mut items)?;
+    cosmos_sdk_restore::export::write_items(&store, 2, &mut items)?;
     Ok((items, commit))
 }
 
@@ -163,7 +163,7 @@ fn restores_and_reopens_v33_state() -> Result<()> {
     );
     assert_eq!(
         osmosis_state::SDK_VERSION.snapshot_format(),
-        snapshots::CURRENT_FORMAT
+        cosmos_sdk_snapshots::wire::CURRENT_FORMAT
     );
     let (mut stream, commit) = fixture()?;
     for repeated_checksum in [false, true] {
