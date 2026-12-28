@@ -57,6 +57,28 @@ fn verify(
     let data: Transfer = serde_json::from_slice(&packet.data)?;
     let (denom, mut writes) = data.receive_tokens(&state, &packet)?;
     assert_eq!(denom, expected);
+    // Use the same proven escrow and recipient for a simulated refund.
+    // A refund's packet keeps the local path and names our channel as
+    // the source. Its credit must equal the returning packet's credit.
+    let source = (
+        packet.destination_port.as_str(),
+        packet.destination_channel.as_str(),
+    );
+    let local = IbcGo::V8.receive_denom(
+        (&packet.source_port, &packet.source_channel),
+        source,
+        &data.denom,
+    );
+    let sent = Transfer {
+        sender: data.receiver.clone(),
+        receiver: data.sender.clone(),
+        denom: transfer::full_denom_path(&local.path, &local.base),
+        amount: data.amount.clone(),
+        memo: String::new(),
+    };
+    let (restored, refund) = sent.refund_tokens(&state, source)?;
+    assert_eq!(restored, denom);
+    assert!(writes.iter().eq(refund.iter()));
     relay::write_ack(&mut writes, &packet, relay::SUCCESS);
     let owner = bank::address(&data.receiver)?;
     let escrow = transfer::escrow_address("transfer", &packet.destination_channel);
