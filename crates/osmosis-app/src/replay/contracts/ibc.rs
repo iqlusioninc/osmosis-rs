@@ -8,7 +8,7 @@ use celestia_proto::{
         core::client::v1::Height,
     },
 };
-use cosmwasm_std::{Binary, CosmosMsg, IbcMsg, MsgResponse, Reply, SubMsgResponse, SubMsgResult};
+use cosmwasm_std::{Binary, CosmosMsg, IbcMsg, Reply};
 use osmosis_state::OrderedStore;
 use prost::{Message, Name};
 
@@ -16,15 +16,13 @@ use super::Dispatch;
 use crate::codec::decode;
 use crate::replay::ibc::transfer;
 
-// Legacy adapters use Stargate. The SDK also accepts the same protobuf
-// through Any, and wasmd encodes native IBC transfer messages for the caller.
-#[allow(deprecated, reason = "deployed v33 adapters still use Stargate")]
 pub(super) fn parse(sender: &str, message: &CosmosMsg) -> Result<Option<MsgTransfer>> {
+    if let Some((url, value)) = super::sdk_envelope(message)
+        && url == MsgTransfer::type_url()
+    {
+        return Ok(Some(decode(value)?));
+    }
     let msg = match message {
-        CosmosMsg::Any(any) if any.type_url == MsgTransfer::type_url() => decode(&any.value)?,
-        CosmosMsg::Stargate { type_url, value } if *type_url == MsgTransfer::type_url() => {
-            decode(value)?
-        }
         CosmosMsg::Ibc(IbcMsg::Transfer {
             channel_id,
             to_address,
@@ -88,25 +86,12 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
     }
 }
 
-/// wasmd v0.54 sends both the legacy data and the SDK message response.
-/// It filters all events from non-Wasm submessages and leaves gas_used zero.
-#[allow(
-    deprecated,
-    reason = "wasmd populates SubMsgResponse.data for older contracts"
-)]
 pub(super) fn success(id: u64, payload: Binary, result: MsgTransferResponse) -> Reply {
-    let value = Binary::from(result.encode_to_vec());
-    Reply {
+    super::success_reply(
         id,
         payload,
-        gas_used: 0,
-        result: SubMsgResult::Ok(SubMsgResponse {
-            events: Vec::new(),
-            data: Some(value.clone()),
-            msg_responses: vec![MsgResponse {
-                type_url: MsgTransferResponse::type_url(),
-                value,
-            }],
-        }),
-    }
+        MsgTransferResponse::type_url(),
+        result.encode_to_vec(),
+        Vec::new(),
+    )
 }

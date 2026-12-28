@@ -161,6 +161,28 @@ fn contract_swaps_use_the_active_sender_and_only_publish_successful_hops() -> Re
     assert!(dispatch.touched.prices.is_empty());
     assert!(dispatch.touched.swaps.is_empty());
 
+    // Only propagate the typed price error if the parent would not
+    // get a chance to handle it in a reply.
+    for mode in [
+        ReplyOn::Always,
+        ReplyOn::Error,
+        ReplyOn::Success,
+        ReplyOn::Never,
+    ] {
+        let mut sub = cosmwasm_std::SubMsg::new(message("867147"));
+        sub.reply_on = mode.clone();
+        let response = cosmwasm_std::Response::new().add_submessage(sub);
+        let err = dispatch
+            .respond(ADAPTER, Changes::default(), response, 0)
+            .err()
+            .context("swap should have failed")?;
+        assert_eq!(
+            err.is::<swaps::MinimumOutput>(),
+            matches!(mode, ReplyOn::Success | ReplyOn::Never)
+        );
+        assert_eq!(dispatch.changes.iter().count(), 1);
+        assert!(dispatch.touched.swaps.is_empty());
+    }
     dispatch.message(ADAPTER, message("1"), 1)?;
     assert!(touched.prices.contains_key(&1339));
     assert!(touched.prices.contains_key(&2477));
@@ -175,6 +197,44 @@ fn contract_swaps_use_the_active_sender_and_only_publish_successful_hops() -> Re
         bank::balance(&after, ADAPTER, OUTPUT)?,
         Int::from_u64(867_146)
     );
+    Ok(())
+}
+
+#[test]
+#[allow(
+    deprecated,
+    reason = "compare both v33 input envelopes and reply fields"
+)]
+fn native_reply_uses_the_encoded_swap_response_without_wasm_events() -> Result<()> {
+    use cosmwasm_std::Binary;
+
+    let request = message("1");
+    let (url, bytes) = sdk_envelope(&request).context("missing SDK request")?;
+    let legacy = CosmosMsg::Stargate {
+        type_url: url.to_owned(),
+        value: bytes.into(),
+    };
+    assert_eq!(sdk_envelope(&legacy), Some((url, bytes)));
+    let raw = b"867146".to_vec().encode_to_vec();
+    let reply = success_reply(
+        91,
+        Binary::from(b"route"),
+        format!("{url}Response"),
+        raw.clone(),
+        Vec::new(),
+    );
+    assert_eq!(reply.id, 91);
+    assert_eq!(reply.payload.as_slice(), b"route");
+    assert_eq!(reply.gas_used, 0);
+    let result = reply.result.into_result().map_err(anyhow::Error::msg)?;
+    assert!(result.events.is_empty());
+    assert_eq!(result.data.as_deref(), Some(raw.as_slice()));
+    assert_eq!(result.msg_responses.len(), 1);
+    assert_eq!(
+        result.msg_responses[0].type_url,
+        "/osmosis.poolmanager.v1beta1.MsgSwapExactAmountInResponse"
+    );
+    assert_eq!(result.msg_responses[0].value.as_slice(), raw);
     Ok(())
 }
 
