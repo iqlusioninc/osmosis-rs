@@ -181,6 +181,16 @@ struct Delivery {
 }
 
 impl Delivery {
+    fn failed_swap(tx: &tx::Authenticated, error: anyhow::Error) -> Result<Self> {
+        if tx.messages.len() == 1
+            && let Some(reason) = error.downcast_ref::<swaps::MinimumOutput>()
+            && let Some(code) = reason.code()
+        {
+            return Ok(Self::failed(tx, code));
+        }
+        Err(error)
+    }
+
     fn failed(tx: &tx::Authenticated, code: u32) -> Self {
         Self {
             changes: Changes::default(),
@@ -236,11 +246,15 @@ fn run_messages(
                         &message.type_url,
                         &message.value,
                         tx.gas_wanted,
-                    )? {
-                        contracts::Outcome::Data(data) => data,
-                        contracts::Outcome::CallbackOutOfGas => {
+                    ) {
+                        Ok(contracts::Outcome::Data(data)) => data,
+                        Ok(contracts::Outcome::CallbackOutOfGas) => {
                             return Ok(Delivery::failed(tx, 11));
                         }
+                        Err(error) if message.type_url == contracts::EXEC => {
+                            return Delivery::failed_swap(tx, error);
+                        }
+                        Err(error) => return Err(error),
                     }
                 }
                 ibc::UPDATE => {
@@ -296,14 +310,7 @@ fn run_messages(
                     let outcome = trade.settle(&parent, &mut writes, &mut touched);
                     match outcome {
                         Ok(data) => data,
-                        Err(error)
-                            if tx.messages.len() == 1
-                                && message.type_url == swaps::GAMM_EXACT_IN
-                                && error.is::<swaps::MinimumOutput>() =>
-                        {
-                            return Ok(Delivery::failed(tx, 1));
-                        }
-                        Err(error) => return Err(error),
+                        Err(error) => return Delivery::failed_swap(tx, error),
                     }
                 }
                 other => anyhow::bail!("unsupported message {other}"),
@@ -385,6 +392,36 @@ mod tests {
         result.gas_wanted -= 1;
         result.data.push(0);
         assert!(tx.check_results(&[result]).is_err());
+        Ok(())
+    }
+    #[test]
+    fn only_known_single_message_minimums_become_receipts() -> Result<()> {
+        use swaps::MinimumOutput;
+        let mut tx = tx::Authenticated {
+            sender: String::new(),
+            address: Vec::new(),
+            messages: vec![Any {
+                type_url: swaps::EXACT_IN.to_owned(),
+                value: Vec::new(),
+            }],
+            gas_wanted: 500_000,
+        };
+        for (error, code) in [
+            (MinimumOutput::Concentrated, 1),
+            (MinimumOutput::Gamm, 7),
+            (MinimumOutput::Split, 1),
+        ] {
+            let reverted = Delivery::failed_swap(&tx, error.into())?;
+            assert_eq!(reverted.receipt.code, code);
+            assert_eq!(reverted.receipt.gas_wanted, tx.gas_wanted);
+            assert!(reverted.receipt.data.is_empty());
+            assert_eq!(reverted.changes.iter().count(), 0);
+        }
+        assert!(Delivery::failed_swap(&tx, anyhow::anyhow!("minimum output not met")).is_err());
+        #[cfg(feature = "wasm")]
+        assert!(Delivery::failed_swap(&tx, MinimumOutput::UncheckedReturn.into()).is_err());
+        tx.messages.push(tx.messages[0].clone());
+        assert!(Delivery::failed_swap(&tx, MinimumOutput::Concentrated.into()).is_err());
         Ok(())
     }
 }
