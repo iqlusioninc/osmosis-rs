@@ -275,7 +275,9 @@ Replay supports empty blocks and up to 64
 single-signer transactions of at most 128 KiB each. Each transaction must
 use secp256k1 signing, native fees and up to eight ordered messages.
 Replay supports direct signatures and legacy Amino signatures for
-withdrawals and exact-input swaps along a single route. The signed
+withdrawals, single-route exact-input swaps and ICS-20 transfers.
+The shared `cosmos-sdk-signing` crate writes the outer sign document.
+Osmosis supplies its registered message names and canonical JSON values. The signed
 two-hop swap from block 79,255,089 checks the Amino name, memo and
 timeout height. Its fee balance is modeled in the test.
 Supported messages include native uosmo sends between existing base accounts
@@ -334,6 +336,15 @@ token factory admin, bank metadata, absence of a transfer hook and the
 factory module’s mint permission. Ordinary transfers require a base account.
 An isolated two-hop test checks the adapter’s
 Balancer trade through pools 1339 and 2477 at height 79,255,111.
+
+A signed `MsgTransfer` can return a single-hop voucher with no memo and
+a height or timestamp timeout. The client must be active and both specified
+limits must still be in the future. Plain packets keep ibc-go's sorted JSON
+bytes and create no callback record. At 79,255,296 the return to Kava
+burns 5,000,000 units and invokes the rate limiter. Replay matched the
+signed result for sequence 167,904 and the next header's app hash.
+The offline signature fixture also checks that changing the destination
+or height invalidates the signature.
 
 Contract transfers can return a single-hop ICS-20 voucher with a
 timestamp timeout and a callback to the sender. Replay checks the channel

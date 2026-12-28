@@ -159,6 +159,8 @@ impl Events {
             return Ok(());
         }
         let token = msg.token.as_ref().context("missing transfer token")?;
+        let height = packet.timeout_height.unwrap_or_default();
+        let timeout = format!("{}-{}", height.revision_number, height.revision_height);
         self.push(
             "send_packet",
             [
@@ -172,8 +174,7 @@ impl Events {
                 ("packet_sequence", &packet.sequence.to_string()),
                 ("packet_src_channel", &packet.source_channel),
                 ("packet_src_port", &packet.source_port),
-                // transfer::send admits timestamp-only timeouts.
-                ("packet_timeout_height", "0-0"),
+                ("packet_timeout_height", timeout.as_str()),
                 (
                     "packet_timeout_timestamp",
                     &packet.timeout_timestamp.to_string(),

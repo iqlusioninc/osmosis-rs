@@ -1,4 +1,4 @@
-//! Return a traced ICS-20 voucher from an existing contract. Osmosis calls
+//! Return a traced ICS-20 voucher from an account or contract. Osmosis calls
 //! its rate limiter with the original packet after the burn, then strips
 //! the local hook before IBC commits the packet. No VM code is trusted to
 //! choose the debit account or the rate limiter's contract address.
@@ -150,7 +150,7 @@ fn counterparty(
     let (client, trusted) = active_client(store, now, &connection.client_id)?;
     ensure!(
         !height::timeout_elapsed(
-            &Default::default(),
+            &msg.timeout_height.unwrap_or_default(),
             msg.timeout_timestamp,
             &client.latest,
             u64::try_from(trusted)?
@@ -193,27 +193,58 @@ pub(super) fn endpoint(
     Ok((cp, connection, hop.clone()))
 }
 
-fn callback(msg: &MsgTransfer, signer: &str, store: &impl Store) -> Result<(Vec<u8>, String)> {
+fn sender_and_memo(
+    msg: &MsgTransfer,
+    signer: &str,
+    store: &impl Store,
+) -> Result<(Vec<u8>, Option<String>)> {
     ensure!(msg.sender == signer, "IBC transfer signer mismatch");
-    ensure!(msg.memo.len() <= 256, "transfer memo outside replay limit");
-    let hook: Callback = serde_json::from_str(&msg.memo)?;
-    ensure!(hook.ibc_callback == signer, "expected sender callback");
     let owner = bank::address(signer)?;
-    let key = [&[2][..], &owner].concat();
-    ensure!(
-        !read(store, "wasm", &key)?.is_empty(),
-        "missing callback contract"
-    );
     ensure!(
         (1..=90).contains(&msg.receiver.len())
             && msg.receiver.bytes().all(|b| b.is_ascii_alphanumeric()),
         "unsupported receiver"
     );
+    let height = msg.timeout_height.unwrap_or_default();
     ensure!(
-        msg.timeout_timestamp != 0 && height::is_zero(&msg.timeout_height.unwrap_or_default()),
-        "expected timestamp-only timeout"
+        height.revision_height != 0 || (height.revision_number == 0 && msg.timeout_timestamp != 0),
+        "missing or invalid transfer timeout"
     );
-    Ok((owner, hook.remote_memo()?))
+    if msg.memo.is_empty() {
+        return Ok((owner, None));
+    }
+    ensure!(msg.memo.len() <= 256, "transfer memo outside replay limit");
+    let hook: Callback = serde_json::from_str(&msg.memo)?;
+    ensure!(hook.ibc_callback == signer, "expected sender callback");
+    let key = [&[2][..], &owner].concat();
+    ensure!(
+        !read(store, "wasm", &key)?.is_empty(),
+        "missing callback contract"
+    );
+    Ok((owner, Some(hook.remote_memo()?)))
+}
+
+// x/ibc-rate-limit receives numeric Height fields. Its Go JSON omits
+// zero height components and a zero timestamp, but keeps the height object.
+fn limiter_packet(msg: &MsgTransfer, data: &Data<'_>) -> Result<Vec<u8>> {
+    let height = msg.timeout_height.unwrap_or_default();
+    let mut packet = json!({
+        "sequence": 0, "source_port": PORT, "source_channel": msg.source_channel,
+        "destination_port": "omitted", "destination_channel": "omitted",
+        "timeout_height": {}, "data": data,
+    });
+    if height.revision_number != 0 {
+        packet["timeout_height"]["revision_number"] = json!(height.revision_number);
+    }
+    if height.revision_height != 0 {
+        packet["timeout_height"]["revision_height"] = json!(height.revision_height);
+    }
+    if msg.timeout_timestamp != 0 {
+        packet["timeout_timestamp"] = json!(msg.timeout_timestamp);
+    }
+    Ok(serde_json::to_vec(
+        &json!({"send_packet": {"packet": packet}}),
+    )?)
 }
 
 /// No writes escape until the configured rate limiter has accepted this
@@ -225,7 +256,7 @@ pub(in crate::replay) fn send(
     msg: &MsgTransfer,
     authorize: impl FnOnce(&Changes, &str, &[u8]) -> Result<Changes>,
 ) -> Result<(Changes, Packet, String)> {
-    let (owner, forwarded) = callback(msg, signer, store)?;
+    let (owner, forwarded) = sender_and_memo(msg, signer, store)?;
     let (cp, connection) = counterparty(store, now, msg)?;
     let channel = &msg.source_channel;
     let coin = msg.token.as_ref().context("missing transfer token")?;
@@ -246,7 +277,9 @@ pub(in crate::replay) fn send(
     let commitment = host::packet_commitment_key(PORT, channel, sequence);
     let hook = format!("{channel}::{sequence}").into_bytes();
     ensure!(store.get(STORE, &commitment)?.is_none(), "existing packet");
-    ensure!(store.get(HOOKS, &hook)?.is_none(), "existing callback");
+    if forwarded.is_some() {
+        ensure!(store.get(HOOKS, &hook)?.is_none(), "existing callback");
+    }
 
     let mut delta = Changes::default();
     let module = bank::module(PORT);
@@ -259,29 +292,32 @@ pub(in crate::replay) fn send(
         bank::address(&limiter)?;
         // x/ibc-rate-limit authorizes the packet before the channel keeper
         // assigns a sequence or supplies the counterparty.
-        let body = serde_json::to_vec(&json!({"send_packet": {"packet": {
-            "sequence": 0, "source_port": PORT, "source_channel": channel,
-            "destination_port": "omitted", "destination_channel": "omitted",
-            "timeout_height": {}, "timeout_timestamp": msg.timeout_timestamp, "data": data,
-        }}}))?;
+        let body = limiter_packet(msg, &data)?;
         let writes = authorize(&delta, &limiter, &body)?;
         delta.extend(writes);
     }
 
-    data.memo = &forwarded;
+    // Plain ICS-20 keeps ibc-go's sorted packet bytes. Only the hook
+    // path rewrites the memo and marshals in protobuf field order.
+    let bytes = if let Some(memo) = forwarded.as_deref() {
+        data.memo = memo;
+        delta.set(HOOKS, hook, signer.as_bytes().to_vec());
+        serde_json::to_vec(&data)?
+    } else {
+        crate::replay::tx::amino::sorted_text(serde_json::to_value(&data)?)?.into_bytes()
+    };
     let packet = Packet {
         sequence,
         source_port: PORT.to_owned(),
         source_channel: channel.clone(),
         destination_port: cp.port_id,
         destination_channel: cp.channel_id,
-        data: serde_json::to_vec(&data)?,
+        data: bytes,
         timeout_height: msg.timeout_height,
         timeout_timestamp: msg.timeout_timestamp,
     };
     delta.set(STORE, next, following.to_be_bytes().to_vec());
     delta.set(STORE, commitment, packet::commit_packet(&packet));
-    delta.set(HOOKS, hook, signer.as_bytes().to_vec());
     Ok((delta, packet, connection))
 }
 

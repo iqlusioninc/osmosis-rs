@@ -104,6 +104,59 @@ fn rate_limiter_sees_the_burn_and_can_refuse_before_publication() -> Result<()> 
     Ok(())
 }
 
+// Use the recorded Hub client at 4-34526408 to exercise the plain
+// ICS-20 path with a height in place of the contract callback.
+#[test]
+fn height_only_transfer_commits_sorted_data_and_no_callback() -> Result<()> {
+    use celestia_proto::ibc::core::client::v1::Height;
+    let (recorded, pending) = load()?;
+    let state = pending.overlay(&recorded.parent);
+    let mut msg = request()?;
+    msg.memo.clear();
+    msg.timeout_timestamp = 0;
+    for (revision, height) in [(0, 0), (4, 0), (3, 99_999_999), (4, 34_526_408)] {
+        msg.timeout_height = Some(Height {
+            revision_number: revision,
+            revision_height: height,
+        });
+        let mut invoked = false;
+        let result = send(&state, header().time, SENDER, &msg, |_, _, _| {
+            invoked = true;
+            Ok(Changes::default())
+        });
+        assert!(result.is_err_and(|e| e.to_string().contains("timeout")));
+        assert!(!invoked);
+    }
+    msg.timeout_height = Some(Height {
+        revision_number: 4,
+        revision_height: 34_526_409,
+    });
+    let mut invoked = false;
+    let (writes, packet, _) = send(&state, header().time, SENDER, &msg, |_, addr, body| {
+        invoked = true;
+        assert_eq!(addr, LIMITER);
+        let value: Value = serde_json::from_slice(body)?;
+        let packet = &value["send_packet"]["packet"];
+        assert_eq!(
+            packet["timeout_height"],
+            json!({"revision_number":4,"revision_height":34526409})
+        );
+        assert!(packet.get("timeout_timestamp").is_none());
+        assert!(packet["data"].get("memo").is_none());
+        Ok(Changes::default())
+    })?;
+    assert!(invoked);
+    assert_eq!(packet.timeout_height, msg.timeout_height);
+    assert_eq!(packet.timeout_timestamp, 0);
+    let expected = format!(
+        r#"{{"amount":"4299408","denom":"transfer/channel-0/uatom","receiver":"{RECEIVER}","sender":"{SENDER}"}}"#
+    );
+    assert_eq!(packet.data, expected.as_bytes());
+    assert_eq!(writes.iter().count(), 7);
+    assert!(writes.iter().all(|(name, _, _)| name != "hooks-for-ibc"));
+    Ok(())
+}
+
 #[test]
 fn bad_transfers_fail_before_the_limiter() -> Result<()> {
     let (recorded, mut pending) = load()?;

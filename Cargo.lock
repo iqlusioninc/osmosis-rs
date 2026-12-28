@@ -739,6 +739,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "cosmos-sdk-signing"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=4ef7ab77fe301be18d4b8216bc710310e0c4043c#4ef7ab77fe301be18d4b8216bc710310e0c4043c"
+
+[[package]]
 name = "cosmos-sdk-slashing"
 version = "0.1.0"
 source = "git+https://github.com/iqlusioninc/cosmos-sdk-rs?rev=1b67f060b30f3bc439a04b4f634434940bd32c33#1b67f060b30f3bc439a04b4f634434940bd32c33"
@@ -2476,6 +2481,7 @@ dependencies = [
  "celestia-proto",
  "cosmos-sdk-math",
  "cosmos-sdk-proofs",
+ "cosmos-sdk-signing",
  "cosmos-sdk-slashing",
  "cosmos-sdk-store",
  "cosmos-sdk-types",

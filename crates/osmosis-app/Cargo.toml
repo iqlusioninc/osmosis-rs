@@ -18,6 +18,7 @@ wasm = ["dep:cosmos-sdk-proofs", "dep:cosmwasm-std", "dep:cosmwasm-vm", "dep:was
 cosmos-sdk-proofs = { workspace = true, optional = true }
 cosmos-sdk-types.workspace = true
 cosmos-sdk-math.workspace = true
+cosmos-sdk-signing.workspace = true
 cosmos-sdk-slashing.workspace = true
 cosmos-sdk-store.workspace = true
 cosmwasm-std = { workspace = true, optional = true }
