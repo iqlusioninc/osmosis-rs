@@ -361,7 +361,13 @@ delegates 11,950 OSMO and collects 547,936 uosmo. Its updated validator
 record enters staking history one height later. The voting power takes
 effect two heights later. The test checks both validator hashes and the
 proposed writes against signed headers and parent and successor proofs.
-Validator membership changes remain unsupported.
+Each height reads the current staking record of every bonded operator.
+A stake change can alter tokens and shares even when voting power stays
+the same. A regression over the signed 79,260,989 parent checks both
+fields at the next height after two small synthetic withdrawals.
+Validator membership changes remain unsupported. To refresh the extra
+parent proofs, run `python3 scripts/record_validators.py HTTPS_RPC_URL`
+with an archive that serves the recorded heights.
 
 A redelegation from a jailed, unbonded validator to a bonded validator
 can complete immediately. At 79,260,482 it paid 729,149 uosmo in rewards

@@ -83,11 +83,10 @@ pub(super) fn history(store: &impl Store, header: &Header, changes: &mut Changes
         "missing prior staking validator set"
     );
 
-    // At H + 1 the SDK already includes the changes made at EndBlock H.
-    // Consensus applies their voting powers to the H + 2 commit.
-    if header.validators_hash != header.next_validators_hash {
-        super::staking::power::refresh(store, header, &mut info.validators)?;
-    }
+    // History at H+1 includes the staking records after H. Consensus
+    // applies power changes at H+2, and a small stake change may never
+    // change power at all.
+    super::staking::power::refresh(store, header, &mut info.validators)?;
     // The SDK's FinalizeBlock context supplies just these header fields.
     let summary = Header {
         chain_id: header.chain_id.clone(),

@@ -18,7 +18,13 @@ struct Recording(Value);
 
 impl Recording {
     fn with_queues(base: Value) -> Result<Self> {
-        Self(base).proofs(include_str!("fixtures/staking-queues.json"))
+        Self(base)
+            .proofs(include_str!("fixtures/staking-queues.json"))?
+            .validator_proofs()
+    }
+
+    fn validator_proofs(self) -> Result<Self> {
+        self.proofs(include_str!("fixtures/validators-replay.json"))
     }
 
     fn proofs(mut self, bytes: &str) -> Result<Self> {
@@ -460,7 +466,8 @@ fn completes_the_due_unbonding_from_verified_queue_proofs() -> Result<()> {
     const PARENT: i64 = 79_255_448;
     let rpc = Recording(serde_json::from_str(include_str!(
         "fixtures/unbonding-79255448.json"
-    ))?);
+    ))?)
+    .validator_proofs()?;
     let hash = hex::decode("664953C7DAD92907F87585252C449AE05764F5997EBBD270A3F77E3D8188D61D")?;
     let mut follower = Follower::new(&rpc, PARENT, &hash, Config::default())?;
     let now = Time::from_unix(1_798_380_900, 0);
