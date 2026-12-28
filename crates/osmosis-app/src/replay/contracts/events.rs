@@ -140,7 +140,7 @@ impl Events {
     pub(super) fn burn(&mut self, msg: &MsgTransfer) -> Result<()> {
         let token = msg.token.as_ref().context("missing transfer token")?;
         let amount = format!("{}{}", token.amount, token.denom);
-        self.burn_coins(&msg.sender, ibc_types::transfer::PORT_ID, &amount)
+        self.burn_coins(&msg.sender, cosmos_sdk_ibc::transfer::PORT_ID, &amount)
     }
 
     pub(super) fn factory_burn(&mut self, from: &str, amount: &str) -> Result<()> {

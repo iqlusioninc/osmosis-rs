@@ -30,7 +30,7 @@ pub(super) fn parse(sender: &str, message: &CosmosMsg) -> Result<Option<MsgTrans
             timeout,
             memo,
         }) => MsgTransfer {
-            source_port: ibc_types::transfer::PORT_ID.into(),
+            source_port: cosmos_sdk_ibc::transfer::PORT_ID.into(),
             source_channel: channel_id.clone(),
             token: Some(Coin {
                 denom: amount.denom.clone(),

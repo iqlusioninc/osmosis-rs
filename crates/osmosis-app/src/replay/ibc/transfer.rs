@@ -15,14 +15,16 @@ use celestia_proto::{
     },
 };
 use cosmos_sdk_capability as capability;
+use cosmos_sdk_ibc::{host, packet, transfer};
 use cosmos_sdk_store::wasmd;
 use ctypes::Time;
-use ibc_types::{height, host, packet, transfer};
 use osmosis_state::{Changes, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Any, CLIENT, Client, Consensus, STORE, decode, nanos, read};
+use super::{
+    Any, CLIENT, Client, Consensus, STORE, decode, nanos, packet_commitment, read, wire_height,
+};
 use crate::{bank, codec::amount, fees::validate_denom};
 
 pub(super) const PORT: &str = transfer::PORT_ID;
@@ -94,13 +96,16 @@ fn returning_denom(store: &impl Store, channel: &str, denom: &str) -> Result<Str
     ensure!(hash.len() == 64, "wrong transfer hash length");
     let key = [transfer::DENOM_TRACE_KEY, &hex::decode(hash)?].concat();
     let trace: DenomTrace = decode(&read(store, PORT, &key)?)?;
-    ensure!(transfer::ibc_denom(&trace) == denom, "denom trace mismatch");
+    ensure!(
+        transfer::ibc_denom(&trace.path, &trace.base_denom) == denom,
+        "denom trace mismatch"
+    );
     ensure!(
         trace.path == format!("{PORT}/{channel}"),
         "only single-hop returning vouchers supported"
     );
     validate_denom(&trace.base_denom)?;
-    Ok(transfer::full_denom_path(&trace))
+    Ok(transfer::full_denom_path(&trace.path, &trace.base_denom))
 }
 
 fn u64_at(store: &impl Store, name: &str, key: &[u8]) -> Result<u64> {
@@ -162,9 +167,12 @@ pub(super) fn active_client(store: &impl Store, now: Time, id: &str) -> Result<(
     let state: Any = decode(&read(store, STORE, &host::full_client_state_key(id))?)?;
     ensure!(state.type_url == CLIENT, "unexpected IBC client type");
     let client: Client = decode(&state.value)?;
-    ensure!(height::is_zero(&client.frozen), "frozen IBC client");
+    ensure!(wire_height(&client.frozen).is_zero(), "frozen IBC client");
     ensure!(client.latest.revision_height > 0, "zero client height");
-    let state = Consensus::load(store, &host::full_consensus_state_key(id, &client.latest))?;
+    let state = Consensus::load(
+        store,
+        &host::full_consensus_state_key(id, wire_height(&client.latest)),
+    )?;
     let trusted = state.block_time()?.unix_nanos();
     ensure!(
         trusted + i128::from(nanos(&client.trusting_period)?) > now.unix_nanos(),
@@ -185,10 +193,13 @@ fn counterparty(
     let (cp, connection, connection_id) = endpoint(store, id)?;
     let (client, trusted) = active_client(store, now, &connection.client_id)?;
     ensure!(
-        !height::timeout_elapsed(
-            &msg.timeout_height.unwrap_or_default(),
+        !packet::timeout_elapsed(
+            msg.timeout_height
+                .as_ref()
+                .map(wire_height)
+                .unwrap_or_default(),
             msg.timeout_timestamp,
-            &client.latest,
+            wire_height(&client.latest),
             u64::try_from(trusted)?
         ),
         "IBC timeout elapsed"
@@ -366,7 +377,7 @@ pub(in crate::replay) fn send(
         timeout_timestamp: msg.timeout_timestamp,
     };
     delta.set(STORE, next, following.to_be_bytes().to_vec());
-    delta.set(STORE, commitment, packet::commit_packet(&packet));
+    delta.set(STORE, commitment, packet_commitment(&packet).to_vec());
     Ok((delta, packet, connection))
 }
 

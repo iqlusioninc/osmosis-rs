@@ -15,6 +15,7 @@ workspace = true
 wasm = ["dep:cosmos-sdk-capability", "dep:cosmos-sdk-proofs", "dep:cosmos-sdk-wasmd", "dep:cosmwasm-std", "dep:cosmwasm-vm", "dep:wasmer"]
 
 [dependencies]
+cosmos-sdk-ibc.workspace = true
 cosmos-sdk-json.workspace = true
 cosmos-sdk-capability = { workspace = true, optional = true }
 cosmos-sdk-proofs = { workspace = true, optional = true }
@@ -33,7 +34,6 @@ bech32.workspace = true
 celestia-proto.workspace = true
 ctypes.workspace = true
 hex.workspace = true
-ibc-types.workspace = true
 light.workspace = true
 num-bigint.workspace = true
 num-integer.workspace = true
