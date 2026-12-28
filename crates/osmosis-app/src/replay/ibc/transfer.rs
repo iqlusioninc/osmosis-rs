@@ -378,11 +378,8 @@ fn sender_and_memo(
 ) -> Result<(Vec<u8>, Option<String>)> {
     ensure!(msg.sender == signer, "IBC transfer signer mismatch");
     let owner = bank::address(signer)?;
-    ensure!(
-        (1..=90).contains(&msg.receiver.len())
-            && msg.receiver.bytes().all(|b| b.is_ascii_alphanumeric()),
-        "unsupported receiver"
-    );
+    // The destination chain defines address syntax. local_callback
+    // applies ICS-20's byte limits before inspecting any memo fields.
     let height = msg.timeout_height.unwrap_or_default();
     ensure!(
         height.revision_height != 0 || (height.revision_number == 0 && msg.timeout_timestamp != 0),
@@ -499,6 +496,45 @@ pub(in crate::replay) fn send(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_remote_chain_defines_receiver_syntax() -> Result<()> {
+        struct NoCallback;
+        impl Store for NoCallback {
+            fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+                bail!("unexpected local callback")
+            }
+        }
+
+        let sender = "osmo1kraanvp2ayjv4axf5r6t7ek5k95g6yjyh5qhts";
+        let owner = bank::address(sender)?;
+        let mut msg = MsgTransfer {
+            sender: sender.into(),
+            timeout_timestamp: 1,
+            ..Default::default()
+        };
+        for remote in [
+            "lava@1kraanvp2ayjv4axf5r6t7ek5k95g6yjy8hyz60".to_owned(),
+            "remote/address?key=☀".to_owned(),
+            "é".repeat(transfer::MAX_RECEIVER_BYTES / 2),
+        ] {
+            msg.receiver = remote;
+            assert_eq!(
+                sender_and_memo(&msg, sender, &NoCallback)?,
+                (owner.clone(), None)
+            );
+        }
+        msg.receiver.push('x');
+        assert!(sender_and_memo(&msg, sender, &NoCallback).is_err());
+        msg.receiver = " \u{3000}\t".into();
+        assert!(sender_and_memo(&msg, sender, &NoCallback).is_err());
+        msg.receiver = "dest".into();
+        msg.memo = "x".repeat(transfer::MAX_MEMO_BYTES + 1);
+        assert!(sender_and_memo(&msg, sender, &NoCallback).is_err());
+        msg.memo.clear();
+        assert!(sender_and_memo(&msg, "wrong-signer", &NoCallback).is_err());
+        Ok(())
+    }
 
     #[test]
     fn remote_memo_removes_only_the_callback_and_orders_forward_fields() -> Result<()> {
