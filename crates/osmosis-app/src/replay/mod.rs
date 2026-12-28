@@ -8,8 +8,8 @@ mod alloy;
 mod begin;
 #[cfg(feature = "wasm")]
 mod contracts;
+mod gamm;
 mod ibc;
-mod join;
 mod liquidity;
 mod protocol;
 #[cfg(test)]
@@ -291,7 +291,9 @@ fn run_messages(
                     &message.value,
                     &mut writes,
                 )?,
-                join::JOIN => join::apply(&parent, tx, &message.value, &mut writes, &mut touched)?,
+                gamm::JOIN | gamm::EXIT => {
+                    gamm::apply(&parent, tx, message, &mut writes, &mut touched)?
+                }
                 liquidity::position::spread::COLLECT => {
                     liquidity::position::spread::apply(&parent, tx, &message.value, &mut writes)?
                 }

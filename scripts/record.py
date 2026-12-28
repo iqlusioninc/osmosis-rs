@@ -1,6 +1,7 @@
 """Record the public osmosis-1 RPC responses used in the offline tests."""
 
 import base64
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -48,6 +49,41 @@ def memo_params():
 def account_index(number, height):
     """Record the unique index rewritten by x/auth on every sequence change."""
     query("acc", b"accountNumber" + number.to_bytes(8, "big"), height)
+
+
+def pool_change(pool_id, account_number, signer, pool, assets, timestamp):
+    """Record every changed account, reserve, LP coin and two-asset price."""
+    record_chain(count=2)
+    memo_params()
+    issuer = hashlib.sha256(b"gamm").digest()[:20]
+    collector = hashlib.sha256(b"fee_collector").digest()[:20]
+    shares = f"gamm/pool/{pool_id}".encode()
+    pair = b"|".join(assets)
+    for denom in assets:
+        if denom.startswith(b"factory/"):
+            query("tokenfactory", b"denoms|" + denom + b"|beforesendhook")
+    for height in (HEIGHT, HEIGHT + 1):
+        query("acc", b"\x01" + signer, height)
+        account_index(account_number, height)
+        query("wasm", b"\x08", height)
+        query("gamm", b"\x02" + pool_id.to_bytes(8, "big"), height)
+        for denom in assets:
+            query("gamm", b"\x03" + denom, height)
+        query("twap", f"recent_twap|{pool_id:020}|".encode() + pair, height)
+        query("bank", b"\x00" + shares, height)
+        for owner, denoms in [
+            (signer, (*assets, shares, b"uosmo")),
+            (pool, assets),
+            (issuer, (shares,)),
+            (collector, (b"uosmo",)),
+        ]:
+            prefix = bytes([2, len(owner)]) + owner
+            for denom in dict.fromkeys(denoms):
+                query("bank", prefix + denom, height)
+    query(
+        "twap", f"historical_pool_index|{pool_id}|".encode() + pair + b"|" + timestamp,
+        HEIGHT + 1,
+    )
 
 
 def state_entries(keys, height):

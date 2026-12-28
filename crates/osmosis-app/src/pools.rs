@@ -13,7 +13,7 @@ mod contract;
 pub(crate) use contract::{CosmWasmPool, stargate_estimate, stargate_pool};
 
 mod settlement;
-pub(crate) use settlement::{Gamm, join_gamm, update_gamm};
+pub(crate) use settlement::{Gamm, LiquidityChange, settle_liquidity, update_gamm};
 mod quotes;
 mod routes;
 pub(crate) use quotes::NoQuote;
