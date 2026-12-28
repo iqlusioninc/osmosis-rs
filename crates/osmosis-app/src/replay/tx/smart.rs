@@ -289,9 +289,9 @@ impl Authority {
                 chain_id,
                 account_number: account.number,
                 sequence: account.sequence,
-                timeout_height: body.timeout,
+                timeout_height: body.timeout(),
                 msgs: [&request.msg],
-                memo: &body.memo,
+                memo: body.memo(),
             },
             signature_data: SignatureData {
                 signers: [owner],
