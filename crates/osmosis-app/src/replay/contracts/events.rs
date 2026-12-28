@@ -248,6 +248,12 @@ impl Events {
                 input
             }
             (Estimate::Concentrated(result), Prices::Concentrated(_)) => {
+                // A reply can inspect cross_tick events. Stop until the
+                // contract event encoder can reproduce those attributes.
+                ensure!(
+                    result.ticks_crossed == 0,
+                    "crossing events in a Wasm reply unsupported"
+                );
                 let pool = pools::concentrated(store, hop.pool_id)?;
                 let spread = result.spread.ceil()?.truncate_int();
                 let input = format!("{}{denom}", net.checked_sub(&spread)?);

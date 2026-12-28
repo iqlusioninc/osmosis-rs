@@ -122,7 +122,10 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                     let prices = swaps::apply_hop(
                         &self.changes.overlay(self.store),
                         &mut writes,
-                        &account,
+                        swaps::Trader {
+                            account: &account,
+                            time: self.header.time,
+                        },
                         input,
                         hop,
                         quote,

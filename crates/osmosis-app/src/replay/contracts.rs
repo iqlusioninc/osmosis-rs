@@ -343,6 +343,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             trade.settle_observed(
                 &state,
                 &mut delta,
+                self.header.time,
                 self.touched,
                 |input, hop, quote, prices| {
                     self.events
@@ -399,7 +400,10 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 let prices = swaps::apply_hop(
                     &state,
                     &mut delta,
-                    &account,
+                    swaps::Trader {
+                        account: &account,
+                        time: self.header.time,
+                    },
                     input,
                     hop,
                     &quote,

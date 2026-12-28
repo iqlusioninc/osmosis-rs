@@ -17,6 +17,7 @@ use prost::Message as _;
 pub(super) fn execute(
     store: &impl OrderedStore,
     changes: &mut Changes,
+    time: ctypes::Time,
     prices: &mut BTreeMap<u64, Prices>,
     trade: &Selection,
 ) -> Result<()> {
@@ -49,7 +50,10 @@ pub(super) fn execute(
         let price = swaps::apply_hop(
             &changes.overlay(store),
             &mut writes,
-            &module,
+            swaps::Trader {
+                account: &module,
+                time,
+            },
             token,
             hop,
             quote,

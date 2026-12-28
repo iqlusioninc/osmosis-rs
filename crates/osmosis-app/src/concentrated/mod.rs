@@ -6,6 +6,7 @@
 
 mod math;
 mod tick;
+pub(crate) use tick::key as tick_key;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use num_bigint::{BigInt, BigUint};
@@ -42,6 +43,16 @@ enum Direction {
     Increasing,
 }
 
+// Keep per-step charges until settlement. The division by active
+// liquidity must truncate separately on each side of a crossing.
+// The quote loop already bounds this vector by MAX_STEPS.
+#[derive(Debug)]
+pub(crate) struct Charge {
+    pub liquidity: LegacyDec,
+    pub spread: LegacyDec,
+    pub crossed: Option<i64>,
+}
+
 /// Amounts and final pool state for a single-pool swap.
 #[derive(Debug)]
 pub struct Quote {
@@ -59,6 +70,7 @@ pub struct Quote {
     pub liquidity: LegacyDec,
     /// Number of initialized ticks crossed, including empty ranges.
     pub ticks_crossed: u32,
+    pub(crate) charges: Vec<Charge>,
 }
 
 impl Quote {
@@ -121,7 +133,7 @@ struct Swap {
     remaining: BigUint,
     calculated: BigUint,
     spread: BigUint,
-    ticks_crossed: u32,
+    charges: Vec<Charge>,
 }
 
 impl Swap {
@@ -154,7 +166,7 @@ impl Swap {
             remaining,
             calculated: BigUint::zero(),
             spread: BigUint::zero(),
-            ticks_crossed: 0,
+            charges: Vec::new(),
         })
     }
 
@@ -208,12 +220,16 @@ impl Swap {
                 Kind::ExactOut => (step.output, step.input + &step.spread),
             };
             ensure!(spent <= self.remaining, "step exceeded remaining amount");
+            self.charges.push(Charge {
+                liquidity: decimal(&self.liquidity)?,
+                spread: decimal(&step.spread)?,
+                crossed: (step.price == boundary).then_some(next.index),
+            });
             self.spread += step.spread;
             self.remaining -= spent;
             self.calculated += gained;
             if step.price == boundary {
                 (self.tick, self.liquidity) = next.cross(&self.liquidity, self.direction)?;
-                self.ticks_crossed += 1;
             } else if step.price != self.price {
                 self.tick = tick_at(&step.price)?;
             } else {
@@ -373,6 +389,12 @@ pub(crate) fn quote_with_fee(
         tick: swap.tick,
         sqrt_price: swap.price,
         liquidity: decimal(&swap.liquidity)?,
-        ticks_crossed: swap.ticks_crossed,
+        ticks_crossed: swap
+            .charges
+            .iter()
+            .filter(|c| c.crossed.is_some())
+            .count()
+            .try_into()?,
+        charges: swap.charges,
     })
 }

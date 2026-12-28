@@ -21,7 +21,7 @@ pub(super) struct Tick {
 
 // All keys in the tick subspace have this fixed length. Appending a zero
 // places the probe after the tick itself and before its immediate successor.
-fn key(pool: u64, tick: i64) -> [u8; 18] {
+pub(crate) fn key(pool: u64, tick: i64) -> [u8; 18] {
     let mut bytes = [0; 18];
     bytes[0] = 1;
     bytes[1..9].copy_from_slice(&pool.to_be_bytes());

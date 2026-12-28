@@ -141,7 +141,7 @@ fn best_route(
 
 pub(super) fn run(
     store: &impl OrderedStore,
-    height: i64,
+    header: &ctypes::Header,
     swaps: &[Swap],
     prices: &mut BTreeMap<u64, Prices>,
 ) -> Result<Changes> {
@@ -152,7 +152,7 @@ pub(super) fn run(
         return Ok(changes);
     }
     let last = read_u64(store, STORE, &[14, 14])?;
-    let height = u64::try_from(height)?;
+    let height = u64::try_from(header.height)?;
     ensure!(last <= height, "invalid ProtoRev height");
     if last != height {
         changes.set(STORE, vec![13, 13], 0u64.to_be_bytes().to_vec());
@@ -184,7 +184,7 @@ pub(super) fn run(
         let Some(trade) = best_route(&changes.overlay(store), &config, swap, &mut budget)? else {
             continue;
         };
-        settle::execute(store, &mut changes, &mut updated, &trade)?;
+        settle::execute(store, &mut changes, header.time, &mut updated, &trade)?;
     }
     if budget.spent != spent {
         changes.set(STORE, vec![13, 13], budget.spent.to_be_bytes().to_vec());

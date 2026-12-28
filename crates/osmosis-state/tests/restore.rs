@@ -381,7 +381,7 @@ fn candidate_isolated_until_verified_and_survives_reopen() -> Result<()> {
 }
 
 #[test]
-fn pending_writes_invalidate_neighbor_proofs_in_the_affected_interval() -> Result<()> {
+fn neighbor_reads_see_replacements_and_reject_changed_boundaries() -> Result<()> {
     use osmosis_state::Changes;
     let (stream, commit) = fixture()?;
     let tmp = tempfile::tempdir()?;
@@ -396,6 +396,23 @@ fn pending_writes_invalidate_neighbor_proofs_in_the_affected_interval() -> Resul
         pending.overlay(&parent).neighbors("bank", &probe)?,
         parent.neighbors("bank", &probe)?
     );
+    pending.set("bank", 10u32.to_be_bytes().to_vec(), vec![91]);
+    pending.set("bank", 11u32.to_be_bytes().to_vec(), vec![]);
+    {
+        let view = pending.overlay(&parent);
+        let neighbors = view.neighbors("bank", &probe)?;
+        assert_eq!(neighbors.left.map(|row| row.value), Some(vec![91]));
+        assert_eq!(neighbors.right.map(|row| row.value), Some(vec![]));
+        let mut child = Changes::default();
+        child.set("bank", 10u32.to_be_bytes().to_vec(), vec![92]);
+        let refreshed = child.overlay(&view).neighbors("bank", &probe)?;
+        assert_eq!(refreshed.left.map(|row| row.value), Some(vec![92]));
+        child.set("bank", probe.clone(), vec![1]);
+        assert!(child.overlay(&view).neighbors("bank", &probe).is_err());
+        let mut child = Changes::default();
+        child.set("bank", [probe.as_slice(), &[1]].concat(), vec![2]);
+        assert!(child.overlay(&view).neighbors("bank", &probe).is_err());
+    }
     pending.remove("bank", 11u32.to_be_bytes().to_vec());
     assert!(pending.overlay(&parent).neighbors("bank", &probe).is_err());
     assert_eq!(
