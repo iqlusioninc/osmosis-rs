@@ -397,7 +397,12 @@ native bank sends, withdrawals, exact-input and exact-output swaps
 Single and multi-send replay check the default bank policy, the uosmo
 override and the absence of a before-send hook. Each uses the shared
 Osmosis keeper order and publishes writes only after all checks pass.
-Multi-send accepts one native input and existing base accounts.
+Multi-send accepts one native input. A transfer to a new address creates
+a base account using the same counter and index as an incoming voucher.
+Repeated outputs reuse the account. At 79,258,029 the transfer of
+6,013,464,549 uosmo created account 4,735,537. The test compares its
+protobuf bytes with the chain, and replay matched all 17 writes together
+against the next signed header.
 The seven outputs at 79,222,446
 total 2,305,065 uosmo. Each recipient ends with 2,000,000 uosmo.
 The fixture checks the signed result and all eight account balances.
@@ -457,7 +462,7 @@ root=$PWD
   cmp - crates/osmosis-app/tests/fixtures/legacy-swaps.tsv
 ```
 
-Supported messages include native uosmo sends between existing base accounts
+Supported messages include native uosmo sends to new or existing base accounts
 and exact-input and exact-output swaps. Replay accepts up to eight paths, eight
 hops per path and sixteen hops total. Each visit counts. Exact-input
 execution can revisit a pool in the same path. Each hop reads the
@@ -719,7 +724,7 @@ block matched the signed commitments.
 
 With `wasm`, a signed `MsgExec` can dispatch up to eight messages. These can
 be exact-input poolmanager or GAMM swaps, Wasm contract executions or
-native bank sends between existing base accounts. Each sender must be
+native bank sends to base accounts. Each sender must be
 the signer or have a current grant to that signer for the exact message
 type. Replay supports generic grants and the bank's spend-limited
 `SendAuthorization`. Other authorizations and nested grants stop replay.

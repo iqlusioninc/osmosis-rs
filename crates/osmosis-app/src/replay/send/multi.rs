@@ -1,4 +1,4 @@
-//! Single-input native bank multi-sends to existing base accounts.
+//! Single-input native bank multi-sends to base accounts.
 
 use anyhow::{Result, ensure};
 use celestia_proto::cosmos::{bank::v1beta1::MsgMultiSend, base::v1beta1::Coin};
@@ -85,8 +85,7 @@ pub(in crate::replay) fn apply(
                 balances::adjust(store, &mut writes, &output.address, DENOM, &output.value)?;
             }
             MultiSendStep::EnsureAccount(output) => {
-                // Exclude new accounts, module recipients and vesting.
-                tx::existing_recipient(store, &output.address)?;
+                tx::ensure_recipient(store, &mut writes, &output.address)?;
             }
             // Authentication already checked the sender's recovery and
             // freeze rules. Events do not enter the response protobuf.
