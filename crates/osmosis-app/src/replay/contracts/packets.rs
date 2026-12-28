@@ -105,11 +105,31 @@ impl Transfer {
     /// Credit the packet in a private batch. A failed aggregate escrow
     /// check must discard the debit, credit and any new recipient.
     fn receive_tokens(&self, store: &impl Store, packet: &Packet) -> Result<(String, Changes)> {
-        let (action, denom) = local_token(store, packet, &self.denom)?;
+        let token = local_token(store, packet, &self.denom)?;
+        let destination = (
+            packet.destination_port.as_str(),
+            packet.destination_channel.as_str(),
+        );
+        self.credit(store, destination, token, &self.receiver)
+    }
+
+    fn refund_tokens(&self, store: &impl Store, source: (&str, &str)) -> Result<(String, Changes)> {
+        let local = IbcGo::V8.refund_denom(source, &self.denom);
+        let token = resolve_token(store, local)?;
+        self.credit(store, source, token, &self.sender)
+    }
+
+    fn credit(
+        &self,
+        store: &impl Store,
+        channel: (&str, &str),
+        (action, denom): (ReceiveAction, String),
+        recipient: &str,
+    ) -> Result<(String, Changes)> {
         let value = amount(self.amount.as_bytes())?;
         ensure!(value.is_positive(), "empty voucher transfer");
         let mut changes = Changes::default();
-        let owner = tx::receive_account(store, &mut changes, &self.receiver)?;
+        let owner = tx::receive_account(store, &mut changes, recipient)?;
         match action {
             ReceiveAction::Mint => {
                 let module = bank::module(transfer::PORT_ID);
@@ -117,8 +137,7 @@ impl Transfer {
                 bank::transfer(store, &mut changes, &module, &owner, &denom, &value)?;
             }
             ReceiveAction::Unescrow => {
-                let escrow =
-                    transfer::escrow_address(&packet.destination_port, &packet.destination_channel);
+                let escrow = transfer::escrow_address(channel.0, channel.1);
                 bank::transfer(store, &mut changes, &escrow, &owner, &denom, &value)?;
                 crate::replay::ibc::transfer::adjust_escrow(
                     store,
@@ -154,17 +173,19 @@ fn local_token(
         (&packet.destination_port, &packet.destination_channel),
         denom,
     );
+    resolve_token(store, local)
+}
+
+fn resolve_token(
+    store: &impl Store,
+    local: transfer::ReceivedDenom,
+) -> Result<(ReceiveAction, String)> {
     if local.action == ReceiveAction::Unescrow && local.path.is_empty() {
         validate_denom(&local.base)?;
         crate::replay::send::check_hook_for(store, &local.base)?;
         return Ok((local.action, local.base));
     }
     Ok((local.action, proven_voucher(store, local.trace())?))
-}
-
-fn voucher(store: &impl Store, channel: &str, denom: &str) -> Result<String> {
-    let full = format!("transfer/{channel}/{denom}");
-    proven_voucher(store, IbcGo::V8.parse_denom(&full))
 }
 
 fn proven_voucher(store: &impl Store, parsed: transfer::Trace<'_>) -> Result<String> {
@@ -271,22 +292,10 @@ fn failed_callback(
             .is_none(),
         "error acknowledgement for a live contract unsupported"
     );
-    // Support a direct refund of a voucher previously burned on return.
-    // Check the trace, recipient and bank operations in a throwaway cache.
-    // The transaction failure also discards the rate limiter's undo.
+    // Reconstruct the refund in a private batch. The exhausted callback
+    // rolls back both the bank operations and the rate limiter's undo.
     tx::existing_recipient(state, &owner)?;
-    let channel = &packet.source_channel;
-    let base = data
-        .denom
-        .strip_prefix(&format!("transfer/{channel}/"))
-        .context("expected a returning voucher")?;
-    ensure!(!base.contains('/'), "only direct voucher refunds supported");
-    let denom = voucher(state, channel, base)?;
-    let value = amount(data.amount.as_bytes())?;
-    let module = bank::module(transfer::PORT_ID);
-    let mut refund = Changes::default();
-    bank::mint(state, &mut refund, &module, &denom, &value)?;
-    bank::transfer(state, &mut refund, &module, &owner, &denom, &value)?;
+    data.refund_tokens(state, (&packet.source_port, &packet.source_channel))?;
     Ok(Outcome::CallbackOutOfGas)
 }
 

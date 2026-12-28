@@ -590,6 +590,14 @@ proofs and the refund inputs, then discards all message writes, including
 the client update. Only the seven ante writes survive. This case requires
 a positive gas limit below the callback charge. The code checks the
 signed result and app hash without estimating exact gas consumed.
+
+For this rollback check the shared v8 refund rule keeps every hop of the
+original denomination. It restores burned vouchers by minting and credits
+escrowed tokens from the source channel. The latter reduces total escrow
+without changing supply. Two tests simulate refunds using the authenticated
+channel balances at 79,258,156 and 79,258,667. Replay still stops on
+ordinary error acknowledgements outside the failed callback case.
+
 A direct exact-output swap can also begin with a CosmWasm pool. Replay
 quotes the route backwards using each pool's requested input and rounded
 taker fee. It sends the signed maximum to the first contract, checks the
