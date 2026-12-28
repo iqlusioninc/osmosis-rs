@@ -187,8 +187,13 @@ impl Split {
             .first()
             .context("missing swap path")?
             .common_end(kind)?;
-        let mut seen = BTreeSet::new();
+        let mut paths = BTreeSet::new();
+        let mut remaining = pools::MAX_HOPS;
         for path in &self.paths {
+            remaining = remaining
+                .checked_sub(path.pools.len())
+                .context("swap exceeds replay hop limit")?;
+            let mut seen = BTreeSet::new();
             ensure!(
                 path.common_end(kind)? == common,
                 "inconsistent split denomination"
@@ -202,11 +207,15 @@ impl Split {
                     route.pool_id != 0 && seen.insert(route.pool_id),
                     "invalid or repeated pool ID"
                 );
-                ensure!(
-                    seen.len() <= pools::MAX_HOPS,
-                    "swap exceeds replay hop limit"
-                );
             }
+            // v33 compares the whole path without its amount. Different
+            // paths can revisit a pool after the previous path settles.
+            let route: Vec<_> = path
+                .pools
+                .iter()
+                .map(|hop| (hop.pool_id, hop.denom.as_str()))
+                .collect();
+            ensure!(paths.insert(route), "duplicate swap path");
         }
         Ok(())
     }
@@ -265,16 +274,66 @@ pub(super) struct ContractOutput<'a> {
 /// delegated grant before reading the pool or any balances.
 pub(super) struct Trade {
     trade: Split,
+    #[cfg(feature = "wasm")]
+    split_input: bool,
     kind: Kind,
     address: Vec<u8>,
 }
 
 #[cfg(feature = "wasm")]
-pub(super) struct ContractPool {
-    pub id: u64,
-    pub input: Coin,
-    pub output: String,
-    pub minimum: Int,
+pub(super) struct InputLeg {
+    pub hop: Hop,
+    pub contract: bool,
+}
+
+#[cfg(feature = "wasm")]
+struct InputPath {
+    legs: Vec<InputLeg>,
+    specified: Int,
+}
+
+#[cfg(feature = "wasm")]
+pub(super) struct ContractInput {
+    input: String,
+    paths: Vec<InputPath>,
+    minimum: Int,
+    split: bool,
+}
+
+#[cfg(feature = "wasm")]
+impl ContractInput {
+    /// RouteExactAmountIn uses one for intermediate hops. A split sends
+    /// zero to each final hop and checks the signed minimum on the sum,
+    /// even if the message carries just one path.
+    pub(super) fn settle(
+        self,
+        mut execute: impl FnMut(&str, &InputLeg, &Int, &Int) -> Result<Int>,
+    ) -> Result<Vec<u8>> {
+        let mut total = Int::zero();
+        let one = Int::from_u64(1);
+        let final_limit = if self.split {
+            Int::zero()
+        } else {
+            self.minimum.clone()
+        };
+        for path in self.paths {
+            let mut denom = self.input.as_str();
+            let mut value = path.specified;
+            for (i, leg) in path.legs.iter().enumerate() {
+                let limit = if i + 1 == path.legs.len() {
+                    &final_limit
+                } else {
+                    &one
+                };
+                value = execute(denom, leg, &value, limit)?;
+                ensure!(&value >= limit, MinimumOutput);
+                denom = &leg.hop.token_out;
+            }
+            total = total.checked_add(&value)?;
+        }
+        ensure!(total >= self.minimum, MinimumOutput);
+        Ok(total.marshal().encode_to_vec())
+    }
 }
 
 impl Trade {
@@ -295,6 +354,8 @@ impl Trade {
         check(&trade.sender, &address)?;
         Ok(Self {
             trade,
+            #[cfg(feature = "wasm")]
+            split_input: url == SPLIT_IN,
             kind,
             address,
         })
@@ -343,60 +404,40 @@ impl Trade {
         }))
     }
 
-    // A single path may start with a CosmWasm pool. The native router
-    // quotes any remaining hops after the pool has settled its output.
+    // A mixed route must execute each hop before quoting the next one.
+    // Identify the pool types up front without reading mutable reserves.
     #[cfg(feature = "wasm")]
-    pub(super) fn contract_pool(&self, store: &impl Store) -> Result<Option<ContractPool>> {
-        let [path] = self.trade.paths.as_slice() else {
-            return Ok(None);
-        };
-        let [route, tail @ ..] = path.pools.as_slice() else {
-            return Ok(None);
-        };
-        if self.kind != Kind::ExactIn || pools::route_type(store, route.pool_id)? != 3 {
+    pub(super) fn contract_input(&self, store: &impl Store) -> Result<Option<ContractInput>> {
+        if self.kind != Kind::ExactIn {
             return Ok(None);
         }
+        let mut paths = Vec::with_capacity(self.trade.paths.len());
+        let mut mixed = false;
+        for path in &self.trade.paths {
+            let (_, hops) = path.trading_order(&self.trade.denom, self.kind)?;
+            let mut legs = Vec::with_capacity(hops.len());
+            for hop in hops {
+                let contract = pools::protocol_type(store, hop.pool_id)? == 3;
+                mixed |= contract;
+                legs.push(InputLeg { hop, contract });
+            }
+            paths.push(InputPath {
+                specified: amount(&path.specified)?,
+                legs,
+            });
+        }
+        if !mixed {
+            return Ok(None);
+        }
+        self.check_sender_fee(store)?;
         let minimum = amount(&self.trade.limit)?;
         ensure!(minimum.is_positive(), "expected positive minimum output");
-        Ok(Some(ContractPool {
-            id: route.pool_id,
-            input: Coin {
-                denom: self.trade.denom.clone(),
-                amount: path.specified.clone(),
-            },
-            output: route.denom.clone(),
-            // RouteExactAmountIn sets a minimum of one for each
-            // intermediate hop. The signed minimum is for the final asset.
-            minimum: if tail.is_empty() {
-                minimum
-            } else {
-                Int::from_u64(1)
-            },
+        Ok(Some(ContractInput {
+            input: self.trade.denom.clone(),
+            paths,
+            minimum,
+            split: self.split_input,
         }))
-    }
-
-    #[cfg(feature = "wasm")]
-    pub(super) fn native_remainder(&self, received: &Int) -> Option<Self> {
-        let [path] = self.trade.paths.as_slice() else {
-            return None;
-        };
-        let (first, tail) = path.pools.split_first()?;
-        if tail.is_empty() {
-            return None;
-        }
-        Some(Self {
-            trade: Split::single(
-                self.trade.sender.clone(),
-                tail.to_vec(),
-                Coin {
-                    denom: first.denom.clone(),
-                    amount: received.marshal(),
-                },
-                self.trade.limit.clone(),
-            ),
-            kind: Kind::ExactIn,
-            address: self.address.clone(),
-        })
     }
 
     pub(super) fn settle(
@@ -727,12 +768,90 @@ mod tests {
         trade.paths[1].pools = vec![hop(6, "uatom")];
         trade.validate(Kind::ExactIn)?;
         trade.paths[1].pools = vec![hop(1, "uatom")];
+        trade.validate(Kind::ExactIn)?;
+        trade.paths[1].pools = trade.paths[0].pools.clone();
+        assert!(trade.validate(Kind::ExactIn).is_err());
+        trade.paths[1].pools = vec![hop(1, "uosmo"), hop(1, "uatom")];
         assert!(trade.validate(Kind::ExactIn).is_err());
         trade.paths[1].pools.clear();
         assert!(trade.validate(Kind::ExactIn).is_err());
         trade.paths[1].pools = vec![hop(6, "uatom")];
         trade.paths[1].specified = b"0".to_vec();
         assert!(trade.validate(Kind::ExactIn).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn split_limit_counts_hops_even_if_paths_share_pools() -> Result<()> {
+        let mut trade = Split {
+            sender: String::new(),
+            denom: "uion".into(),
+            limit: b"1".to_vec(),
+            paths: Vec::new(),
+        };
+        for i in 0..pools::MAX_HOPS / 2 {
+            trade.paths.push(Path {
+                pools: vec![hop(3497, "uosmo"), hop(10 + i as u64, "uatom")],
+                specified: b"10".to_vec(),
+            });
+        }
+        trade.validate(Kind::ExactIn)?;
+        trade.paths.push(Path {
+            pools: vec![hop(3497, "uatom")],
+            specified: b"1".to_vec(),
+        });
+        assert!(trade.validate(Kind::ExactIn).is_err());
+        Ok(())
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn mixed_split_checks_the_total_after_settling_each_path() -> Result<()> {
+        let branch = |pool_id, specified| InputPath {
+            specified: Int::from_u64(specified),
+            legs: vec![
+                InputLeg {
+                    contract: true,
+                    hop: Hop {
+                        pool_id: 3497,
+                        token_out: "uosmo".into(),
+                    },
+                },
+                InputLeg {
+                    contract: false,
+                    hop: Hop {
+                        pool_id,
+                        token_out: "uatom".into(),
+                    },
+                },
+            ],
+        };
+        let trade = |minimum| ContractInput {
+            input: "uion".into(),
+            paths: vec![branch(1319, 4), branch(3536, 8)],
+            minimum: Int::from_u64(minimum),
+            split: true,
+        };
+        let mut visited = vec![];
+        let data = trade(12).settle(|from, leg, value, limit| {
+            visited.push(leg.hop.pool_id);
+            if leg.contract {
+                assert_eq!(from, "uion");
+                assert_eq!(limit, &Int::from_u64(1));
+                assert_eq!(
+                    value,
+                    &Int::from_u64(if visited.len() == 1 { 4 } else { 8 })
+                );
+            } else {
+                assert_eq!(from, "uosmo");
+                assert!(limit.is_zero());
+            }
+            Ok(value.clone())
+        })?;
+        assert_eq!(visited, [3497, 1319, 3497, 3536]);
+        assert_eq!(data, b"12".to_vec().encode_to_vec());
+        let failed = trade(13).settle(|_, _, value, _| Ok(value.clone()));
+        assert!(failed.is_err_and(|e| e.is::<MinimumOutput>()));
         Ok(())
     }
 

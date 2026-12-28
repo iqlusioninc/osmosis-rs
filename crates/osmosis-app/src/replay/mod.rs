@@ -274,6 +274,21 @@ fn run_messages(
                             contracts::SwapResult::Data(data) => Ok(data),
                             contracts::SwapResult::Rejected => return Ok(Delivery::failed(tx, 5)),
                         }
+                    } else if matches!(
+                        message.type_url.as_str(),
+                        swaps::EXACT_IN | swaps::GAMM_EXACT_IN | swaps::SPLIT_IN
+                    ) && let Some(vm) = vm.as_deref_mut()
+                        && let Some(path) = trade.contract_input(&parent)?
+                    {
+                        contracts::Dispatch::new(
+                            &parent,
+                            &mut writes,
+                            vm,
+                            index,
+                            header,
+                            &mut touched,
+                        )
+                        .exact_in(&tx.sender, path, 0)
                     } else {
                         trade.settle(&parent, &mut writes, &mut touched)
                     };

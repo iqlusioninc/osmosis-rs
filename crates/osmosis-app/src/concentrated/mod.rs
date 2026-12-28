@@ -1,6 +1,6 @@
 //! Read-only v33 concentrated liquidity quotes, including pool manager fees.
 //!
-//! Quotes require complete fills. The ProtoRev bound stops at a tick limit.
+//! User quotes require complete fills. ProtoRev can price partial exact inputs.
 //! Crossing a tick changes the active liquidity for the next step. These
 //! calculations leave the underlying store unchanged.
 
@@ -42,7 +42,7 @@ enum Direction {
     Increasing,
 }
 
-/// Amounts and final pool state for a full single-pool swap.
+/// Amounts and final pool state for a single-pool swap.
 #[derive(Debug)]
 pub struct Quote {
     /// Gross, net and taker fee in input units. Net includes the pool spread.
@@ -94,17 +94,23 @@ fn units(value: &Int) -> Result<BigUint> {
     Ok(value.as_bigint().magnitude() * &*DEC)
 }
 
-/// A v33 concentrated pool with no position cannot return a spot quote.
+/// Ordinary pool states that make a v33 protocol probe unusable. Keep
+/// these separate from errors reading a proof or decoding a pool.
 #[derive(Debug)]
-pub(crate) struct NoPosition(u64);
-
-impl std::fmt::Display for NoPosition {
+pub(crate) enum NoQuote {
+    NoPosition(u64),
+    ZeroOutput,
+}
+impl std::fmt::Display for NoQuote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "pool {} has no position", self.0)
+        match self {
+            Self::NoPosition(id) => write!(f, "pool {id} has no position"),
+            Self::ZeroOutput => f.write_str("swap rounds to zero"),
+        }
     }
 }
 
-impl std::error::Error for NoPosition {}
+impl std::error::Error for NoQuote {}
 
 struct Swap {
     direction: Direction,
@@ -132,7 +138,7 @@ impl Swap {
         // PoolHasPosition checks both fields. Zero active liquidity
         // alone is valid between initialized ticks.
         if price.is_zero() && pool.current_tick == 0 {
-            return Err(NoPosition(pool.id).into());
+            return Err(NoQuote::NoPosition(pool.id).into());
         }
         ensure!(
             price >= tick_sqrt(MIN_TICK)? && price <= tick_sqrt(MAX_TICK)?,
@@ -180,13 +186,9 @@ impl Swap {
         let mut stalled = 0;
         let limit = self.price_limit()?;
         for _ in 0..MAX_STEPS {
-            if self.remaining <= BigUint::one() {
+            if self.remaining <= BigUint::one() || self.price == limit {
                 return Ok(());
             }
-            ensure!(
-                self.price != limit,
-                "reached the price limit before filling the order"
-            );
             let next = Tick::next(store, pool_id, self.tick, self.direction)?
                 .with_context(|| format!("no further initialized tick in pool {pool_id}"))?;
             let (boundary, step) = self.step(next.index, &limit, kind)?;
@@ -220,7 +222,7 @@ impl Swap {
             self.price = step.price;
         }
         ensure!(
-            self.remaining <= BigUint::one(),
+            self.remaining <= BigUint::one() || self.price == limit,
             "quote exceeded {MAX_STEPS} swap steps"
         );
         Ok(())
@@ -337,6 +339,20 @@ pub(crate) fn quote_with_fee(
     swap.run(store, pool_id, kind)?;
     let (input, output) = match input {
         Some(input) => {
+            // computeOutAmtGivenIn stops at the price boundary. Protocol
+            // estimates chain the output and compare it with the original
+            // request, but settlement checks the amount actually consumed.
+            let input = if swap.remaining > BigUint::one() {
+                ensure!(
+                    matches!(fee, fees::TakerFee::Protocol),
+                    "reached the price limit before filling the order"
+                );
+                let spent = units(&input.net)? - &swap.remaining;
+                let paid = Int::from_bigint(spent.div_ceil(&DEC).into())?;
+                fees::exact_in(&paid, &rate)?
+            } else {
+                input
+            };
             let output = Int::from_bigint((swap.calculated / &*DEC).into())?;
             (input, output)
         }
@@ -346,10 +362,10 @@ pub(crate) fn quote_with_fee(
             (fees::exact_out(&net, &rate)?, amount.clone())
         }
     };
-    ensure!(
-        input.net.is_positive() && output.is_positive(),
-        "swap rounds to zero"
-    );
+    if !output.is_positive() {
+        return Err(NoQuote::ZeroOutput.into());
+    }
+    ensure!(input.net.is_positive(), "swap rounds to zero");
     Ok(Quote {
         input,
         output,

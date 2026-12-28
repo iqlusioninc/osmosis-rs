@@ -20,14 +20,18 @@ fn fixture() -> Result<Fixture> {
     ))?)
 }
 
-fn message() -> Mint {
-    Mint {
+fn mint(store: &impl Store, sender: &str, bytes: &[u8]) -> Result<Movement> {
+    apply(store, sender, bytes, Action::Mint)
+}
+
+fn message() -> SupplyChange {
+    SupplyChange {
         sender: POOL.to_owned(),
         amount: Coin {
             denom: DENOM.to_owned(),
             amount: AMOUNT.to_vec(),
         },
-        mint_to_address: ADAPTER.to_owned(),
+        account: ADAPTER.to_owned(),
     }
 }
 
@@ -35,7 +39,7 @@ fn message() -> Mint {
 fn factory_checks_the_minter_and_credits_the_adapter() -> Result<()> {
     let Fixture { before, supply } = fixture()?;
     let minted = mint(&before, POOL, &message().encode_to_vec())?;
-    assert_eq!(minted.recipient, ADAPTER);
+    assert_eq!(minted.account, ADAPTER);
     assert_eq!(minted.coins, format!("10000000000000000{DENOM}"));
     let state = minted.changes.overlay(&before);
     assert_eq!(
@@ -84,5 +88,53 @@ fn reject_wrong_admin_module_permissions_and_unhandled_bank_hooks() -> Result<()
     let mut revoked = Changes::default();
     revoked.set("acc", key, wrapper.encode_to_vec());
     assert!(mint(&revoked.overlay(&before), POOL, &bytes).is_err());
+    Ok(())
+}
+
+#[test]
+fn transmuter_burn_matches_the_committed_supply_after_the_mixed_swap() -> Result<()> {
+    let Fixture { before, supply } =
+        serde_json::from_str(include_str!("../../../../tests/fixtures/burn-v33.json"))?;
+    let admin = "osmo147h5x9pcj7lm0cttlaefx6sqq5vdfnmwfcqxkmjd7exqm9gc7grqhr75m0";
+    let denom = format!("factory/{admin}/alloyed/allUSDC");
+    let msg = SupplyChange {
+        sender: admin.into(),
+        amount: Coin {
+            denom: denom.clone(),
+            amount: b"12086966".to_vec(),
+        },
+        account: String::new(),
+    };
+    let encoded = msg.encode_to_vec();
+    assert!(apply(&before, admin, &encoded, Action::Burn).is_err());
+    // The router transfers the output of hop 3505 before the pool sudo call.
+    let pool_key = [
+        balances::prefix(&balances::address(admin)?)?,
+        denom.as_bytes().to_vec(),
+    ]
+    .concat();
+    let mut payment = Changes::default();
+    payment.set("bank", pool_key.clone(), msg.amount.amount.clone());
+    let paid = payment.overlay(&before);
+    let result = apply(&paid, admin, &encoded, Action::Burn)?;
+    assert_eq!(result.account, admin);
+    let after = result.changes.overlay(&paid);
+    assert_eq!(
+        balances::supply(&after, &denom)?,
+        balances::supply(&supply, &denom)?
+    );
+    assert!(after.get("bank", &pool_key)?.is_none());
+    assert_eq!(result.changes.iter().count(), 5);
+
+    let mut revoked = Changes::default();
+    let key = auth::account_key(&balances::module(keys::STORE));
+    let mut wrapper: Any = decode(&read(&before, "acc", &key)?)?;
+    let mut module: ModuleAccount = decode(&wrapper.value)?;
+    module
+        .permissions
+        .retain(|permission| permission != "burner");
+    wrapper.value = module.encode_to_vec();
+    revoked.set("acc", key, wrapper.encode_to_vec());
+    assert!(apply(&revoked.overlay(&paid), admin, &encoded, Action::Burn).is_err());
     Ok(())
 }

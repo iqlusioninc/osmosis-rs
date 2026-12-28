@@ -1,4 +1,4 @@
-//! The token factory mint used by transmuter pools. The sender is the
+//! Token factory mints and burns used by transmuter pools. The sender is the
 //! executing contract. The currently stored admin can differ from the
 //! creator in the denomination.
 
@@ -13,14 +13,18 @@ use crate::fees;
 
 pub(super) const MINT: &str = "/osmosis.tokenfactory.v1beta1.MsgMint";
 
+pub(super) const BURN: &str = "/osmosis.tokenfactory.v1beta1.MsgBurn";
+
+// MsgMint and MsgBurn have the same wire layout. Field 3 names the
+// beneficiary or source, defaulting to the admin when empty.
 #[derive(Clone, Message)]
-struct Mint {
+struct SupplyChange {
     #[prost(string, tag = "1")]
     sender: String,
     #[prost(message, required, tag = "2")]
     amount: Coin,
     #[prost(string, tag = "3")]
-    mint_to_address: String,
+    account: String,
 }
 
 #[derive(Clone, Message)]
@@ -29,7 +33,7 @@ struct Authority {
     admin: String,
 }
 
-fn minter(store: &impl Store) -> Result<[u8; 20]> {
+fn module(store: &impl Store, permission: &str) -> Result<[u8; 20]> {
     let address = balances::module(keys::STORE);
     let wrapper: Any = decode(&read(store, "acc", &auth::account_key(&address))?)?;
     ensure!(
@@ -43,31 +47,46 @@ fn minter(store: &impl Store) -> Result<[u8; 20]> {
     ensure!(
         account.name == keys::STORE
             && balances::address(&base.address)? == address
-            && account.permissions.iter().any(|p| p == "minter"),
-        "invalid token factory minter"
+            && account.permissions.iter().any(|p| p == permission),
+        "invalid token factory module or permission"
     );
     Ok(address)
 }
 
-pub(super) struct Issued {
+pub(super) struct Movement {
     pub(super) changes: Changes,
-    pub(super) recipient: String,
+    pub(super) account: String,
     pub(super) coins: String,
 }
 
-pub(super) fn mint(store: &impl Store, sender: &str, bytes: &[u8]) -> Result<Issued> {
-    let msg: Mint = decode(bytes)?;
+pub(super) enum Action {
+    Mint,
+    Burn,
+}
+
+pub(super) fn apply(
+    store: &impl Store,
+    sender: &str,
+    bytes: &[u8],
+    action: Action,
+) -> Result<Movement> {
+    let msg: SupplyChange = decode(bytes)?;
     ensure!(msg.sender == sender, "factory signer mismatch");
     balances::address(sender)?;
     let denom = &msg.amount.denom;
     fees::validate_denom(denom)?;
     let value = amount(&msg.amount.amount)?;
-    ensure!(value.is_positive(), "zero token factory mint");
-    let metadata_key = bank::denom_key(bank::DENOM_METADATA, denom.as_bytes());
-    let metadata: Metadata = decode(&read(store, "bank", &metadata_key)?)?;
-    ensure!(metadata.base == *denom, "factory metadata mismatch");
+    ensure!(value.is_positive(), "zero token factory amount");
+    if matches!(action, Action::Mint) {
+        let metadata_key = bank::denom_key(bank::DENOM_METADATA, denom.as_bytes());
+        let metadata: Metadata = decode(&read(store, "bank", &metadata_key)?)?;
+        ensure!(metadata.base == *denom, "factory metadata mismatch");
+    }
     let authority: Authority = decode(&read(store, keys::STORE, &keys::authority_key(denom))?)?;
-    ensure!(authority.admin == sender, "unauthorized token factory mint");
+    ensure!(
+        authority.admin == sender,
+        "unauthorized token factory operation"
+    );
     let (creator, _) = cosmos_sdk_types::tokenfactory::parts(denom)
         .context("invalid token factory denomination")?;
     balances::address(creator)?;
@@ -77,22 +96,33 @@ pub(super) fn mint(store: &impl Store, sender: &str, bytes: &[u8]) -> Result<Iss
             .is_none(),
         "token factory bank hook unsupported"
     );
-    let to = if msg.mint_to_address.is_empty() {
+    let owner = if msg.account.is_empty() {
         sender
     } else {
-        &msg.mint_to_address
+        &msg.account
     };
-    let recipient = balances::address(to)?;
-    // Existing base accounts exclude module accounts and do not require
-    // allocating a new account number.
-    tx::existing_recipient(store, &recipient)?;
-    let factory = minter(store)?;
-    let mut issued = Changes::default();
-    balances::mint(store, &mut issued, &factory, denom, &value)?;
-    balances::transfer(store, &mut issued, &factory, &recipient, denom, &value)?;
-    Ok(Issued {
-        changes: issued,
-        recipient: to.to_owned(),
+    let account = balances::address(owner)?;
+    let mut changes = Changes::default();
+    match action {
+        Action::Mint => {
+            tx::existing_recipient(store, &account)?;
+            let factory = module(store, "minter")?;
+            balances::mint(store, &mut changes, &factory, denom, &value)?;
+            balances::transfer(store, &mut changes, &factory, &account, denom, &value)?;
+        }
+        Action::Burn => {
+            // v33 restricts the configured application modules. The
+            // transmuter burns its own input after the router paid it.
+            ensure!(owner == sender, "third-party factory burn unsupported");
+            super::pool_identity(store, sender)?;
+            let factory = module(store, "burner")?;
+            balances::transfer(store, &mut changes, &account, &factory, denom, &value)?;
+            balances::burn(store, &mut changes, &factory, denom, &value)?;
+        }
+    }
+    Ok(Movement {
+        changes,
+        account: owner.to_owned(),
         coins: format!("{value}{denom}"),
     })
 }
