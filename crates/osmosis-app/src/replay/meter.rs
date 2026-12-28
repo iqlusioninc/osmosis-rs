@@ -109,6 +109,7 @@ impl Meter {
         tx: &tx::Authenticated,
         number: u64,
         size: usize,
+        memo_params: Option<Vec<u8>>,
     ) -> Result<Self> {
         let mut meter = Self(TransactionGas::new(u64::try_from(tx.gas_wanted)?));
         let signed = &tx.address;
@@ -120,7 +121,15 @@ impl Meter {
         for _ in 0..3 {
             meter.base_denom(store)?;
         }
-        let raw = meter.read(store, "acc", auth::PARAMS)?;
+        // The memo decorator conditionally reads the same parameters as
+        // the size decorator. Reuse its proof, but charge both SDK reads.
+        let raw = if let Some(params) = memo_params {
+            meter.cached(auth::PARAMS, &params)?;
+            meter.cached(auth::PARAMS, &params)?;
+            params
+        } else {
+            meter.read(store, "acc", auth::PARAMS)?
+        };
         let params: Params = decode(&raw)?;
         charge_size(
             u64::try_from(size)?,
