@@ -150,6 +150,44 @@ fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Re
 }
 
 #[test]
+fn juno_voucher_binds_the_remote_contract_and_local_transfer_port() -> Result<()> {
+    let state: Case = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/juno-79260414.json"
+    ))?;
+    let msg: MsgRecvPacket = state.message(relay::RECV)?;
+    let header = state.header();
+    let mut changes = Changes::default();
+    let packet = relay::receive(&state, &header, &msg.signer, msg.clone(), &mut changes)?
+        .context("expected a fresh receipt from Juno")?;
+    assert!(packet.source_port.starts_with("wasm.juno1"));
+    let data: Transfer = serde_json::from_slice(&packet.data)?;
+    let (action, denom) = local_token(&state, &packet, &data.denom)?;
+    assert_eq!(action, ReceiveAction::Mint);
+    assert_eq!(
+        denom,
+        "ibc/297C64CC42B5A8D8F82FE2EBE208A6FE8F94B86037FA28C4529A23701C228F7A"
+    );
+    relay::write_ack(&mut changes, &packet, relay::SUCCESS);
+    state.check(&changes)?;
+
+    for (source, channel, dest) in [
+        ("transfer", "channel-47", "transfer"),
+        (&packet.source_port, "channel-48", "transfer"),
+        (&packet.source_port, "channel-47", "other"),
+    ] {
+        let mut bad = msg.clone();
+        let p = bad.packet.as_mut().context("missing packet")?;
+        p.source_port = source.to_owned();
+        p.source_channel = channel.to_owned();
+        p.destination_port = dest.to_owned();
+        let mut writes = Changes::default();
+        assert!(relay::receive(&state, &header, &msg.signer, bad, &mut writes).is_err());
+        assert_eq!(writes.iter().count(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn invalid_receipts_leave_no_writes() -> Result<()> {
     let [state, ..] = cases()?;
     let msg: MsgRecvPacket = state.message(relay::RECV)?;
@@ -190,6 +228,17 @@ fn acknowledgements_check_both_commitments_before_releasing_a_callback() -> Resu
         let msg: MsgAcknowledgement = state.message(relay::ACK)?;
         let mut changes = Changes::default();
         let header = state.header();
+        for remote in [false, true] {
+            let mut bad = msg.clone();
+            let p = bad.packet.as_mut().context("packet")?;
+            if remote {
+                p.destination_port = "wrong".into();
+            } else {
+                p.source_port = "wrong".into();
+            }
+            assert!(relay::acknowledge(&state, &header, &msg.signer, bad, &mut changes).is_err());
+            assert_eq!(changes.iter().count(), 0);
+        }
         let mut bad = msg.clone();
         bad.proof_acked.clear();
         assert!(relay::acknowledge(&state, &header, &msg.signer, bad, &mut changes).is_err());

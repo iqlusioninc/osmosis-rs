@@ -30,10 +30,16 @@ fn verify(
     proof_height: &Height,
     evidence: Evidence<'_>,
 ) -> Result<()> {
-    ensure!(
-        packet.source_port == PORT && packet.destination_port == PORT,
-        "expected transfer ports"
-    );
+    // The transfer module owns the local endpoint. The remote end can be
+    // an ICS-20 contract, so bind both identifiers to the channel before
+    // constructing the proof key from the authenticated counterparty.
+    let src = (&packet.source_port, &packet.source_channel);
+    let dst = (&packet.destination_port, &packet.destination_channel);
+    let ((local_port, local), (remote_port, remote_channel)) = match evidence {
+        Evidence::Packet(_) => (dst, src),
+        Evidence::Acknowledgement { .. } => (src, dst),
+    };
+    ensure!(local_port == PORT, "wrong local transfer port");
     ensure!(
         packet.sequence != 0 && !packet.data.is_empty(),
         "invalid packet"
@@ -44,9 +50,12 @@ fn verify(
         "missing packet timeout"
     );
     let seq = packet.sequence;
-    let src = packet.source_channel.as_str();
-    let dst = packet.destination_channel.as_str();
-    let (local, counterparty, key, commitment, proof) = match evidence {
+    let (remote, connection, _) = endpoint(store, local)?;
+    ensure!(
+        remote.port_id == *remote_port && remote.channel_id == *remote_channel,
+        "packet counterparty mismatch"
+    );
+    let (key, commitment, proof) = match evidence {
         Evidence::Packet(proof) => {
             ensure!(
                 header.chain_id == "osmosis-1",
@@ -66,26 +75,17 @@ fn verify(
                 "packet timed out"
             );
             (
-                dst,
-                src,
-                host::packet_commitment_key(PORT, src, seq),
+                host::packet_commitment_key(&remote.port_id, &remote.channel_id, seq),
                 packet_commitment(packet),
                 proof,
             )
         }
         Evidence::Acknowledgement { proof, data } => (
-            src,
-            dst,
-            host::packet_acknowledgement_key(PORT, dst, seq),
+            host::packet_acknowledgement_key(&remote.port_id, &remote.channel_id, seq),
             packet::commit_acknowledgement(data),
             proof,
         ),
     };
-    let (remote, connection, _) = endpoint(store, local)?;
-    ensure!(
-        remote.channel_id == counterparty,
-        "packet counterparty mismatch"
-    );
     ensure!(
         connection.delay_period == 0,
         "delayed IBC connection unsupported"
