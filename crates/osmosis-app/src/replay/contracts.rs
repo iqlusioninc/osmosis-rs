@@ -16,7 +16,7 @@ use ctypes::Header;
 use osmosis_state::{Changes, OrderedStore};
 use prost::Message;
 
-use super::{Coin, amount, balances, decode, read, swaps, tx};
+use super::{Coin, amount, balances, decode, read, send, swaps, tx};
 use crate::fees;
 use crate::wasm::Runtime;
 
@@ -230,7 +230,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 ensure!(depth < MAX_DEPTH, "reply exceeds contract call depth");
                 if let Some((url, bytes)) = sdk_envelope(&sub.msg) {
                     let result = self
-                        .sdk_swap(contract, url, bytes, depth + 1)
+                        .sdk_with_response(contract, url, bytes, depth + 1)
                         .map_err(child_error)?;
                     Some(success_reply(
                         sub.id,
@@ -318,10 +318,30 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             self.changes.extend(movement.changes);
             return Ok(());
         }
-        self.sdk_swap(sender, url, bytes, depth).map(drop)
+        self.sdk_with_response(sender, url, bytes, depth).map(drop)
     }
 
-    fn sdk_swap(&mut self, sender: &str, url: &str, bytes: &[u8], depth: usize) -> Result<Vec<u8>> {
+    fn sdk_with_response(
+        &mut self,
+        sender: &str,
+        url: &str,
+        bytes: &[u8],
+        depth: usize,
+    ) -> Result<Vec<u8>> {
+        if url == send::MSG_SEND {
+            // wasmd's SDK handler requires the emitting contract to be the
+            // only signer. Do not trust the from_address inside the envelope.
+            let msg: send::Send = decode(bytes)?;
+            ensure!(msg.from == sender, "contract bank signer mismatch");
+            ensure!(
+                (1..=MAX_FUNDS).contains(&msg.coins.len()),
+                "invalid coin count"
+            );
+            send::check_contract_coins(&self.changes.overlay(self.store), &msg.coins)?;
+            let amount = msg.coins.iter().map(funds).collect::<Result<Vec<_>>>()?;
+            self.send(sender, &msg.to, &amount)?;
+            return Ok(Vec::new());
+        }
         ensure!(
             matches!(url, swaps::EXACT_IN | swaps::GAMM_EXACT_IN),
             "unsupported contract message {url}"
@@ -339,16 +359,16 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             "inconsistent CosmWasm pool"
         );
         let address = pool.account(&state)?;
-        let query = |vm: &mut Runtime<'_>, msg: &[u8]| -> Result<serde_json::Value> {
-            let result = vm.query(&state, Some(self.index), &pool.address, msg)?;
-            Ok(serde_json::from_slice(&result)?)
-        };
+        // Osmosis v33 x/cosmwasmpool/model.Pool.IsActive always returns
+        // true. Only GetSpreadFactor queries the contract.
+        let fee = self.vm.query(
+            &state,
+            Some(self.index),
+            &pool.address,
+            br#"{"get_swap_fee":{}}"#,
+        )?;
         ensure!(
-            query(self.vm, br#"{"is_active":{}}"#)?["is_active"] == true,
-            "inactive CosmWasm pool"
-        );
-        ensure!(
-            query(self.vm, br#"{"get_swap_fee":{}}"#)?["swap_fee"] == "0",
+            serde_json::from_slice::<serde_json::Value>(&fee)?["swap_fee"] == "0",
             "contract spread factor unsupported"
         );
         Ok((pool, address))

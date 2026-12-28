@@ -17,10 +17,17 @@ const DENOM: &str = "uosmo";
 
 // One bank policy for both native send messages. A present false
 // BoolValue has an empty encoding and must override a true default.
-fn enabled(mut store: &impl Store) -> Result<bool> {
+fn enabled(store: &impl Store) -> Result<bool> {
+    enabled_for(store, [DENOM])
+}
+
+fn enabled_for<'a>(
+    mut store: &impl Store,
+    denoms: impl IntoIterator<Item = &'a str>,
+) -> Result<bool> {
     let disabled = first_disabled(
         &mut store,
-        [DENOM],
+        denoms,
         |s| {
             Ok::<_, anyhow::Error>(
                 decode::<Params>(&read(*s, "bank", bank::PARAMS)?)?.default_send_enabled,
@@ -35,11 +42,25 @@ fn enabled(mut store: &impl Store) -> Result<bool> {
 }
 
 fn check_hook(store: &impl Store) -> Result<()> {
-    let key = tokenfactory::before_send_hook_key(DENOM);
+    check_hook_for(store, DENOM)
+}
+
+fn check_hook_for(store: &impl Store, denom: &str) -> Result<()> {
+    let key = tokenfactory::before_send_hook_key(denom);
     ensure!(
         store.get(tokenfactory::STORE, &key)?.is_none(),
-        "native before-send hook unsupported"
+        "bank before-send hook unsupported"
     );
+    Ok(())
+}
+
+#[cfg(feature = "wasm")]
+pub(super) fn check_contract_coins(store: &impl Store, coins: &[Coin]) -> Result<()> {
+    let denoms = coins.iter().map(|coin| coin.denom.as_str());
+    ensure!(enabled_for(store, denoms)?, "contract bank sends disabled");
+    for coin in coins {
+        check_hook_for(store, &coin.denom)?;
+    }
     Ok(())
 }
 
