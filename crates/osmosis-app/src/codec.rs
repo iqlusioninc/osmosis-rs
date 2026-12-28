@@ -16,13 +16,7 @@ pub(crate) fn decode<M: Message + Default>(bytes: &[u8]) -> Result<M> {
 }
 
 pub(crate) fn amount(value: &[u8]) -> Result<Int> {
-    ensure!(
-        (1..=78).contains(&value.len()) && value.iter().all(u8::is_ascii_digit),
-        "invalid token amount"
-    );
-    let amount = Int::unmarshal(value)?;
-    ensure!(amount.marshal() == value, "noncanonical token amount");
-    Ok(amount)
+    Ok(cosmos_sdk_coins::bank::canonical_amount(value)?)
 }
 
 #[derive(Clone, Message)]
