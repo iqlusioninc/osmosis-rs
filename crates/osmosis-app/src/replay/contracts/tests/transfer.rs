@@ -225,6 +225,17 @@ fn bad_transfers_fail_before_the_limiter() -> Result<()> {
 
 #[test]
 fn successful_contract_send_matches_all_eight_archived_records_and_replies() -> Result<()> {
+    check_contract_send(false)
+}
+
+#[test]
+fn unbounded_transfer_reports_request_and_resolved_amounts_in_their_own_events() -> Result<()> {
+    check_contract_send(true)
+}
+
+fn check_contract_send(unbounded: bool) -> Result<()> {
+    const LIMIT: &str =
+        "115792089237316195423570985008687907853269984665640564039457584007913129639935";
     let (recorded, mut pending) = load()?;
     let dir = tempfile::tempdir()?;
     // Both exports save the exact message at k, returning the bytes at r.
@@ -252,7 +263,10 @@ fn successful_contract_send_matches_all_eight_archived_records_and_replies() -> 
         pending.set("wasm", contract_key(addr, b"r")?, raw.to_vec());
     }
 
-    let msg = request()?;
+    let mut msg = request()?;
+    if unbounded {
+        msg.token.as_mut().context("missing token")?.amount = LIMIT.into();
+    }
     let outbound = CosmosMsg::Any(AnyMsg {
         type_url: MsgTransfer::type_url(),
         value: msg.encode_to_vec().into(),
@@ -274,7 +288,24 @@ fn successful_contract_send_matches_all_eight_archived_records_and_replies() -> 
         &header,
         &mut touched,
     );
+    // Capture the same events an enclosing Wasm submessage sees.
+    dispatch.events.start()?;
     let data = dispatch.respond(SENDER, Changes::default(), response, 0)?;
+    let events = dispatch.events.finish();
+    let attribute = |kind: &str, key: &str| {
+        events
+            .iter()
+            .find(|event| event.ty == kind)
+            .and_then(|event| event.attributes.iter().find(|attr| attr.key == key))
+            .map(|attr| attr.value.as_str())
+            .with_context(|| format!("missing {kind}.{key}"))
+    };
+    let request_amount = if unbounded { LIMIT } else { "4299408" };
+    assert_eq!(attribute("ibc_transfer", "amount")?, request_amount);
+    assert_eq!(attribute("transfer", "amount")?, format!("4299408{OUTPUT}"));
+    assert_eq!(attribute("burn", "amount")?, format!("4299408{OUTPUT}"));
+    let packet: Value = serde_json::from_str(attribute("send_packet", "packet_data")?)?;
+    assert_eq!(packet["amount"], "4299408");
     assert_eq!(data.context("missing reply override")?.as_slice(), [1, 2]);
     let updated = pending.overlay(&recorded.parent);
     assert_eq!(recorded.expected.0.len(), 8);

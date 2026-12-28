@@ -202,6 +202,9 @@ impl Events {
                 ),
             ],
         )?;
+        // ibc-go v8 resolves the balance on a copy in sendTransfer. The
+        // message server emits msg.Token.Amount, even for a full-balance
+        // transfer. Bank and send_packet events use the resolved value.
         self.push(
             "ibc_transfer",
             [
