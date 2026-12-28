@@ -4,13 +4,14 @@ use anyhow::{Context as _, Result};
 use celestia_proto::cosmos::distribution::v1beta1::{
     MsgWithdrawDelegatorReward, MsgWithdrawValidatorCommission,
 };
-use celestia_proto::cosmos::staking::v1beta1::MsgDelegate;
 use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
 use cosmos_sdk_signing::{Extensions, SignDoc, json_string};
 use serde_json::{Value, json};
 
 use super::{Body, Fee};
-use crate::replay::{Coin, amount, decode, rewards::withdraw::WITHDRAW, send, swaps};
+use crate::replay::{
+    Coin, amount, decode, rewards::withdraw::WITHDRAW, send, staking::delegate, swaps,
+};
 
 #[cfg(feature = "wasm")]
 pub(in crate::replay) const EXECUTE: &str = "/cosmwasm.wasm.v1.MsgExecuteContract";
@@ -136,20 +137,8 @@ pub(super) fn sign_bytes(
                 })
             }
             crate::replay::ibc::TRANSFER => transfer(&entry.value)?,
-            crate::replay::staking::delegate::DELEGATE => {
-                let msg: MsgDelegate = decode(&entry.value)?;
-                let coin = msg.amount.context("missing delegation amount")?;
-                json!({
-                    "type":"cosmos-sdk/MsgDelegate",
-                    "value":{
-                        "amount":{
-                            "amount":amount(coin.amount.as_bytes())?.to_string(),
-                            "denom":coin.denom,
-                        },
-                        "delegator_address":msg.delegator_address,
-                        "validator_address":msg.validator_address,
-                    }
-                })
+            delegate::DELEGATE | delegate::REDELEGATE | delegate::UNDELEGATE => {
+                delegate::legacy(entry)?
             }
             crate::replay::gamm::JOIN | crate::replay::gamm::EXIT => {
                 crate::replay::gamm::legacy(entry)?
@@ -412,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_liquidity_messages_match_v33_amino() -> Result<()> {
+    fn legacy_staking_and_liquidity_messages_match_v33_amino() -> Result<()> {
         let mut count = 0;
         for row in include_str!("../../../tests/fixtures/legacy-swaps.tsv").lines() {
             let mut fields = row.split('\t');
@@ -435,7 +424,7 @@ mod tests {
             );
             count += 1;
         }
-        assert_eq!(count, 17);
+        assert_eq!(count, 19);
         Ok(())
     }
 

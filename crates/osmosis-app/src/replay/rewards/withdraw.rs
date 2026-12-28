@@ -384,6 +384,19 @@ impl Delegator<'_> {
         Ok((end.number, response))
     }
 
+    // A full redemption does not reinitialize a delegation. Release the
+    // reference reserved by close and discard the old starting info.
+    pub(in crate::replay) fn remove(
+        &self,
+        store: &impl Store,
+        changes: &mut Changes,
+        period: u64,
+    ) -> Result<()> {
+        release(store, changes, self.operator, period)?;
+        changes.remove(STORE, self.key()?);
+        Ok(())
+    }
+
     pub(in crate::replay) fn initialize(
         &self,
         changes: &mut Changes,

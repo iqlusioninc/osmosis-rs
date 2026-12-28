@@ -63,6 +63,28 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
             "validator identity change"
         );
         let last_key = keys::last_validator_power(&field);
+        if old.jailed && old.status == BondStatus::Unbonded as i32 {
+            // A jailed source leaves no consensus or power-index entry.
+            ensure!(
+                new.jailed && new.status == old.status,
+                "unsupported validator transition"
+            );
+            ensure!(
+                store.get(STORE, &last_key)?.is_none(),
+                "jailed validator has voting power"
+            );
+            let power = amount(old.tokens.as_bytes())?
+                .checked_quo(&Int::from_u64(DEFAULT_POWER_REDUCTION))?
+                .to_i64()
+                .context("validator power overflow")?;
+            let rank = keys::power_index(power, &field);
+            ensure!(
+                store.get(STORE, &rank)?.is_none(),
+                "jailed validator is ranked"
+            );
+            writes.remove(STORE, rank);
+            continue;
+        }
         let last: i64 = decode(&read(store, STORE, &last_key)?)?;
         ensure!(
             last == consensus(&old)?.voting_power,

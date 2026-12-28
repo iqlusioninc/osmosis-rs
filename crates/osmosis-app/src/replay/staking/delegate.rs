@@ -1,21 +1,72 @@
-//! Native bonded delegations. Reward hooks and the staking bank transfer
+//! Native staking and redemptions. Reward hooks and the staking bank transfer
 //! use one message cache, so only the original stake earns past rewards.
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::staking::v1beta1::{
-    BondStatus, Delegation, MsgDelegate, Params, Validator,
+    BondStatus, Delegation, MsgBeginRedelegate, MsgDelegate, MsgUndelegate, Params, Validator,
 };
 use cosmos_sdk_coins::{distribution::Trigger, staking::ExchangeRate};
-use cosmos_sdk_math::LegacyDec;
+use cosmos_sdk_math::{Int, LegacyDec};
 use cosmos_sdk_store::{address_key, length_prefixed, staking as keys};
-use osmosis_state::{Changes, OrderedStore};
+use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
+use serde_json::{Value, json};
 
 use super::{STORE, operator};
 use crate::replay::rewards::withdraw::Delegator;
 use crate::replay::{amount, balances, decode, read, tx};
 
+mod redeem;
+pub(in crate::replay) use redeem::redelegate;
+
 pub(in crate::replay) const DELEGATE: &str = "/cosmos.staking.v1beta1.MsgDelegate";
+
+pub(in crate::replay) const REDELEGATE: &str = "/cosmos.staking.v1beta1.MsgBeginRedelegate";
+pub(in crate::replay) const UNDELEGATE: &str = "/cosmos.staking.v1beta1.MsgUndelegate";
+
+pub(in crate::replay) fn legacy(entry: &crate::replay::Any) -> Result<Value> {
+    let (name, mut value, coin) = match entry.type_url.as_str() {
+        DELEGATE => {
+            let m: MsgDelegate = decode(&entry.value)?;
+            (
+                "cosmos-sdk/MsgDelegate",
+                json!({
+                    "delegator_address":m.delegator_address,"validator_address":m.validator_address,
+                }),
+                m.amount,
+            )
+        }
+        REDELEGATE => {
+            let m: MsgBeginRedelegate = decode(&entry.value)?;
+            (
+                "cosmos-sdk/MsgBeginRedelegate",
+                json!({
+                    "delegator_address":m.delegator_address,
+                    "validator_src_address":m.validator_src_address,
+                    "validator_dst_address":m.validator_dst_address,
+                }),
+                m.amount,
+            )
+        }
+        UNDELEGATE => {
+            let m: MsgUndelegate = decode(&entry.value)?;
+            (
+                "cosmos-sdk/MsgUndelegate",
+                json!({
+                    "delegator_address":m.delegator_address,"validator_address":m.validator_address,
+                }),
+                m.amount,
+            )
+        }
+        _ => anyhow::bail!("unknown staking message"),
+    };
+    let coin = coin.context("missing stake amount")?;
+    value["amount"] = json!({
+        "amount":amount(coin.amount.as_bytes())?.to_string(),
+        "denom":coin.denom,
+    });
+    Ok(json!({"type":name,"value":value}))
+}
 
 pub(in crate::replay) fn apply(
     store: &impl OrderedStore,
@@ -25,104 +76,172 @@ pub(in crate::replay) fn apply(
     changes: &mut Changes,
 ) -> Result<Vec<u8>> {
     let msg: MsgDelegate = decode(bytes)?;
+    let (value, _) = request(store, sender, &msg.delegator_address, msg.amount)?;
+    let stake = Position::load(store, sender, &msg.validator_address)?;
+    stake.bond(store, changes, height, sender, &sender.address, &value)?;
+    Ok(Vec::new())
+}
+
+fn request(
+    store: &impl Store,
+    sender: &tx::Authenticated,
+    delegator: &str,
+    coin: Option<celestia_proto::cosmos::base::v1beta1::Coin>,
+) -> Result<(Int, Params)> {
     ensure!(
-        msg.delegator_address == sender.sender && sender.address.len() == 20,
+        delegator == sender.sender && sender.address.len() == 20,
         "delegator signer mismatch"
     );
-    let coin = msg.amount.context("missing delegation amount")?;
-    let params = Params::decode(read(store, STORE, keys::PARAMS)?.as_slice())?;
+    let coin = coin.context("missing staking amount")?;
+    let params: Params = decode(&read(store, STORE, keys::PARAMS)?)?;
     ensure!(
         coin.denom == "uosmo" && coin.denom == params.bond_denom,
         "wrong bond denom"
     );
     let value = amount(coin.amount.as_bytes())?;
-    ensure!(value.is_positive(), "expected a positive delegation");
-    let op = operator(&msg.validator_address)?;
-    let op_field = length_prefixed(&op)?;
-    let validator_key = address_key(keys::VALIDATORS, &op_field);
-    let mut val: Validator = decode(&read(store, STORE, &validator_key)?)?;
-    ensure!(
-        val.operator_address == msg.validator_address
-            && val.status == BondStatus::Bonded as i32
-            && !val.jailed,
-        "expected a bonded validator"
-    );
-    let tokens = amount(val.tokens.as_bytes())?;
-    let supply = LegacyDec::unmarshal(val.delegator_shares.as_bytes())?;
-    ensure!(
-        tokens.is_positive() && supply.is_positive(),
-        "invalid exchange rate"
-    );
-    let rate = ExchangeRate {
-        tokens: &tokens,
-        shares: &supply,
-    };
-    let keys = keys::delegation_keys(
-        crate::SDK_VERSION.store_layout(),
-        &length_prefixed(&sender.address)?,
-        &op_field,
-    );
-    let old_shares = store
-        .get(STORE, &keys.primary)?
-        .map(|bytes| -> Result<_> {
-            let old: Delegation = decode(&bytes)?;
-            ensure!(
-                old.validator_address == msg.validator_address
-                    && old.delegator_address == msg.delegator_address,
-                "staking address mismatch"
-            );
-            Ok(LegacyDec::unmarshal(old.shares.as_bytes())?)
+    ensure!(value.is_positive(), "expected positive stake");
+    Ok((value, params))
+}
+
+struct Position {
+    operator: Vec<u8>,
+    validator: Validator,
+    validator_key: Vec<u8>,
+    tokens: Int,
+    supply: LegacyDec,
+    held: Option<LegacyDec>,
+    keys: keys::DelegationKeys,
+}
+
+impl Position {
+    fn load(store: &impl Store, sender: &tx::Authenticated, address: &str) -> Result<Self> {
+        let op = operator(address)?;
+        let field = length_prefixed(&op)?;
+        let validator_key = address_key(keys::VALIDATORS, &field);
+        let validator: Validator = decode(&read(store, STORE, &validator_key)?)?;
+        ensure!(
+            validator.operator_address == address,
+            "validator address mismatch"
+        );
+        let tokens = amount(validator.tokens.as_bytes())?;
+        let supply = LegacyDec::unmarshal(validator.delegator_shares.as_bytes())?;
+        ensure!(
+            tokens.is_positive() && supply.is_positive(),
+            "invalid exchange rate"
+        );
+        let keys = keys::delegation_keys(
+            crate::SDK_VERSION.store_layout(),
+            &length_prefixed(&sender.address)?,
+            &field,
+        );
+        let held = store
+            .get(STORE, &keys.primary)?
+            .map(|bytes| -> Result<_> {
+                let old: Delegation = decode(&bytes)?;
+                ensure!(
+                    old.validator_address == address && old.delegator_address == sender.sender,
+                    "staking address mismatch"
+                );
+                Ok(LegacyDec::unmarshal(old.shares.as_bytes())?)
+            })
+            .transpose()?;
+        Ok(Self {
+            operator: op,
+            validator,
+            validator_key,
+            tokens,
+            supply,
+            held,
+            keys,
         })
-        .transpose()?;
-    let delegator = Delegator {
-        owner: &sender.address,
-        operator: &op,
-        height: u64::try_from(height)?,
-    };
-    let (period, _) = delegator.settle(
-        store,
-        changes,
-        rate,
-        old_shares.as_ref(),
-        Trigger::BeforeSharesChange,
-    )?;
-    balances::transfer(
-        store,
-        changes,
-        &sender.address,
-        &balances::module("bonded_tokens_pool"),
-        &coin.denom,
-        &value,
-    )?;
-    let issued = rate.issued(&value)?;
-    ensure!(issued.is_positive(), "delegation issues no shares");
-    let tokens = tokens.checked_add(&value)?;
-    let supply = supply.checked_add(&issued)?;
-    let shares = old_shares
-        .unwrap_or_else(LegacyDec::zero)
-        .checked_add(&issued)?;
-    val.tokens = tokens.to_string();
-    val.delegator_shares = supply.as_scaled().to_string();
-    changes.set(STORE, validator_key, val.encode_to_vec());
-    let delegation = Delegation {
-        validator_address: msg.validator_address,
-        delegator_address: msg.delegator_address,
-        shares: shares.as_scaled().to_string(),
-    };
-    changes.set(STORE, keys.primary, delegation.encode_to_vec());
-    if let Some(index) = keys.by_validator {
-        changes.set(STORE, index, Vec::new());
     }
-    delegator.initialize(
-        changes,
-        period,
+
+    fn rate(&self) -> ExchangeRate<'_> {
         ExchangeRate {
+            tokens: &self.tokens,
+            shares: &self.supply,
+        }
+    }
+
+    fn write(
+        mut self,
+        changes: &mut Changes,
+        owner: &str,
+        rate: ExchangeRate<'_>,
+        held: &LegacyDec,
+    ) {
+        self.validator.tokens = rate.tokens.to_string();
+        self.validator.delegator_shares = rate.shares.as_scaled().to_string();
+        changes.set(STORE, self.validator_key, self.validator.encode_to_vec());
+        if held.is_zero() {
+            changes.remove(STORE, self.keys.primary);
+            if let Some(index) = self.keys.by_validator {
+                changes.remove(STORE, index);
+            }
+            return;
+        }
+        let delegation = Delegation {
+            validator_address: self.validator.operator_address,
+            delegator_address: owner.to_owned(),
+            shares: held.as_scaled().to_string(),
+        };
+        changes.set(STORE, self.keys.primary, delegation.encode_to_vec());
+        if let Some(index) = self.keys.by_validator {
+            changes.set(STORE, index, Vec::new());
+        }
+    }
+
+    fn bond(
+        self,
+        store: &impl OrderedStore,
+        changes: &mut Changes,
+        height: i64,
+        sender: &tx::Authenticated,
+        from: &[u8],
+        value: &Int,
+    ) -> Result<()> {
+        ensure!(
+            self.validator.status == BondStatus::Bonded as i32 && !self.validator.jailed,
+            "expected a bonded validator"
+        );
+        let delegator = Delegator {
+            owner: &sender.address,
+            operator: &self.operator,
+            height: u64::try_from(height)?,
+        };
+        let rate = self.rate();
+        let (period, _) = delegator.settle(
+            store,
+            changes,
+            rate,
+            self.held.as_ref(),
+            Trigger::BeforeSharesChange,
+        )?;
+        balances::transfer(
+            store,
+            changes,
+            from,
+            &balances::module("bonded_tokens_pool"),
+            "uosmo",
+            value,
+        )?;
+        let issued = rate.issued(value)?;
+        ensure!(issued.is_positive(), "delegation issues no shares");
+        let tokens = self.tokens.checked_add(value)?;
+        let supply = self.supply.checked_add(&issued)?;
+        let held = if let Some(old) = &self.held {
+            old.checked_add(&issued)?
+        } else {
+            issued
+        };
+        let next = ExchangeRate {
             tokens: &tokens,
             shares: &supply,
-        },
-        &shares,
-    )?;
-    Ok(Vec::new())
+        };
+        delegator.initialize(changes, period, next, &held)?;
+        self.write(changes, &sender.sender, next, &held);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
