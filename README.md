@@ -611,6 +611,12 @@ Replay supports direct signatures and legacy Amino signatures for
 native bank sends, withdrawals, exact-input and exact-output swaps
 (including split routes) and ICS-20 transfers. A signed transfer of
 50,000 uosmo at 79,255,633 checks the legacy bank field names, recipient and amount.
+Direct signatures and size charges cover the original body bytes,
+including unknown noncritical fields such as the padding in the bank
+send at 79,272,323. Replay skips those fields only in the decoded
+view. Legacy Amino rejects them. Both extension lists remain subject
+to the existing application checks.
+
 Direct and delegated `MsgSend` support a sorted list of positive coins.
 Replay checks the default policy, each denomination override and the
 absence of before-send hooks. It uses the shared Osmosis keeper order

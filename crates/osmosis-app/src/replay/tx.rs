@@ -396,7 +396,11 @@ fn envelope(bytes: &[u8], height: i64) -> Result<Envelope> {
         "transaction outside replay size limit"
     );
     let raw: Raw = decode(bytes)?;
-    let body: Body = decode(&raw.body)?;
+    // Use a filtered view for the application decoder only. Sign bytes
+    // and transaction-size gas both cover the original, complete body.
+    let mut unknown = cosmos_sdk_signing::body::UnknownFields::new(true);
+    let fields = unknown.body_fields(crate::SDK_VERSION, &raw.body)?;
+    let body: Body = decode(&fields)?;
     let auth: Auth = decode(&raw.auth)?;
     check_message_count(&body.messages)?;
     Rules::for_sdk(crate::SDK_VERSION)
@@ -409,6 +413,10 @@ fn envelope(bytes: &[u8], height: i64) -> Result<Envelope> {
     ensure!(
         raw.signatures.len() == 1,
         "expected one signer and signature"
+    );
+    ensure!(
+        !unknown.seen() || signer.mode == DIRECT,
+        "unknown noncritical body data requires direct signing"
     );
     let public = signer.public_key.context("missing signer key")?;
     ensure!(public.type_url == SECP256K1, "unsupported public key");

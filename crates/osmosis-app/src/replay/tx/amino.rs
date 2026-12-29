@@ -352,6 +352,56 @@ mod tests {
     }
 
     #[test]
+    fn direct_signature_covers_unknown_noncritical_fields() -> Result<()> {
+        use prost::encoding::{WireType, encode_key, encode_varint};
+        use sha2::{Digest as _, Sha256};
+        let before = Before {
+            sender: "osmo13srapmqp44gl59lee256pwuj36jxr4v92m6gs3",
+            number: 4_731_464,
+            sequence: 206,
+        };
+        let header = Header {
+            chain_id: "osmosis-1".into(),
+            height: 79_272_323,
+            ..Default::default()
+        };
+        // Keep the fixture small by restoring the all-zero field here.
+        let fixture = hex::decode(
+            include_str!("../../../tests/fixtures/direct-79272323-unpadded.hex").trim(),
+        )?;
+        let mut raw: Raw = decode(&fixture)?;
+        encode_key(1100, WireType::LengthDelimited, &mut raw.body);
+        encode_varint(69_594, &mut raw.body);
+        raw.body.resize(raw.body.len() + 69_594, 0);
+        let signed = raw.encode_to_vec();
+        assert_eq!(
+            hex::encode_upper(Sha256::digest(&signed)),
+            "BDCA26D7E6A31AC578B20B08A5CFE5AFD3375FDFD7E9FD76AD4A62558B46AD45"
+        );
+        let tx = authenticate(&before, &header, &signed, 1, &mut Changes::default())?;
+        assert_eq!(tx.sender, before.sender);
+        *raw.body.last_mut().context("padding")? = 1;
+        for changed in [raw.encode_to_vec(), fixture] {
+            let mut writes = Changes::default();
+            let bad = authenticate(&before, &header, &changed, 1, &mut writes);
+            assert!(bad.is_err_and(|err| err.to_string().contains("invalid direct signature")));
+            assert_eq!(writes.iter().count(), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_amino_refuses_unknown_fields_even_when_they_are_noncritical() -> Result<()> {
+        let bytes =
+            hex::decode(include_str!("../../../tests/fixtures/legacy-79255633.hex").trim())?;
+        let mut raw: Raw = decode(&bytes)?;
+        raw.body.extend_from_slice(b"\xe2\x44\x01X");
+        let result = super::super::envelope(&raw.encode_to_vec(), 79_255_633);
+        assert!(result.is_err_and(|err| err.to_string().contains("requires direct signing")));
+        Ok(())
+    }
+
+    #[test]
     fn signed_bank_send_binds_the_recipient_and_coin() -> Result<()> {
         let before = Before {
             sender: "osmo1qu3wfqnvfm9relynajdzalm6e9avwsd4n4g3d4",
