@@ -251,3 +251,162 @@ fn exits_accept_a_subset_of_minimums_and_roll_back_failed_burns() -> Result<()> 
     assert!(attempt(&ante, |_| {}).is_err());
     Ok(())
 }
+
+const SINGLE_FIXTURE: &str =
+    include_str!("../../../../osmosis-verify/tests/fixtures/single-join-79272271.json");
+const SINGLE_HASH: &str = "F5E80769D0D131127606A57C8DDB56C63B5419DBAADAE9BD3474690FC6D36EE8";
+
+// This transaction came from a 66/34 Balancer pool. Check the GAMM keeper
+// before ProtoRev runs so the recorded hook is visible to the test.
+#[test]
+fn single_asset_join_matches_the_receipt_balances_and_prices() -> Result<()> {
+    use super::apply;
+    use crate::codec::decode;
+    use crate::replay::{Responses, swaps::Activity};
+
+    let rpc = Recording(serde_json::from_str(SINGLE_FIXTURE)?);
+    let anchor = hex::decode(SINGLE_HASH)?;
+    let mut follower = Follower::new(&rpc, 79_272_271, &anchor, Config::default())?;
+    let now = Time::from_unix(1_798_395_000, 0);
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let header = &block.block().header;
+    let parent = State::new(&rpc, &block);
+    let mut changes = Changes::default();
+    let tx = tx::authenticate(
+        &parent,
+        header,
+        &block.block().data.txs[0].0,
+        1,
+        &mut changes,
+    )?;
+    let [message] = tx.messages.as_slice() else {
+        anyhow::bail!("expected a single GAMM message");
+    };
+    let mut writes = Changes::default();
+    let mut activity = Activity::default();
+    let value = apply(
+        &changes.overlay(&parent),
+        &tx,
+        message,
+        &mut writes,
+        &mut activity,
+    )?;
+    let [receipt] = next.previous_results() else {
+        anyhow::bail!("expected one result");
+    };
+    assert_eq!(receipt.code, 0);
+    assert_eq!(receipt.gas_wanted, tx.gas_wanted);
+    let responses: Responses = decode(&receipt.data)?;
+    assert_eq!(responses.responses.len(), 1);
+    assert_eq!(
+        responses.responses[0].type_url,
+        format!("{}Response", message.type_url)
+    );
+    assert_eq!(value, responses.responses[0].value);
+    let issued: super::Joined = decode(&value)?;
+    assert!(issued.inputs.is_empty());
+    assert_eq!(issued.shares, b"28551038794637262564");
+
+    let [trade] = activity.swaps.as_slice() else {
+        anyhow::bail!("expected a single ProtoRev hook");
+    };
+    assert_eq!(trade.pool, 4);
+    assert_eq!(
+        trade.input,
+        "ibc/1480B8FD20AD5FCAE81EA87584D269547DD4D436843C1D20F15E00EB64743EF4"
+    );
+    assert_eq!(
+        trade.output,
+        "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2"
+    );
+    assert_eq!(activity.prices.len(), 1);
+    changes.extend(writes);
+    twap::update(
+        &parent,
+        &mut changes,
+        header,
+        activity.prices.remove(&4).context("pool 4 price")?,
+    )?;
+    let after = State::new(&rpc, &next);
+    check_balances(&after, &changes, 6)?;
+    for (store, key, value) in changes.iter().filter(|(name, _, _)| *name != "bank") {
+        let actual = after
+            .get(store, key)
+            .with_context(|| format!("{store}/{}", hex::encode(key)))?;
+        assert_eq!(value, actual.as_deref(), "{store}/{}", hex::encode(key));
+    }
+    let result = changes.overlay(&parent);
+    assert_eq!(
+        crate::bank::supply(&result, "gamm/pool/4")?.to_string(),
+        "2817455376090591895403093"
+    );
+    Ok(())
+}
+
+#[test]
+fn rejected_single_join_discards_all_pool_balance_and_hook_changes() -> Result<()> {
+    use super::{Any, SingleJoin, apply};
+    use crate::codec::decode;
+    use crate::replay::swaps::Activity;
+    use prost::Message as _;
+
+    let rpc = Recording(serde_json::from_str(SINGLE_FIXTURE)?);
+    let mut follower = Follower::new(
+        &rpc,
+        79_272_271,
+        &hex::decode(SINGLE_HASH)?,
+        Config::default(),
+    )?;
+    let block = follower.advance(&rpc, Time::from_unix(1_798_395_000, 0))?;
+    let parent = State::new(&rpc, &block);
+    let mut ante = Changes::default();
+    let tx = tx::authenticate(
+        &parent,
+        &block.block().header,
+        &block.block().data.txs[0].0,
+        1,
+        &mut ante,
+    )?;
+    let input: SingleJoin = decode(&tx.messages[0].value)?;
+    let attempt = |state: &Changes, edit: fn(&mut SingleJoin)| -> Result<Vec<u8>> {
+        let mut msg = input.clone();
+        edit(&mut msg);
+        let message = Any {
+            type_url: super::JOIN_EXACT_IN.into(),
+            value: msg.encode_to_vec(),
+        };
+        let mut writes = Changes::default();
+        let mut hooks = Activity::default();
+        let result = apply(
+            &state.overlay(&parent),
+            &tx,
+            &message,
+            &mut writes,
+            &mut hooks,
+        );
+        if result.is_err() {
+            assert_eq!(writes.iter().count(), 0);
+            assert!(hooks.prices.is_empty());
+            assert!(hooks.swaps.is_empty());
+        }
+        result
+    };
+    attempt(&ante, |m| {
+        m.share_out_min_amount = b"28551038794637262564".to_vec()
+    })?;
+    assert!(
+        attempt(&ante, |m| m.share_out_min_amount =
+            b"28551038794637262565".to_vec())
+        .is_err()
+    );
+    assert!(attempt(&ante, |m| m.share_out_min_amount = b"0".to_vec()).is_err());
+    assert!(attempt(&ante, |m| m.token_in.amount = b"0".to_vec()).is_err());
+    assert!(attempt(&ante, |m| m.token_in.denom = "uosmo".into()).is_err());
+    assert!(attempt(&ante, |m| m.sender.clear()).is_err());
+    let mut key = crate::bank::prefix(&tx.address)?;
+    key.extend_from_slice(input.token_in.denom.as_bytes());
+    ante.set("bank", key, b"1".to_vec());
+    assert!(attempt(&ante, |_| {}).is_err());
+    Ok(())
+}
