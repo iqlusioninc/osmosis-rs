@@ -815,8 +815,9 @@ passes the signed maximum to its first pool. A split uses each hop's
 quoted gross input, even for a one-path split, and checks the total input
 against the signed maximum. Replay checks the output credit of each
 contract pool and refunds unused input on success. The v33 keeper treats all
-contract pools as active. Replay queries the swap fee and requires zero
-spread. A quote over the maximum and an explicit rejection
+contract pools as active. Replay passes the pool's decimal spread to the contract with
+18 fractional digits. Exact-output execution queries the fee again
+after prior hops have settled. A quote over the maximum and an explicit rejection
 by the contract together establish Wasm code 5. For exact input, replay queries
 the pool on its pre-swap state after an explicit contract rejection.
 The CW2 name and version select the Sumtree orderbook 2.0.0 query

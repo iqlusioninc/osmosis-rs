@@ -481,23 +481,29 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         self.swap(&trade, depth)
     }
 
-    fn check_pool(&mut self, id: u64) -> Result<(Pool, Vec<u8>)> {
+    fn check_pool(&mut self, id: u64) -> Result<(Pool, Vec<u8>, fees::LegacyDec)> {
         let state = self.changes.overlay(self.store);
         let pool = Pool::load(&state, id)?;
         let address = pool.account(&state)?;
-        // Osmosis v33 x/cosmwasmpool/model.Pool.IsActive always returns
-        // true. Only GetSpreadFactor queries the contract.
+        let spread = self.pool_spread(&pool.address)?;
+        Ok((pool, address, spread))
+    }
+
+    // CosmWasm pools are active in v33. GetSpreadFactor reads a
+    // LegacyDec, which the router encodes with 18 fractional digits.
+    fn pool_spread(&mut self, contract: &str) -> Result<fees::LegacyDec> {
+        #[derive(serde::Deserialize)]
+        struct Response {
+            swap_fee: String,
+        }
         let fee = self.vm.query(
-            &state,
+            &self.changes.overlay(self.store),
             Some(self.index),
-            &pool.address,
+            contract,
             br#"{"get_swap_fee":{}}"#,
         )?;
-        ensure!(
-            serde_json::from_slice::<serde_json::Value>(&fee)?["swap_fee"] == "0",
-            "contract spread factor unsupported"
-        );
-        Ok((pool, address))
+        let response: Response = serde_json::from_slice(&fee)?;
+        Ok(fees::LegacyDec::from_str_go(&response.swap_fee)?)
     }
 
     fn native(&mut self, sender: &str, trade: &swaps::Trade) -> Result<Vec<u8>> {

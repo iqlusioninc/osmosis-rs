@@ -112,18 +112,18 @@ fn pool(dir: &std::path::Path) -> Result<Changes> {
     let ok = |value: serde_json::Value| json!({"ok":Binary::from(value.to_string().into_bytes())});
     // Pool 3525 returns a bare boolean for is_active. The v33 keeper
     // never asks the contract that question, so leave the key absent.
-    reply(json!({"get_swap_fee":{}}), ok(json!({"swap_fee":"0"})))?;
+    reply(json!({"get_swap_fee":{}}), ok(json!({"swap_fee":"0.0123"})))?;
     let output = json!({"denom":"uout","amount":"3"});
     reply(
         json!({"calc_in_amt_given_out":{
-            "token_in_denom":"ucash","token_out":output,"swap_fee":"0.000000000000000000"
+            "token_in_denom":"ucash","token_out":output,"swap_fee":"0.012300000000000000"
         }}),
         ok(json!({"token_in":{"denom":"ucash","amount":"7"}})),
     )?;
     let sudo = |maximum: &str| {
         json!({"swap_exact_amount_out":{
             "sender":TRADER, "token_in_denom":"ucash","token_out":output,
-            "token_in_max_amount":maximum, "swap_fee":"0.000000000000000000"
+            "token_in_max_amount":maximum, "swap_fee":"0.012300000000000000"
         }})
     };
     for limit in ["6", "8"] {
@@ -139,14 +139,14 @@ fn pool(dir: &std::path::Path) -> Result<Changes> {
     let input = json!({"denom":"ucash","amount":"7"});
     reply(
         json!({"calc_out_amt_given_in":{
-            "token_in":input,"token_out_denom":"uout","swap_fee":"0.000000000000000000"
+            "token_in":input,"token_out_denom":"uout","swap_fee":"0.012300000000000000"
         }}),
         ok(json!({"token_out":output})),
     )?;
     let sudo_input = |minimum: &str| {
         json!({"swap_exact_amount_in":{
             "sender":TRADER,"token_in":input,"token_out_denom":"uout",
-            "token_out_min_amount":minimum,"swap_fee":"0.000000000000000000"
+            "token_out_min_amount":minimum,"swap_fee":"0.012300000000000000"
         }})
     };
     for limit in ["3", "4"] {
@@ -381,12 +381,29 @@ fn the_v33_pool_model_only_queries_the_spread_factor() -> Result<()> {
     check(&state)?;
     let address = balances::address(ADAPTER)?;
     let key = [&[3][..], &address, br#"{"get_swap_fee":{}}"#].concat();
-    let fee = Binary::from(br#"{"swap_fee":"0.01"}"#.as_slice());
-    state.set("wasm", key.clone(), serde_json::to_vec(&json!({"ok":fee}))?);
-    let error = check(&state)
-        .err()
-        .context("accepted a nonzero pool spread")?;
-    assert!(error.to_string().contains("spread factor unsupported"));
+    for fee in ["0", "0.01", "0.000000000000000001"] {
+        let value = Binary::from(serde_json::to_vec(&json!({"swap_fee":fee}))?);
+        state.set(
+            "wasm",
+            key.clone(),
+            serde_json::to_vec(&json!({"ok":value}))?,
+        );
+        check(&state)?;
+    }
+    for invalid in [
+        json!({"swap_fee":"0.0000000000000000001"}),
+        json!({"swap_fee":"no rate"}),
+        json!({"swap_fee":0.01}),
+        json!({}),
+    ] {
+        let value = Binary::from(serde_json::to_vec(&invalid)?);
+        state.set(
+            "wasm",
+            key.clone(),
+            serde_json::to_vec(&json!({"ok":value}))?,
+        );
+        assert!(check(&state).is_err());
+    }
     state.remove("wasm", key);
     assert!(check(&state).is_err());
     Ok(())
@@ -550,7 +567,7 @@ fn sumtree_v2_verifies_a_rejection_with_its_own_query_schema() -> Result<()> {
     let key = |method: &str| -> Result<Vec<u8>> {
         let request = json!({(method):{
             "token_in":{"denom":"ucash","amount":"7"},
-            "token_out_denom":"uout","swap_fee":"0.000000000000000000"
+            "token_out_denom":"uout","swap_fee":"0.012300000000000000"
         }});
         Ok([prefix.as_slice(), &serde_json::to_vec(&request)?].concat())
     };
