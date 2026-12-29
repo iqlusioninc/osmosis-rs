@@ -1,6 +1,7 @@
 //! Bonded delegations, validator power and time-ordered staking queues.
 
 pub(super) mod delegate;
+pub(super) mod edit;
 pub(super) mod power;
 mod rotation;
 mod validators;

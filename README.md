@@ -470,6 +470,15 @@ A successful message clears the jail flag, and
 EndBlock ranks the operator for the next set. Gas checks cover a
 single signed unjail with a stored key and native fee.
 
+Replay also handles a signed `MsgEditValidator` from the operator. It
+applies the shared SDK description rules, checks the commission floor,
+the 24-hour interval and rate limits, and validates increases in minimum
+self-delegation against the operator's tokens. Both parameter reads on
+a valid commission change count toward gas. The recorder's `edits`
+argument regenerates 15 v33 keeper examples in
+`staking/tests/rotation/edits.json`, including the Amino sign bytes, ABCI
+codes, handler gas and the final staking records.
+
 To refresh the extra
 parent proofs, run `python3 scripts/record_validators.py HTTPS_RPC_URL`
 with an archive that serves the recorded heights.
@@ -1272,14 +1281,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,280,001. The 5,527 transactions and block handlers produced
-346,902 writes across 25,000 consecutive blocks. Each commit matched the
+reached 79,281,001. The 5,653 transactions and block handlers produced
+357,807 writes across 26,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,280,001 all 39 reopened store roots matched proofs from a
-second archive. The last check used `--rpc-interval-ms 3000` with
-`https://rpc.lavenderfive.com/osmosis`. The final app hash was
-`E7BAFF18452B5158888684632174A5245971BBD77074DB018CC47CC3EDF5975D`.
+through 79,281,001 all 39 reopened store roots matched proofs from a
+second archive. The last check used `--rpc-interval-ms 2600` with
+`https://osmosis-rpc.polkachu.com`. The final app hash was
+`E382A57A3BE3E8F84B9755ADE95818326A919E30C4AD8ECA72C6FCE8CFC0E7B8`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

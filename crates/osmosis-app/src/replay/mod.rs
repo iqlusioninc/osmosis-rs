@@ -454,7 +454,7 @@ fn run_admitted(
     match &admitted.gas {
         Some(meter) => meter
             .clone()
-            .settle(store, &admitted.tx, context.header.height, delivery),
+            .settle(store, &admitted.tx, context.header, delivery),
         None => Ok(delivery),
     }
 }
@@ -503,6 +503,22 @@ fn run_messages_after_epoch(
         let value = {
             let parent = changes.overlay(store);
             match message.type_url.as_str() {
+                staking::edit::EDIT => {
+                    match staking::edit::evaluate(
+                        |key| parent.get("staking", key),
+                        header.time,
+                        tx,
+                        &message.value,
+                    )? {
+                        staking::edit::Outcome::Updated(key, bytes) => {
+                            writes.set("staking", key, bytes)
+                        }
+                        staking::edit::Outcome::Rejected(code) => {
+                            return Ok(Delivery::failed(tx, code));
+                        }
+                    }
+                    Vec::new()
+                }
                 staking::delegate::unjail::UNJAIL => {
                     if let Some(err) = staking::delegate::unjail::apply(
                         &parent,

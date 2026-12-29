@@ -18,7 +18,10 @@ use super::{
     Any, Delivery, balances, decode,
     rewards::withdraw::WITHDRAW,
     send,
-    staking::delegate::{DELEGATE, unjail::UNJAIL},
+    staking::{
+        delegate::{DELEGATE, unjail::UNJAIL},
+        edit,
+    },
     tx,
 };
 
@@ -42,7 +45,7 @@ pub(super) fn covers(
 ) -> Result<bool> {
     let [msg] = messages else { return Ok(false) };
     let supported = match msg.type_url.as_str() {
-        DELEGATE | WITHDRAW | UNJAIL => return Ok(had_key && fee.pool.is_none()),
+        DELEGATE | WITHDRAW | UNJAIL | edit::EDIT => return Ok(had_key && fee.pool.is_none()),
         #[cfg(feature = "wasm")]
         super::ibc::TRANSFER => super::ibc::decode_transfer(&msg.value)?.token.is_some(),
         send::MSG_SEND => {
@@ -72,10 +75,12 @@ impl Meter {
         mut self,
         store: &impl OrderedStore,
         tx: &tx::Authenticated,
-        height: i64,
+        header: &ctypes::Header,
         mut delivery: Delivery,
     ) -> Result<Delivery> {
+        let height = header.height;
         let charged = match tx.messages[0].type_url.as_str() {
+            edit::EDIT => self.validator_edit(store, tx, header.time, delivery.receipt.code),
             UNJAIL => self.unjail(store, &delivery, tx),
             DELEGATE => self.delegate(store, &delivery.changes, tx, u64::try_from(height)?),
             WITHDRAW => {
@@ -95,6 +100,31 @@ impl Meter {
         }
         delivery.receipt.gas_used = Some(i64::try_from(self.0.consumed())?);
         Ok(delivery)
+    }
+
+    fn validator_edit(
+        &mut self,
+        store: &impl Store,
+        tx: &tx::Authenticated,
+        now: ctypes::Time,
+        code: u32,
+    ) -> Result<()> {
+        let result = edit::evaluate(
+            |key| self.get(store, "staking", key),
+            now,
+            tx,
+            &tx.messages[0].value,
+        )?;
+        match result {
+            edit::Outcome::Updated(key, value) => {
+                ensure!(code == 0, "missing validator edit failure");
+                self.set(&key, &value)
+            }
+            edit::Outcome::Rejected(actual) => {
+                ensure!(code == actual, "inconsistent validator edit error");
+                Ok(())
+            }
+        }
     }
 
     fn charge(&mut self, charge: StoreCharge) -> Result<()> {

@@ -2,9 +2,11 @@
 //! the v33 keepers in scripts/record_rotation.go.
 
 mod downtime;
+mod edits;
 mod unjail;
 
 use super::*;
+use crate::replay::{Delivery, run_messages};
 use cosmos_sdk_coins::staking::{BONDED_POOL, NOT_BONDED_POOL};
 use cosmos_sdk_store::bank::balance_key;
 use serde::Deserialize;
@@ -93,6 +95,46 @@ fn header() -> ctypes::Header {
         time: Time::from_unix(1_750_000_000, 123_456_789),
         ..Default::default()
     }
+}
+
+fn deliver(store: &impl OrderedStore, tx: &tx::Authenticated) -> Result<Delivery> {
+    run_messages(
+        store,
+        &header(),
+        tx,
+        #[cfg(feature = "wasm")]
+        None,
+        #[cfg(feature = "wasm")]
+        0,
+    )
+}
+
+fn metered(
+    store: &impl OrderedStore,
+    tx: &tx::Authenticated,
+    result: Delivery,
+    gas: u64,
+    name: &str,
+) -> Result<Changes> {
+    use crate::replay::meter::Meter;
+    let code = result.receipt.code;
+    // Go records the handler in isolation. The post-handler also
+    // reads the smart account circuit breaker (four bytes of JSON).
+    let total = gas + 1000 + 3 * (b"smartaccount/IsSmartAccountActive".len() as u64 + 4);
+    let result = Meter::new(total).settle(store, tx, &header(), result)?;
+    assert_eq!(result.receipt.code, code, "{name}");
+    assert_eq!(
+        result.receipt.gas_used,
+        Some(i64::try_from(total)?),
+        "{name}"
+    );
+    // A stateless failure has no handler gas. Check the post-handler
+    // in that case and the final message charge otherwise.
+    let limit = if gas == 0 { total - 1 } else { gas - 1 };
+    let short = Meter::new(limit).settle(store, tx, &header(), deliver(store, tx)?)?;
+    assert_eq!(short.receipt.code, 11, "{name}");
+    assert!(short.changes.iter().next().is_none());
+    Ok(result.changes)
 }
 
 fn finish(parent: &impl OrderedStore, pending: &mut Changes) -> Result<()> {
