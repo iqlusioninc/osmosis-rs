@@ -1,6 +1,8 @@
 //! Charge the v33 SDK operations that the optimized replay combines.
 //! A state proof can supply several keeper reads. Each still costs gas.
 
+#[cfg(feature = "wasm")]
+mod burn;
 mod delegation;
 mod payment;
 
@@ -21,6 +23,13 @@ pub(super) fn covers(messages: &[Any], had_key: bool) -> Result<bool> {
     let [msg] = messages else { return Ok(false) };
     match msg.type_url.as_str() {
         DELEGATE => Ok(had_key),
+        #[cfg(feature = "wasm")]
+        super::ibc::TRANSFER => {
+            let transfer = super::ibc::decode_transfer(&msg.value)?;
+            Ok(transfer
+                .token
+                .is_some_and(|coin| coin.denom.starts_with("ibc/")))
+        }
         send::MSG_SEND => {
             let msg: send::Send = decode(&msg.value)?;
             Ok(matches!(msg.coins.as_slice(), [coin] if coin.denom == DENOM))
@@ -115,10 +124,19 @@ impl Meter {
     }
 
     fn set_balance(&mut self, owner: &[u8], amount: Option<Vec<u8>>) -> Result<()> {
+        self.set_denom_balance(owner, DENOM, amount)
+    }
+
+    fn set_denom_balance(
+        &mut self,
+        owner: &[u8],
+        denom: &str,
+        amount: Option<Vec<u8>>,
+    ) -> Result<()> {
         for op in bank::balance_writes(
             crate::SDK_VERSION,
             &length_prefixed(owner)?,
-            DENOM.as_bytes(),
+            denom.as_bytes(),
             amount,
         ) {
             match op {

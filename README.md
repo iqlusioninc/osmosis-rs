@@ -983,6 +983,16 @@ signed result for sequence 167,904 and the next header's app hash.
 The offline signature fixture also checks that changing the destination
 or height invalidates the signature.
 
+A direct voucher return with classic authentication and a native fee
+can run out of gas inside the rate limiter. Replay charges the ante
+handler, the voucher burn including the temporary module balance,
+discounted contract setup and reads and writes under the full contract
+storage prefix. These charges give a lower bound. When they exceed
+the transaction limit, replay keeps the ante writes and discards the
+message writes. At 79,270,125 this reproduced code 11 and the next
+header's app hash. VM instructions and contract queries are outside
+the bound, so replay leaves the exact gas used unchecked on this path.
+
 Local replay rebuilds the transfer capability index on first use. It
 visits up to 262,144 owner records and decodes up to 64 MiB in total,
 with a 16 KiB limit per record. The index is discarded on capability

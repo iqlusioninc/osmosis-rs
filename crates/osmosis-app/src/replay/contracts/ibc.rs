@@ -81,15 +81,23 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             let outgoing = transfer::Outgoing::resolve(&state, msg)?;
             self.events
                 .outbound(msg, outgoing.action, &outgoing.value)?;
+            let burn = self
+                .transfer_meter
+                .take()
+                .filter(|_| matches!(outgoing.action, cosmos_sdk_ibc::transfer::SendAction::Burn))
+                .map(|gas| (gas, outgoing.value.clone()));
             transfer::send(
                 &state,
                 self.header,
                 sender,
                 outgoing,
                 |debits, limiter, body| {
+                    let gas = burn
+                        .map(|(meter, value)| meter.burn(&state, debits, msg, &value, limiter))
+                        .transpose()?;
                     let (writes, response) = self
                         .vm
-                        .dispatch(&debits.overlay(&state), self.index, limiter, None, body)
+                        .rate_limit(&debits.overlay(&state), self.index, limiter, body, gas)
                         .map_err(rate_limit_error)
                         .context("authorizing transfer with the rate limiter")?;
                     ensure!(

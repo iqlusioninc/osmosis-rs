@@ -369,16 +369,29 @@ fn run_admitted(
     #[cfg(feature = "wasm")] vm: Option<&mut crate::wasm::Runtime<'_>>,
     #[cfg(feature = "wasm")] index: u32,
 ) -> Result<Delivery> {
+    #[cfg(feature = "wasm")]
+    let transfer_meter = admitted
+        .gas
+        .as_ref()
+        .filter(|_| matches!(admitted.tx.messages.as_slice(),[msg] if msg.type_url==ibc::TRANSFER));
     let delivery = run_messages_after_epoch(
         store,
         header,
         &admitted.tx,
         epoch,
         #[cfg(feature = "wasm")]
+        transfer_meter,
+        #[cfg(feature = "wasm")]
         vm,
         #[cfg(feature = "wasm")]
         index,
     )?;
+    // A direct voucher return accounts for a lower bound inside the
+    // limiter. Only the complete meters below report exact gas used.
+    #[cfg(feature = "wasm")]
+    if transfer_meter.is_some() {
+        return Ok(delivery);
+    }
     match &admitted.gas {
         Some(meter) => meter
             .clone()
@@ -401,6 +414,8 @@ fn run_messages(
         tx,
         &[],
         #[cfg(feature = "wasm")]
+        None,
+        #[cfg(feature = "wasm")]
         vm,
         #[cfg(feature = "wasm")]
         index,
@@ -412,6 +427,7 @@ fn run_messages_after_epoch(
     header: &ctypes::Header,
     tx: &tx::Authenticated,
     epoch: &[protocol::Swap],
+    #[cfg(feature = "wasm")] transfer_meter: Option<&meter::Meter>,
     #[cfg(feature = "wasm")] mut vm: Option<&mut crate::wasm::Runtime<'_>>,
     #[cfg(feature = "wasm")] index: u32,
 ) -> Result<Delivery> {
@@ -521,6 +537,7 @@ fn run_messages_after_epoch(
                         header,
                         &mut touched,
                     );
+                    dispatcher.transfer_meter = transfer_meter.cloned();
                     match dispatcher.apply_message(
                         &tx.sender,
                         &message.type_url,

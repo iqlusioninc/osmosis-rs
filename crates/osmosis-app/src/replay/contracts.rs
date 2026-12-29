@@ -46,7 +46,9 @@ impl std::fmt::Display for UnpaidAttachedFunds {
 /// converts a rejection to its own error acknowledgement. A direct
 /// execution instead returns the originating module's code.
 pub(super) fn rejection_code(error: &anyhow::Error) -> Option<u32> {
-    if error.is::<super::ibc::alias::OutboundDisabled>() {
+    if error.is::<crate::wasm::StorageOutOfGas>() {
+        Some(11)
+    } else if error.is::<super::ibc::alias::OutboundDisabled>() {
         Some(1)
     } else if error.is::<ibc::RateLimitExceeded>() {
         Some(2)
@@ -65,6 +67,7 @@ pub(super) struct Dispatch<'a, 'code, S> {
     header: &'a Header,
     touched: &'a mut swaps::Activity,
     remaining: usize,
+    pub(super) transfer_meter: Option<super::meter::Meter>,
     events: events::Events,
 }
 
@@ -150,6 +153,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             header,
             touched,
             remaining: MAX_MESSAGES,
+            transfer_meter: None,
             events: events::Events::default(),
         }
     }
