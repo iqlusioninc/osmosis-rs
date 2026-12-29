@@ -2,43 +2,74 @@
 //! An incoming receipt and a successful outgoing acknowledgement are
 //! separate transitions. Only the latter completes the original packet.
 
-use anyhow::{Context as _, Result, ensure};
-use bech32::{ToBase32 as _, Variant};
+use std::collections::BTreeSet;
+
+use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::{
     cosmos::base::v1beta1::Coin,
     ibc::{applications::transfer::v1::MsgTransfer, core::channel::v1::Packet},
     packetforward::v1::InFlightPacket,
 };
 use cosmos_sdk_ibc::{forward as pfm, host, transfer::PORT_ID};
+use cosmos_sdk_json::decode::{Kind, parse};
+use cosmos_sdk_types::address::bech32::Codec;
 use osmosis_state::{Changes, Store};
 use prost::Message;
-use serde::Deserialize;
 
 use super::{Transfer, amount, decode, relay};
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Memo {
-    forward: Route,
-}
+const RULES: pfm::MemoRules =
+    pfm::MemoRules::for_release(pfm::PacketForwardVersion::UpstreamV8_2_0);
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Route {
-    port: String,
-    channel: String,
-    receiver: String,
-    #[serde(default)]
-    timeout: i64,
-    retries: Option<u8>,
-    // v8 removes one level of JSON quoting for string next memos.
-    // Ordered object re-encoding needs a separate implementation.
-    #[serde(default)]
-    next: String,
+fn route(memo: &str) -> Result<Option<pfm::ForwardMetadata>> {
+    let source = memo.as_bytes();
+    let root = parse(source).map_err(anyhow::Error::msg)?;
+    let Kind::Object(members) = &root.kind else {
+        bail!("expected a transfer memo object");
+    };
+    if !members.iter().any(|(key, _)| key == "forward") {
+        return Ok(None);
+    }
+    ensure!(members.len() == 1, "mixed forwarding instructions");
+    let field = pfm::forward_field(&root).context("invalid forwarding metadata")?;
+    let Kind::Object(fields) = &field.kind else {
+        bail!("expected a forwarding object");
+    };
+
+    // Replay supports one unambiguous route. The next memo is opaque
+    // to this hop, including its ordered objects and duplicate keys.
+    let mut seen = BTreeSet::new();
+    for (key, value) in fields {
+        ensure!(
+            matches!(
+                key.as_str(),
+                "port" | "channel" | "receiver" | "timeout" | "retries" | "next"
+            ),
+            "unknown forwarding field"
+        );
+        ensure!(seen.insert(key), "duplicate forwarding field");
+        // Keep numeric durations in the exact float64 integer range.
+        // Check the literal at the boundary in case Go rounded it down.
+        if key == "timeout"
+            && let Kind::Number(text) = &value.kind
+            && text.parse::<f64>()?.abs() >= 9_007_199_254_740_992.0
+        {
+            ensure!(
+                text.parse::<i64>()?.unsigned_abs() == 1_u64 << 53,
+                "inexact forwarding duration"
+            );
+        }
+    }
+    RULES
+        .decode_metadata(&root, source)
+        .map_err(anyhow::Error::msg)
 }
 
 pub(super) struct Request {
-    route: Route,
+    port: String,
+    channel: String,
+    receiver: String,
+    next: String,
     pub(super) account: String,
     timeout_ns: i64,
     retries: u8,
@@ -49,23 +80,21 @@ impl Request {
         if data.memo.is_empty() {
             return Ok(None);
         }
-        let keys: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-            serde_json::from_str(&data.memo)?;
-        if !keys.contains_key("forward") {
+        let Some(route) = route(&data.memo)? else {
             return Ok(None);
-        }
-        let Memo { forward: route } = serde_json::from_str(&data.memo)?;
+        };
         ensure!(
             route.port == PORT_ID && route.channel == packet.destination_channel,
             "unsupported forwarding path"
         );
         ensure!(!route.receiver.is_empty(), "missing forward receiver");
-        // v8 decodes numeric durations via float64. Stay in the range
-        // where integers have an exact representation in that format.
-        ensure!(
-            route.timeout.unsigned_abs() <= 1_u64 << 53,
-            "inexact forwarding duration"
-        );
+        let next = route
+            .next
+            .transpose()
+            .map_err(anyhow::Error::msg)?
+            .map(String::from_utf8)
+            .transpose()?
+            .unwrap_or_default();
         let (timeout_ns, retries) = pfm::timeout_and_retries(
             route.timeout,
             route.retries,
@@ -76,9 +105,12 @@ impl Request {
             packet.destination_channel.as_bytes(),
             data.sender.as_bytes(),
         );
-        let account = bech32::encode("osmo", bytes.to_base32(), Variant::Bech32)?;
+        let account = Codec::Auth("osmo").encode(&bytes)?;
         Ok(Some(Self {
-            route,
+            port: route.port,
+            channel: route.channel,
+            receiver: route.receiver,
+            next,
             account,
             timeout_ns,
             retries,
@@ -94,17 +126,17 @@ impl Request {
         let value = amount(data.amount.as_bytes())?;
         ensure!(value.is_positive(), "empty forwarded transfer");
         Ok(MsgTransfer {
-            source_port: self.route.port.clone(),
-            source_channel: self.route.channel.clone(),
+            source_port: self.port.clone(),
+            source_channel: self.channel.clone(),
             token: Some(Coin {
                 denom: denom.to_owned(),
                 amount: value.to_string(),
             }),
             sender: self.account.clone(),
-            receiver: self.route.receiver.clone(),
+            receiver: self.receiver.clone(),
             timeout_timestamp: pfm::timeout_timestamp(now_ns, self.timeout_ns),
             timeout_height: Some(Default::default()),
-            memo: self.route.next.clone(),
+            memo: self.next.clone(),
         })
     }
 
@@ -116,7 +148,7 @@ impl Request {
         sender: &str,
         sequence: u64,
     ) -> Result<()> {
-        let key = pfm::refund_packet_key(&self.route.channel, &self.route.port, sequence);
+        let key = pfm::refund_packet_key(&self.channel, &self.port, sequence);
         ensure!(
             store.get(pfm::STORE_KEY, &key)?.is_none(),
             "duplicate pending forward"
