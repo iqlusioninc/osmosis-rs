@@ -19,7 +19,7 @@ use crate::wasm::ContractRejection;
 // x/ibc-rate-limit wraps a refused sudo call as ErrRateLimitExceeded.
 // Its SDK code differs from an ordinary wasmd execution error.
 #[derive(Debug)]
-pub(super) struct RateLimitExceeded(ContractRejection);
+pub(super) struct RateLimitExceeded(anyhow::Error);
 
 impl std::fmt::Display for RateLimitExceeded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -30,9 +30,12 @@ impl std::fmt::Display for RateLimitExceeded {
 impl std::error::Error for RateLimitExceeded {}
 
 pub(super) fn rate_limit_error(err: anyhow::Error) -> anyhow::Error {
-    match err.downcast::<ContractRejection>() {
-        Ok(rejection) => RateLimitExceeded(rejection).into(),
-        Err(other) => other,
+    // Wasmd validates events inside Sudo. Only keeper rejections become
+    // module errors. Gas limits and unavailable replay inputs keep their type.
+    if err.is::<ContractRejection>() || err.is::<super::events::InvalidEvent>() {
+        RateLimitExceeded(err).into()
+    } else {
+        err
     }
 }
 
@@ -110,8 +113,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                     .map(|meter| meter.begin_limit(&state, debits, msg, &value, action, limiter))
                     .transpose()?
                     .map(crate::wasm::SudoGas::new);
-                let (writes, response) = self
-                    .vm
+                self.vm
                     .rate_limit(
                         &debits.overlay(&state),
                         self.index,
@@ -119,14 +121,16 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                         body,
                         metered.as_mut(),
                     )
+                    .and_then(|(writes, response)| {
+                        self.events.call("sudo", limiter, &response)?;
+                        ensure!(
+                            response.messages.is_empty(),
+                            "rate limiter submessages unsupported"
+                        );
+                        Ok(writes)
+                    })
                     .map_err(rate_limit_error)
-                    .context("authorizing transfer with the rate limiter")?;
-                ensure!(
-                    response.messages.is_empty(),
-                    "rate limiter submessages unsupported"
-                );
-                self.events.call("sudo", limiter, &response)?;
-                Ok(writes)
+                    .context("authorizing transfer with the rate limiter")
             })?
         };
         if let Some(gas) = metered

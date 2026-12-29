@@ -552,3 +552,39 @@ fn refused_native_transfer_stages_escrow_and_emits_a_bank_send() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn limiter_sudo_classifies_invalid_events_but_preserves_replay_errors() -> Result<()> {
+    let (recorded, mut pending) = load()?;
+    let dir = install_contracts(&mut pending)?;
+    let header = header();
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    for (response, expected) in [
+        (
+            r#"{"ok":{"messages":[],"attributes":[],"events":[{"type":"x","attributes":[]}],"data":null}}"#,
+            Some(2),
+        ),
+        (
+            r#"{"ok":{"messages":[],"attributes":[{"key":" _private","value":"x"}],"events":[],"data":null}}"#,
+            Some(2),
+        ),
+        ("not a contract response", None),
+    ] {
+        pending.set(
+            "wasm",
+            contract_key(LIMITER, b"r")?,
+            response.as_bytes().to_vec(),
+        );
+        let mut changes = Changes::default();
+        let mut touched = crate::replay::swaps::Activity::default();
+        let state = pending.overlay(&recorded.parent);
+        let mut dispatch = Dispatch::new(&state, &mut changes, &mut vm, 0, &header, &mut touched);
+        let error = dispatch
+            .transfer(SENDER, &request()?)
+            .err()
+            .context("limiter should stop the transfer")?;
+        assert_eq!(super::super::rejection_code(&error), expected, "{error:#}");
+        assert_eq!(changes.iter().count(), 0);
+    }
+    Ok(())
+}
