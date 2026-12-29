@@ -7,7 +7,7 @@ use celestia_proto::cosmos::base::v1beta1::Coin;
 use celestia_proto::cosmos::staking::v1beta1::{
     DvPair, DvPairs, MsgUndelegateResponse, UnbondingDelegation, UnbondingDelegationEntry,
 };
-use cosmos_sdk_types::time::{duration_from_proto, unix_nanos};
+use cosmos_sdk_types::time::{duration_from_proto, split_unix_nanos, unix_nanos};
 use ctypes::{Header, Time};
 
 pub(in crate::replay::staking) fn completion(time: Time, params: &Params) -> Result<Time> {
@@ -19,10 +19,8 @@ pub(in crate::replay::staking) fn completion(time: Time, params: &Params) -> Res
         .context("unsupported unbonding duration")?;
     ensure!(delay > 0, "unsupported unbonding duration");
     let total = unix_nanos(time.seconds, time.nanos) + i128::from(delay);
-    Ok(Time::from_unix(
-        i64::try_from(total.div_euclid(1_000_000_000))?,
-        i32::try_from(total.rem_euclid(1_000_000_000))?,
-    ))
+    let (seconds, nanos) = split_unix_nanos(total);
+    Ok(Time::from_unix(seconds.try_into()?, nanos))
 }
 
 struct Withdrawal {

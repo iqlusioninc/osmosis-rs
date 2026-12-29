@@ -4,7 +4,7 @@
 
 use anyhow::{Context as _, Result, ensure};
 use cosmos_sdk_store::prefix_end;
-use cosmos_sdk_types::time::validate_timestamp;
+use cosmos_sdk_types::time::{split_unix_nanos, validate_timestamp};
 use ctypes::Time;
 use osmosis_state::{Changes, OrderedStore};
 use prost::Message;
@@ -50,10 +50,10 @@ pub(in crate::replay) fn schedule(
     if last_pool == 0 {
         return Ok(());
     }
-    let nanos = time.unix_nanos() - i128::from(keep);
+    let (seconds, nanos) = split_unix_nanos(time.unix_nanos() - i128::from(keep));
     let cutoff = Timestamp {
-        seconds: i64::try_from(nanos.div_euclid(1_000_000_000))?,
-        nanos: i32::try_from(nanos.rem_euclid(1_000_000_000))?,
+        seconds: seconds.try_into()?,
+        nanos,
     };
     validate_timestamp(cutoff.seconds, cutoff.nanos).context("invalid TWAP history period")?;
     let state = State {

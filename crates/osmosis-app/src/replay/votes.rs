@@ -1,25 +1,22 @@
 //! Missed votes in the SDK fork used by Osmosis v33.
 
 use anyhow::{Context as _, Result, ensure};
+use celestia_proto::cosmos::slashing::v1beta1::Params;
 use cosmos_sdk_math::LegacyDec;
+use cosmos_sdk_slashing::params::minimum_signed;
+use std::collections::BTreeSet;
+
+mod jail;
 use cosmos_sdk_slashing::{Chunk, MissedBlocks, SigningWindow};
 use cosmos_sdk_store::{address_key, length_prefixed, slashing};
 use ctypes::{BLOCK_ID_FLAG_ABSENT, BLOCK_ID_FLAG_COMMIT, BLOCK_ID_FLAG_NIL, Block, ValidatorSet};
-use osmosis_state::{Changes, Store};
+use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
 use super::{decode, read};
 
 const STORE: &str = "slashing";
 const MISSED: MissedBlocks = MissedBlocks::for_sdk(crate::SDK_VERSION);
-
-#[derive(Clone, Message)]
-struct Params {
-    #[prost(int64, tag = "1")]
-    window: i64,
-    #[prost(bytes, tag = "2")]
-    minimum: Vec<u8>,
-}
 
 type SigningInfo = cosmos_sdk_slashing::SigningInfo<prost_types::Timestamp>;
 
@@ -53,20 +50,19 @@ struct Limits {
 }
 
 impl Limits {
-    fn load(store: &impl Store) -> Result<Self> {
-        let p = Params::decode(read(store, STORE, &[0])?.as_slice())?;
+    fn from_params(p: &Params) -> Result<Self> {
         ensure!(
-            p.window > 0 && (1..=19).contains(&p.minimum.len()),
+            p.signed_blocks_window > 0 && (1..=19).contains(&p.min_signed_per_window.len()),
             "invalid signing window"
         );
-        let minimum = LegacyDec::unmarshal(&p.minimum)?;
+        let minimum = LegacyDec::unmarshal(&p.min_signed_per_window)?;
         ensure!(
             !minimum.is_negative() && minimum <= LegacyDec::one(),
             "invalid minimum signing rate"
         );
-        let required = minimum.checked_mul_int64(p.window)?.round_int64()?;
+        let required = minimum_signed(p.signed_blocks_window, &minimum)?;
         Ok(Self {
-            window: p.window,
+            window: p.signed_blocks_window,
             min_signed: required,
         })
     }
@@ -75,7 +71,20 @@ impl Limits {
 /// Derive the rolling vote updates from the previous height's validator set
 /// and the block's last commit. An absent signature has no address, so the
 /// order of validators must come from the authenticated set at H - 1.
-pub fn record_votes(store: &impl Store, block: &Block, previous: &ValidatorSet) -> Result<Changes> {
+pub fn record_votes(
+    store: &impl OrderedStore,
+    block: &Block,
+    previous: &ValidatorSet,
+) -> Result<Changes> {
+    apply(store, block, previous, &[])
+}
+
+pub(super) fn apply(
+    store: &impl OrderedStore,
+    block: &Block,
+    previous: &ValidatorSet,
+    active: &[ctypes::Validator],
+) -> Result<Changes> {
     let commit = block.last_commit.as_ref().context("missing commit")?;
     ensure!(
         commit.height.checked_add(1) == Some(block.header.height),
@@ -86,7 +95,13 @@ pub fn record_votes(store: &impl Store, block: &Block, previous: &ValidatorSet) 
         !validators.is_empty() && validators.len() == commit.signatures.len(),
         "wrong previous validator count"
     );
-    let limits = Limits::load(store)?;
+    let params = Params::decode(read(store, STORE, &[0])?.as_slice())?;
+    let limits = Limits::from_params(&params)?;
+    // History has already checked membership, power and jail flags
+    // against the next set. A signer that has since left it can still
+    // occur in either of the next two commits.
+    let current: BTreeSet<_> = active.iter().map(|v| v.address.as_slice()).collect();
+    let unchanged = current.is_empty() && previous.hash() == block.header.next_validators_hash;
     let mut changes = Changes::default();
     for (v, sig) in validators.iter().zip(&commit.signatures) {
         let absent = match sig.block_id_flag {
@@ -106,14 +121,29 @@ pub fn record_votes(store: &impl Store, block: &Block, previous: &ValidatorSet) 
             }
             _ => anyhow::bail!("unknown commit flag"),
         };
-        update(
+        if !unchanged && !current.contains(v.address.as_slice()) {
+            let (_, validator) = super::staking::power::by_consensus(store, &v.address)?;
+            if validator.jailed {
+                continue;
+            }
+        }
+        if let Some(info) = update(
             store,
             &mut changes,
             &limits,
             block.header.height,
             &v.address,
             absent,
-        )?;
+        )? {
+            jail::apply(
+                store,
+                &mut changes,
+                &params,
+                &block.header,
+                &v.address,
+                info,
+            )?;
+        }
     }
     Ok(changes)
 }
@@ -125,7 +155,7 @@ fn update(
     height: i64,
     address: &[u8],
     absent: bool,
-) -> Result<()> {
+) -> Result<Option<SigningInfo>> {
     ensure!(address.len() == 20, "unexpected consensus address length");
     let key = address_key(slashing::SIGNING_INFO, &length_prefixed(address)?);
     let mut info: SigningInfo = decode(&read(store, STORE, &key)?)?;
@@ -160,25 +190,28 @@ fn update(
         (0..=limits.window).contains(&update.counter),
         "inconsistent missed vote counter"
     );
-    if update.write_vote {
-        changes.set(STORE, chunk, bitmap.encode());
-    }
-    if update.write_signing_info {
-        info.record_vote(vote, update);
-        changes.set(STORE, key, info.encode_to_vec());
-    }
+    info.record_vote(vote, update);
     let signing = SigningWindow {
         start_height: info.start_height,
         size: limits.window,
         min_signed: limits.min_signed,
     };
-    ensure!(
-        signing
-            .distribution_height(height, update.counter)
-            .is_none(),
-        "downtime jailing unsupported"
-    );
-    Ok(())
+    if signing
+        .distribution_height(height, update.counter)
+        .is_some()
+    {
+        // The jail clears the whole bitmap, including this vote. A
+        // first block past the height threshold can jail even when
+        // neither the counter nor the current bit changed.
+        return Ok(Some(info));
+    }
+    if update.write_vote {
+        changes.set(STORE, chunk, bitmap.encode());
+    }
+    if update.write_signing_info {
+        changes.set(STORE, key, info.encode_to_vec());
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -236,9 +269,9 @@ mod tests {
             min_signed: 1000,
         };
         let mut changes = Changes::default();
-        update(&state, &mut changes, &limits, 3125, &address, false)?;
+        assert!(update(&state, &mut changes, &limits, 3125, &address, false)?.is_none());
         assert_eq!(changes.iter().count(), 0);
-        update(&state, &mut changes, &limits, 3125, &address, true)?;
+        assert!(update(&state, &mut changes, &limits, 3125, &address, true)?.is_none());
         assert_eq!(changes.iter().count(), 2);
         let next = changes
             .get(&state, STORE, &state.key)?
