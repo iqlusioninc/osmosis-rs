@@ -796,10 +796,13 @@ without changing supply. Two tests simulate refunds using the authenticated
 channel balances at 79,258,156 and 79,258,667. Replay still stops on
 ordinary error acknowledgements outside the failed callback case.
 
-A direct exact-output swap can also begin with a CosmWasm pool. Replay
-quotes the route backwards using each pool's requested input and rounded
-taker fee. It sends the signed maximum to the first contract, checks the
-output credit and refunds unused input on success. The v33 keeper treats all
+Direct exact-output swaps can mix native and CosmWasm pools in any path.
+Replay quotes a path backwards using each pool's requested input and rounded
+taker fee, then settles it before quoting the next path. A single route
+passes the signed maximum to its first pool. A split uses each hop's
+quoted gross input, even for a one-path split, and checks the total input
+against the signed maximum. Replay checks the output credit of each
+contract pool and refunds unused input on success. The v33 keeper treats all
 contract pools as active. Replay queries the swap fee and requires zero
 spread. A quote over the maximum and an explicit rejection
 by the contract together establish Wasm code 5. For exact input, replay queries

@@ -473,7 +473,7 @@ fn run_messages(
                     #[cfg(feature = "wasm")]
                     let outcome = if matches!(
                         message.type_url.as_str(),
-                        swaps::EXACT_OUT | swaps::GAMM_EXACT_OUT
+                        swaps::EXACT_OUT | swaps::GAMM_EXACT_OUT | swaps::SPLIT_OUT
                     ) && let Some(vm) = vm.as_deref_mut()
                         && let Some(path) = trade.contract_output(&parent)?
                     {

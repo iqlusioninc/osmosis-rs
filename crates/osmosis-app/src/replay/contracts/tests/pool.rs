@@ -186,34 +186,47 @@ fn charged_input_refund_and_rejection_come_from_the_pool() -> Result<()> {
         ..Default::default()
     };
     let mut vm = Runtime::new(dir.path(), &header)?;
-    let mut run = |max, writes: &mut Changes| {
+    let mut run = |max, split, writes: &mut Changes| {
         let mut activity = swaps::Activity::default();
         let mut dispatch = Dispatch::new(&store, writes, &mut vm, 0, &header, &mut activity);
-        let path = swaps::ContractOutput {
+        let path = swaps::OutputPath {
             input: "ucash",
-            maximum: Int::from_u64(max),
             specified: Int::from_u64(3),
             hops: vec![Hop {
                 pool_id: 9,
                 token_out: "uout".to_owned(),
             }],
         };
-        dispatch.exact_out(TRADER, path)
+        dispatch.exact_out(
+            TRADER,
+            swaps::ContractOutput {
+                paths: vec![path],
+                maximum: Int::from_u64(max),
+                split,
+            },
+        )
     };
     // Only an explicit rejection below the quoted requirement is a
     // replayable failure. No matching sudo reply exists for five.
-    assert!(run(5, &mut Changes::default()).is_err());
+    assert!(run(5, false, &mut Changes::default()).is_err());
     assert!(matches!(
-        run(6, &mut Changes::default())?,
+        run(6, false, &mut Changes::default())?,
         SwapResult::Rejected
     ));
-    assert!(run(8, &mut Changes::default()).is_err());
+    assert!(run(8, false, &mut Changes::default()).is_err());
+    // A one-path split with limit 12 passes the gross quote of 8
+    // to sudo. Only the direct call below sends 12 and succeeds.
+    let split = run(12, true, &mut Changes::default());
+    assert!(split.is_err_and(|e| {
+        e.to_string()
+            .contains("contract swap failed: swap rejected")
+    }));
     assert_eq!(
         balances::balance(&store, TRADER, "ucash")?,
         Int::from_u64(20)
     );
     let mut writes = Changes::default();
-    let SwapResult::Data(data) = run(12, &mut writes)? else {
+    let SwapResult::Data(data) = run(12, false, &mut writes)? else {
         bail!("swap rejected");
     };
     assert_eq!(data, b"8".to_vec().encode_to_vec());
