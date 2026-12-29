@@ -58,8 +58,8 @@ impl Links {
                 .as_deref()
                 .map(super::super::time)
                 .transpose()?
-                .unwrap_or_default();
-            ensure!(end != Time::default() && end < now, "locked position");
+                .unwrap_or(Time::ZERO);
+            ensure!(!end.is_zero() && end < now, "locked position");
         }
         let lock = format!("\x10{lock_id}").into_bytes();
         ensure!(
@@ -117,7 +117,16 @@ mod tests {
         let period = [b"\x02\xff".as_slice(), &lock_id.to_be_bytes()].concat();
         for (end, released) in [
             (None, false),
-            (Some(Time::default()), false),
+            // An explicit Go zero time is still locked. An explicitly
+            // encoded empty Timestamp is the Unix epoch, which has passed.
+            (
+                Some(Time::from_unix(
+                    cosmos_sdk_types::time::GO_ZERO_UNIX_SECONDS,
+                    0,
+                )),
+                false,
+            ),
+            (Some(Time::from_unix(0, 0)), true),
             (Some(Time::from_unix(now.seconds, now.nanos + 1)), false),
             (Some(now), false),
             (Some(Time::from_unix(now.seconds, now.nanos - 1)), true),
