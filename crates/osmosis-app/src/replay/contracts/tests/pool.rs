@@ -1,5 +1,7 @@
 //! A pool whose storage maps the exact query and sudo bytes to replies.
 //! A missing key fails the call, so changing a denom or limit is visible.
+mod listeners;
+
 use super::super::*;
 use super::ADAPTER;
 use crate::pools::Hop;

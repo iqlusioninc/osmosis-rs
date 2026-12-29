@@ -184,7 +184,20 @@ impl Meter {
 
     fn limiter_setup(&mut self, store: &impl Store, limiter: &str) -> Result<()> {
         self.read(store, "params", b"rate-limited-ibc/contract")?;
-        let addr = balances::address(limiter)?;
+        self.sudo_setup(store, limiter)
+    }
+
+    pub(in crate::replay) fn sudo_meter(
+        mut self,
+        store: &impl Store,
+        contract: &str,
+    ) -> Result<TransactionGas> {
+        self.sudo_setup(store, contract)?;
+        Ok(self.0)
+    }
+
+    fn sudo_setup(&mut self, store: &impl Store, contract: &str) -> Result<()> {
+        let addr = balances::address(contract)?;
         self.read(store, wasmd::STORE, &wasmd::contract_key(&addr))?;
         let id = crate::wasm::contract_code_id(store, &addr)?;
         self.read(store, wasmd::STORE, &wasmd::code_key(id))?;

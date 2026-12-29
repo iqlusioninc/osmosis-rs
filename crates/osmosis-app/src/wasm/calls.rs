@@ -156,7 +156,7 @@ pub(crate) struct Runtime<'a> {
     host_bytes: Rc<Cell<usize>>,
 }
 
-/// SDK gas carried through a rate-limiter call. A partial meter can still
+/// SDK gas carried through a sudo call. A partial meter can still
 /// detect exhaustion, but it cannot attest to the final amount.
 pub(crate) struct SudoGas {
     pub(crate) meter: TransactionGas,
@@ -280,8 +280,7 @@ impl<'a> Runtime<'a> {
             Access::Write(meter) => (true, 0, meter),
         };
         let mut host = Host::new(store, &addr, writable);
-        // Reserve local VM capacity independently. Only the direct
-        // voucher-return adapter supplies a transaction meter.
+        // Reserve local VM capacity independently of the SDK meter.
         let vm_limit = meter
             .as_ref()
             .map(|gas| {
@@ -420,15 +419,28 @@ impl<'a> Runtime<'a> {
         index: u32,
         contract: &str,
         msg: &[u8],
-        mut gas: Option<&mut SudoGas>,
+        gas: Option<&mut SudoGas>,
     ) -> Result<(Changes, Response)> {
-        let (writes, result) =
-            self.dispatch_inner(store, index, contract, None, msg, gas.as_deref_mut())?;
-        let response = ContractRejection::response("execution", result)?;
-        if let Some(gas) = gas {
-            gas.charge_events(&response)?;
+        let (writes, result) = match gas {
+            Some(gas) => self.metered_sudo(store, index, contract, msg, gas)?,
+            None => self.dispatch_result(store, index, contract, None, msg)?,
+        };
+        Ok((writes, ContractRejection::response("execution", result)?))
+    }
+
+    pub(crate) fn metered_sudo(
+        &mut self,
+        store: &impl OrderedStore,
+        index: u32,
+        contract: &str,
+        msg: &[u8],
+        gas: &mut SudoGas,
+    ) -> Result<(Changes, ContractResult<Response>)> {
+        let (writes, result) = self.dispatch_inner(store, index, contract, None, msg, Some(gas))?;
+        if let ContractResult::Ok(response) = &result {
+            gas.charge_events(response)?;
         }
-        Ok((writes, response))
+        Ok((writes, result))
     }
 
     fn dispatch_inner(
@@ -453,7 +465,7 @@ impl<'a> Runtime<'a> {
             Some(index),
             |instance| {
                 if metered {
-                    ensure!(info.is_none(), "expected rate limiter sudo");
+                    ensure!(info.is_none(), "expected metered sudo");
                     // Match call_sudo, including its 256 KiB decode limit,
                     // but count the original bytes before decoding JSON.
                     let env = cosmwasm_vm::to_vec(&env)?;
