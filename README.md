@@ -1003,7 +1003,7 @@ original packet saved for outgoing sequence 1,744,671. The recorded
 acknowledgement at 79,257,963 removes that record and completes the
 incoming packet. This path supports a string next memo, an integer timeout
 within the exact JSON number range and a successful acknowledgement.
-Other channels, object next memos, timeout retries and refunds stop replay.
+Other channels, object next memos, timeout retries and refunds of forwarded packets stop replay.
 
 A Wasm hook credits the sender's local intermediary before calling the
 contract. A new recipient gets a base account. A successful hook must
@@ -1016,8 +1016,7 @@ rate limiter's own error code.
 A missing proof, unsupported response, VM trap or replay limit still
 stops execution.
 
-Replay also supports
-successful acknowledgements with or without a local Wasm callback.
+Replay supports successful acknowledgements with or without a local Wasm callback.
 It verifies the remote acknowledgement and local packet commitment
 before deleting the commitment. A registered callback receives the original
 acknowledgement. Transfer memos use the ICS-20 limit of 32,768 bytes.
@@ -1025,6 +1024,13 @@ A remote memo without a top-level `ibc_callback` keeps its bytes.
 A local callback may accompany a forwarding instruction or an
 Orbiter instruction. Replay removes the callback and preserves the remote
 instruction in the packet commitment.
+
+For a direct error acknowledgement without a local callback, replay
+reverses the rate limit reservation before refunding the original sender.
+At 79,267,177 the error for packet 112,264 on channel 216 released
+1,000,000 uosmo from all four quotas and returned the escrowed funds.
+The signed fixture checks the balances, total escrow and quota changes.
+Regenerate it with `scripts/record_packet_refund.py`.
 
 The transfer to Injective at 79,255,430 uses 323 units of a registered
 ATOM voucher for fees. Its offline test checks all seven ante writes. At

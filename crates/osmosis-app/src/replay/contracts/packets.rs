@@ -16,7 +16,7 @@ use cosmos_sdk_ibc::{
     transfer::{self, ReceiveAction},
 };
 use cosmos_sdk_store::wasmd;
-use cosmwasm_std::{Binary, Coin};
+use cosmwasm_std::{Binary, Coin, ContractResult, Response};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 use serde::{Deserialize, Serialize};
@@ -210,26 +210,53 @@ fn proven_voucher(store: &impl Store, parsed: transfer::Trace<'_>) -> Result<Str
     Ok(transfer::ibc_denom(&trace.path, &trace.base_denom))
 }
 
-fn limiter_message(packet: &Packet, data: &Transfer) -> Result<Vec<u8>> {
-    let height = packet.timeout_height.unwrap_or_default();
-    let mut time = json!({});
-    if height.revision_number != 0 {
-        time["revision_number"] = json!(height.revision_number);
+#[derive(Clone, Copy)]
+enum Limit {
+    Receive,
+    UndoSend,
+}
+
+impl Limit {
+    fn message(self, packet: &Packet, data: &Transfer) -> Result<Vec<u8>> {
+        let height = packet.timeout_height.unwrap_or_default();
+        let mut time = json!({});
+        if height.revision_number != 0 {
+            time["revision_number"] = json!(height.revision_number);
+        }
+        if height.revision_height != 0 {
+            time["revision_height"] = json!(height.revision_height);
+        }
+        let mut body = json!({
+            "sequence": packet.sequence, "source_port": packet.source_port, "source_channel": packet.source_channel,
+            "destination_port": packet.destination_port, "destination_channel": packet.destination_channel,
+            "timeout_height": time, "data": data,
+        });
+        if packet.timeout_timestamp != 0 {
+            body["timeout_timestamp"] = json!(packet.timeout_timestamp);
+        }
+        let operation = match self {
+            Self::Receive => "recv_packet",
+            Self::UndoSend => "undo_send",
+        };
+        Ok(serde_json::to_vec(&json!({(operation): {"packet": body}}))?)
     }
-    if height.revision_height != 0 {
-        time["revision_height"] = json!(height.revision_height);
+
+    // The rate-limit middleware records a failed undo and still calls the
+    // transfer keeper. A missing proof, trap or invalid VM response cannot
+    // establish that the contract rejected the undo.
+    fn check(self, result: ContractResult<Response>) -> Result<()> {
+        if matches!(self, Self::UndoSend)
+            && matches!(&result, ContractResult::Err(reason) if !reason.is_empty())
+        {
+            return Ok(());
+        }
+        let response = crate::wasm::ContractRejection::response("execution", result)?;
+        ensure!(
+            response.messages.is_empty(),
+            "rate limiter submessages unsupported"
+        );
+        Ok(())
     }
-    let mut body = json!({
-        "sequence": packet.sequence, "source_port": packet.source_port, "source_channel": packet.source_channel,
-        "destination_port": packet.destination_port, "destination_channel": packet.destination_channel,
-        "timeout_height": time, "data": data,
-    });
-    if packet.timeout_timestamp != 0 {
-        body["timeout_timestamp"] = json!(packet.timeout_timestamp);
-    }
-    Ok(serde_json::to_vec(
-        &json!({"recv_packet": {"packet": body}}),
-    )?)
 }
 
 fn empty_contract_ack() -> Result<Vec<u8>> {
@@ -409,6 +436,30 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         .encode_to_vec())
     }
 
+    fn update_limit(&mut self, action: Limit, packet: &Packet, data: &Transfer) -> Result<()> {
+        let limiter: String =
+            serde_json::from_slice(&read(self.store, "params", b"rate-limited-ibc/contract")?)?;
+        if limiter.is_empty() {
+            return Ok(());
+        }
+        bank::address(&limiter)?;
+        let body = action.message(packet, data)?;
+        let (writes, result) = self
+            .vm
+            .dispatch_result(
+                &self.changes.overlay(self.store),
+                self.index,
+                &limiter,
+                None,
+                &body,
+            )
+            .context("updating IBC rate limits")?;
+        action.check(result)?;
+        // The Go middleware invokes Sudo directly on the message context.
+        self.changes.extend(writes);
+        Ok(())
+    }
+
     fn receive_transfer(&mut self, packet: &Packet) -> Result<ReceiveAck> {
         let mut data: Transfer = serde_json::from_slice(&packet.data)?;
         // Denomination aliasing is outside ibc-hooks, the rate limiter
@@ -433,27 +484,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         } else {
             None
         };
-        let limiter: String =
-            serde_json::from_slice(&read(self.store, "params", b"rate-limited-ibc/contract")?)?;
-        if !limiter.is_empty() {
-            bank::address(&limiter)?;
-            let body = limiter_message(packet, &data)?;
-            let (writes, response) = self
-                .vm
-                .dispatch(
-                    &self.changes.overlay(self.store),
-                    self.index,
-                    &limiter,
-                    None,
-                    &body,
-                )
-                .context("authorizing received voucher")?;
-            ensure!(
-                response.messages.is_empty(),
-                "rate limiter submessages unsupported"
-            );
-            self.changes.extend(writes);
-        }
+        self.update_limit(Limit::Receive, packet, &data)?;
         // The rate limiter wraps packet-forward middleware, so it sees
         // the original receiver and memo. Only the transfer sees the override.
         if let Some(request) = &forward {
@@ -500,10 +531,6 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         )?;
         let mut data: Transfer = serde_json::from_slice(&packet.data)?;
         alias::rewrite_refund(self.store, &self.header.chain_id, &mut data.denom)?;
-        ensure!(
-            success.is_some() || callback.is_some(),
-            "refund without a callback unsupported"
-        );
         if let Some(contract) = callback {
             ensure!(data.sender == contract, "unexpected packet callback");
             let Some(ack) = success else {
@@ -516,6 +543,13 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             }}}))?;
             self.call(&contract, None, &body, 0)
                 .context("processing acknowledgement callback")?;
+        } else if success.is_none() {
+            self.update_limit(Limit::UndoSend, &packet, &data)?;
+            let (_, refund) = data.refund_tokens(
+                &self.changes.overlay(self.store),
+                (&packet.source_port, &packet.source_channel),
+            )?;
+            self.changes.extend(refund);
         }
         Ok(Outcome::Data(
             MsgAcknowledgementResponse {

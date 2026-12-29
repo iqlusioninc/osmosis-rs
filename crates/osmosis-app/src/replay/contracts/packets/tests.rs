@@ -2,6 +2,7 @@
 
 mod alias;
 mod forward;
+mod refund;
 mod unescrow;
 
 use super::*;
@@ -131,7 +132,7 @@ fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Re
         data.receiver,
         "osmo16qtgjag3t8mhzygs2cm892kxack3563krrpp2le2j605rsh06p6qtnjvqt"
     );
-    let limit: Value = serde_json::from_slice(&limiter_message(&packet, &data)?)?;
+    let limit: Value = serde_json::from_slice(&Limit::Receive.message(&packet, &data)?)?;
     assert_eq!(
         limit["recv_packet"]["packet"]["data"]["receiver"],
         data.receiver
@@ -481,9 +482,9 @@ fn direct_voucher(
         .context("packet")?;
     let mut data: Transfer = serde_json::from_slice(&packet.data)?;
     let channel = &packet.destination_channel;
-    let before = limiter_message(&packet, &data)?;
+    let before = Limit::Receive.message(&packet, &data)?;
     assert!(data.prepare(channel)?.is_none());
-    assert_eq!(limiter_message(&packet, &data)?, before);
+    assert_eq!(Limit::Receive.message(&packet, &data)?, before);
     assert_eq!(data.receiver, receiver);
     let returning = format!(
         "{}/{}/{}",
