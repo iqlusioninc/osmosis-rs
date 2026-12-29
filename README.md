@@ -1208,14 +1208,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,277,001. The 5,118 transactions and block handlers produced
-313,308 writes across 22,000 consecutive blocks. Each commit matched the
+reached 79,278,001. The 5,266 transactions and block handlers produced
+324,751 writes across 23,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,277,001 all 39 reopened store roots matched proofs from a
+through 79,278,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 3000` with
 `https://rpc.lavenderfive.com/osmosis`. The final app hash was
-`1B12E26624C7E6EF9E4BB094DB35628913592103FF94A13CF4050C2F8CD69D11`.
+`AA8E60E6E31D9E0AB3AAB518FB25436A15E3572E26EEF5260F6B308CAAEF8C41`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
