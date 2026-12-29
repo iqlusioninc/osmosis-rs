@@ -341,6 +341,7 @@ fn run(cli: Cli) -> Result<()> {
                 let mut report = summary(&current);
                 report["parent_app_hash"] = json!(hex::encode_upper(current.app_hash()));
                 report["app_hash"] = json!(hex::encode_upper(hash));
+                report["metered_txs"] = json!(transition.metered_txs());
                 report["writes"] = json!(transition.changes.iter().count());
                 report["verified_by_height"] = json!(next.height());
                 report["committed"] = json!(commit);

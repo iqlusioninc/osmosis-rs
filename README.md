@@ -1374,10 +1374,12 @@ per block. These local limits do not determine the on-chain gas charge.
 
 Validator changes and many other transitions are outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
-response bytes and gas wanted with authenticated transaction results. Gas used
-is checked for the metered bank sends, delegations and direct ICS-20
-sends above. Other gas charges and full transaction admission rules
-remain outside this replay subset.
+response bytes and gas wanted with authenticated transaction results.
+Each replay JSON line includes `metered_txs`, the number of transactions
+whose gas used was independently computed and matched. Compare it with
+`txs` to see coverage for that block. A metered failure counts too.
+Other gas charges and full transaction admission rules remain outside
+this replay subset.
 Only use it to reproduce blocks already finalized by the chain.
 
 ## Crates and reference data

@@ -64,6 +64,17 @@ struct Receipt {
 }
 
 impl Transition {
+    /// Number of transactions whose gas used is independently computed.
+    /// After `check_results` succeeds, this counts exact matches against
+    /// the signed results, including failures and zero-gas transactions.
+    #[must_use]
+    pub fn metered_txs(&self) -> usize {
+        self.receipts
+            .iter()
+            .filter(|r| r.gas_used.is_some())
+            .count()
+    }
+
     /// Compare the result code, response data and requested gas with
     /// independently authenticated ABCI results. Compare gas used when
     /// the replay implements every charge for this transaction.
@@ -833,6 +844,40 @@ mod tests {
         let validator = hex::decode("211450c4da006a76c30c902cb4bef807905c1f91f1ca")?;
         ante.remove("staking", validator);
         assert_eq!(deliver(&rpc, &ante)?.receipt.code, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn counts_only_receipts_with_a_gas_used_check() -> Result<()> {
+        let mut transition = Transition {
+            changes: Changes::default(),
+            receipts: Vec::new(),
+        };
+        assert_eq!(transition.metered_txs(), 0);
+        let mut results = Vec::new();
+        for (code, used, expected) in [
+            (0, None, 0),
+            (0, Some(0), 1),
+            (11, Some(52), 2),
+            (1, None, 2),
+        ] {
+            transition.receipts.push(Receipt {
+                code,
+                gas_wanted: 50,
+                gas_used: used,
+                data: Vec::new(),
+            });
+            results.push(ExecTxResult {
+                code,
+                gas_wanted: 50,
+                gas_used: used.unwrap_or(20),
+                ..Default::default()
+            });
+            transition.check_results(&results)?;
+            assert_eq!(transition.metered_txs(), expected);
+        }
+        results[2].gas_used -= 1;
+        assert!(transition.check_results(&results).is_err());
         Ok(())
     }
 
