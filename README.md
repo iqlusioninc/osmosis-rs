@@ -463,7 +463,10 @@ Native `MsgUndelegate` can withdraw all or part of a delegator's
 stake from a bonded validator or a jailed validator that is unbonding
 or unbonded. It settles
 rewards, moves any bonded payout into the unbonded pool and schedules
-completion. Validator self-delegation is unsupported. The withdrawal at
+completion. For self-delegation, the shared SDK evaluates the remaining
+shares at the original exchange rate. An operator can withdraw down to
+the minimum. Replay stops before a withdrawal that would jail the
+validator. The withdrawal at
 79,260,990 moved 179,796,874 uosmo and reduced the validator's power by
 180. Both the result and the app hash matched the signed successor after
 37 writes. Two withdrawals at the same height and completion time share

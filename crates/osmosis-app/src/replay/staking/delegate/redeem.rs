@@ -18,15 +18,24 @@ impl Position {
         sender: &tx::Authenticated,
         amount: &Int,
     ) -> Result<Int> {
-        ensure!(
-            self.operator != sender.address,
-            "validator self-delegation unsupported"
-        );
         let held = self.held.as_ref().context("missing source delegation")?;
         let rate = self.rate();
         let redeem = rate.unbond_shares(amount, held)?;
         ensure!(redeem.is_positive(), "empty share redemption");
         let remaining = held.checked_sub(&redeem)?;
+        if self.operator == sender.address && !self.validator.jailed {
+            let minimum = crate::codec::amount(self.validator.min_self_delegation.as_bytes())?;
+            ensure!(
+                !rate.should_jail_after_unbond(
+                    &sender.address,
+                    &self.operator,
+                    self.validator.jailed,
+                    &remaining,
+                    &minimum,
+                )?,
+                "validator jailing unsupported"
+            );
+        }
         let next = rate.remove_shares(&redeem)?;
         ensure!(
             next.tokens.is_positive() && next.shares.is_positive(),

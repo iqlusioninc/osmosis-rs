@@ -24,6 +24,8 @@ use crate::replay::rewards::withdraw::Delegator;
 use crate::replay::{amount, balances, decode, read, tx};
 
 mod redeem;
+#[cfg(test)]
+mod self_delegation;
 mod unbond;
 pub(in crate::replay) use redeem::redelegate;
 pub(in crate::replay) use unbond::{cancel, undelegate};
