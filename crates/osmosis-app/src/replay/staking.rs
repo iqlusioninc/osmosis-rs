@@ -36,12 +36,16 @@ fn visit(
     changes: &mut Changes,
     mut complete: impl FnMut(Vec<u8>, &[u8], &mut Changes) -> Result<()>,
 ) -> Result<()> {
+    // Include a queue row exactly at the cutoff. Pending entries
+    // can create a row or replace its value at an existing timestamp.
+    let mut upper = end.to_vec();
+    upper.push(0);
     let mut seek = vec![end[0]];
     for count in 0..=MAX_TIMES {
-        let Some(leaf) = store
-            .neighbors(STORE, &seek)
+        let Some(leaf) = changes
+            .overlay(store)
+            .first_in_range(STORE, &seek, &upper, false)
             .with_context(|| format!("staking queue at {}", hex::encode(&seek)))?
-            .right
         else {
             break;
         };
@@ -70,8 +74,8 @@ pub(super) fn complete(
     validators::complete(store, formatted.as_bytes(), height, changes)?;
     let now = unix_nanos(time.seconds, time.nanos);
     let mut remaining = MAX_RECORDS;
-    // New entries complete strictly after this header. Scan only the
-    // parent's mature prefix and consult pending writes for changed records.
+    // A redelegation can inherit a source validator's unbonding
+    // deadline that already matured while executing this block.
     visit(
         store,
         &keys::unbonding_queue(formatted.as_bytes()),
