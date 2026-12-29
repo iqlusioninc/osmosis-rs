@@ -567,7 +567,15 @@ fn run_messages_after_epoch(
                 }
                 // The auction keeper has already charged the bidder in ante.
                 tx::BID => Vec::new(),
-                send::MSG_SEND => send::apply(&parent, tx, &message.value, &mut writes)?,
+                send::MSG_SEND => match send::apply(&parent, tx, &message.value, &mut writes) {
+                    Ok(value) => value,
+                    // A decoded, locked-funds-checked bank debit failed.
+                    // Discard all message writes, preserving the ante cache.
+                    Err(error) if error.is::<balances::InsufficientBalance>() => {
+                        return Ok(Delivery::failed(tx, 5));
+                    }
+                    Err(error) => return Err(error),
+                },
                 swaps::EXACT_IN
                 | swaps::GAMM_EXACT_IN
                 | swaps::SPLIT_IN

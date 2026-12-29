@@ -58,6 +58,41 @@ pub(super) fn send_policy(
     raw: &str,
     denoms: &[&str],
 ) -> Result<Changes> {
+    let tree = recorded_tree(source, block, raw, "bank")?;
+    let root = tree.root_hash();
+    let mut policy = Changes::default();
+    for denom in denoms {
+        let key = bank::denom_key(bank::SEND_ENABLED, denom.as_bytes());
+        let proof = tree.get_with_proof(&key)?.context("missing bank proof")?;
+        iavl::Tree::verify_non_membership(root, &proof, &key)?;
+        policy.remove("bank", key);
+    }
+    Ok(policy)
+}
+
+// An empty protobuf record selects the Balancer module. The local proof
+// distinguishes that value from absence against the signed store root.
+pub(super) fn balancer_route(
+    source: &Recording,
+    block: &osmosis_verify::chain::Verified,
+    raw: &str,
+    id: u64,
+) -> Result<Changes> {
+    let tree = recorded_tree(source, block, raw, "poolmanager")?;
+    let key = format!("\x02{id}").into_bytes();
+    let proof = tree.get_with_proof(&key)?.context("missing module route")?;
+    iavl::Tree::verify_membership(tree.root_hash(), &proof, &key, b"")?;
+    let mut route = Changes::default();
+    route.set("poolmanager", key, Vec::new());
+    Ok(route)
+}
+
+fn recorded_tree(
+    source: &Recording,
+    block: &osmosis_verify::chain::Verified,
+    raw: &str,
+    name: &str,
+) -> Result<iavl::Tree> {
     use iavl::{NodeCache, NodeDb, Tree};
     use kvdb::{KvBackend as _, MemBackend, WriteBatch};
     use std::{collections::BTreeMap, sync::Arc};
@@ -69,17 +104,14 @@ pub(super) fn send_policy(
         batch.put(hex::decode(key)?, hex::decode(value)?);
     }
     db.write(batch)?;
-    let tree = Tree::open(NodeDb::new(db, b"s/k:bank/".to_vec(), NodeCache::new(64)))?;
+    let tree = Tree::open(NodeDb::new(
+        db,
+        format!("s/k:{name}/").into_bytes(),
+        NodeCache::new(64),
+    ))?;
     let height = block.height() - 1;
-    let root = cosmos_sdk_query::store_root(source, "bank", height, block.app_hash())?;
-    ensure!(tree.version() == height, "wrong bank parent");
-    ensure!(tree.root_hash() == root, "bank root mismatch");
-    let mut policy = Changes::default();
-    for denom in denoms {
-        let key = bank::denom_key(bank::SEND_ENABLED, denom.as_bytes());
-        let proof = tree.get_with_proof(&key)?.context("missing bank proof")?;
-        Tree::verify_non_membership(root, &proof, &key)?;
-        policy.remove("bank", key);
-    }
-    Ok(policy)
+    let root = cosmos_sdk_query::store_root(source, name, height, block.app_hash())?;
+    ensure!(tree.version() == height, "wrong {name} parent");
+    ensure!(tree.root_hash() == root, "{name} root mismatch");
+    Ok(tree)
 }

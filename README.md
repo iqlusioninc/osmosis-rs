@@ -416,8 +416,15 @@ Validator membership changes remain unsupported. To refresh the extra
 parent proofs, run `python3 scripts/record_validators.py HTTPS_RPC_URL`
 with an archive that serves the recorded heights.
 
-Replay checks gas for a single native MsgSend with a native fee and a
-classic signature. It accounts for the intermediate account writes when
+Replay checks gas for a single native MsgSend with a classic signature
+and either a native fee or a registered fee quoted by a Balancer pool.
+For a rejected debit it keeps the ante writes, including the fee and
+sequence increment, and discards all message writes. At 79,271,163
+the signed result confirms code 5 and 98,224 gas. The fixture checks
+both fee balances and the unchanged native balance against the next
+signed state. Other alternative fee pool types have no exact gas check.
+
+Replay accounts for the intermediate account writes when
 the sender sets a key or the transfer creates an account. The three v33
 cases cover a new recipient at 79,260,317 (104,250 gas), a first signature
 and an emptied balance at 79,260,332 (99,533), and an existing recipient
@@ -1414,11 +1421,13 @@ cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb 
 cmp parent.json crates/osmosis-verify/tests/fixtures/parent-79255001.json
 ```
 
-The payments at 79,267,888, 79,268,405 and 79,268,760 use the default
-bank send policy. The missing denomination overrides have a neighbor with an
+The payments at 79,267,888, 79,268,405 and 79,268,760 and the rejected
+payment at 79,271,163 use the default bank send policy. The missing denomination overrides have a neighbor with an
 empty value. These tests use native IAVL traces bound to signed bank
 roots. At the second height, the `uosmo` trace covers the same gap
-as the factory denomination. Each key is verified separately. Refresh
+as the factory denomination. Each key is verified separately. A local
+membership proof also authenticates the empty Balancer route for pool
+1700 against the signed poolmanager root at 79,271,162. Refresh
 the recordings using the historical RPC and a trusted local database
 retaining the parent heights.
 
@@ -1426,7 +1435,11 @@ retaining the parent heights.
 python3 scripts/record_attached_funds.py HTTPS_RPC_URL
 python3 scripts/record_bank_batch.py HTTPS_RPC_URL
 python3 scripts/record_refund_callback.py HTTPS_RPC_URL
-for h in 79267887 79268404 79268759; do
+python3 scripts/record_failed_send.py HTTPS_RPC_URL
+cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb \
+  --example record_parent -- osmosis-state --balancer 79271162 1700 > balancer-79271162.json
+cmp balancer-79271162.json crates/osmosis-verify/tests/fixtures/balancer-79271162.json
+for h in 79267887 79268404 79268759 79271162; do
   cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb \
     --example record_parent -- osmosis-state --uosmo-send "$h" > "bank-$h.json"
   cmp "bank-$h.json" "crates/osmosis-verify/tests/fixtures/bank-$h.json"

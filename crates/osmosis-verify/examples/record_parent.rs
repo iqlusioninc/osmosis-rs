@@ -1,4 +1,4 @@
-//! Extract IAVL inputs for the first transition, authz queue or uosmo send policy.
+//! Extract IAVL inputs for the first transition, authz queue, uosmo policy or Balancer route.
 //! Run on a trusted local database. The source is read-only.
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -78,14 +78,26 @@ fn main() -> Result<()> {
         None => None,
         Some(option) => {
             ensure!(
-                option == "--authz" || option == "--uosmo-send",
-                "usage: record_parent DIR [--authz HEIGHT | --uosmo-send HEIGHT]"
+                option == "--authz" || option == "--uosmo-send" || option == "--balancer",
+                "usage: record_parent DIR [--authz HEIGHT | --uosmo-send HEIGHT | --balancer HEIGHT POOL]"
             );
             let raw = args.next().context("supply a retained store height")?;
             let h = raw.to_str().context("invalid height")?.parse::<i64>()?;
-            ensure!(h > 0 && args.next().is_none(), "expected a positive height");
-            let name = if option == "--authz" { "authz" } else { "bank" };
-            Some((name, h))
+            let (name, route) = if option == "--balancer" {
+                let pool = args.next().context("supply a pool id")?;
+                let id = pool.to_str().context("invalid pool id")?.parse::<u64>()?;
+                ensure!(id > 0, "expected a positive pool id");
+                ("poolmanager", Some(format!("\x02{id}")))
+            } else if option == "--authz" {
+                ("authz", None)
+            } else {
+                ("bank", None)
+            };
+            ensure!(
+                h > 0 && args.next().is_none(),
+                "expected a positive height and no extra arguments"
+            );
+            Some((name, h, route))
         }
     };
     let options = DbOptions::default();
@@ -98,7 +110,7 @@ fn main() -> Result<()> {
         reads: MemBackend::new(),
     });
     let filter = match lookup {
-        Some((name, h)) => {
+        Some((name, h, route)) => {
             use iavl::{NodeCache, NodeDb, Tree};
             let prefix = format!("s/k:{name}/");
             let db = NodeDb::new(
@@ -109,6 +121,10 @@ fn main() -> Result<()> {
             let tree = Tree::open(db)?.at_version(h)?;
             if name == "authz" {
                 queue(&tree)?;
+            } else if let Some(route) = route {
+                let key = route.as_bytes();
+                let proof = tree.get_with_proof(key)?.context("missing pool route")?;
+                Tree::verify_membership(tree.root_hash(), &proof, key, b"")?;
             } else {
                 let key = b"\x04uosmo";
                 let gap = tree.get_with_proof(key)?.context("missing bank proof")?;
