@@ -1082,8 +1082,20 @@ With the optional `wasm` feature, local replay can execute existing contracts
 and nested bank sends, contract calls and exact-input swaps. For an SDK
 `MsgSend` envelope the sender must be the emitting contract.
 Both kinds of bank payments use the SDK send path, including account
-creation, denomination overrides and the check for unsupported before-send
-hooks. Funds attached to a contract call require an existing contract.
+creation and denomination overrides. Before debiting a contract payment,
+the Osmosis bank keeper runs the tokenfactory blocking pass and then
+the tracking pass. Each registered listener gets its own event manager
+and at most 500,000 SDK gas. A blocking rejection rolls back the payment.
+A tracking rejection stops that pass and preserves callback writes.
+Nested listener messages and incomplete listener gas accounting stop
+replay. The child limit alone cannot establish total transaction gas.
+
+The [keeper comparison](scripts/record_listeners.go) uses the Osmosis v33
+bank and tokenfactory keepers and records the exact sudo messages and
+resulting balances. Replay at height 79,284,405 matched the transaction
+result and all 56 writes produced the next header's app hash.
+
+Funds attached to a contract call require an existing contract.
 Direct contract calls can fund a pool whose module name and unsigned
 base account both match the contract address. The module must have
 no permissions and the Wasm contract must have a nonzero code ID.

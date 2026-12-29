@@ -283,10 +283,8 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                 Ok(result)
             }
             Authorized::Payment(msg) => {
-                let owner = balances::address(&msg.from)?;
                 let mut writes = Changes::default();
-                let result =
-                    send::pay(&self.changes.overlay(self.store), &owner, msg, &mut writes)?;
+                let result = self.pay(msg, &mut writes)?;
                 self.changes.extend(writes);
                 Ok(result)
             }

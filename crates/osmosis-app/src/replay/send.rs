@@ -111,6 +111,23 @@ pub(super) fn pay(
     msg: &Send,
     changes: &mut Changes,
 ) -> Result<Vec<u8>> {
+    pay_with_hooks(store, owner, msg, changes, |step, _| {
+        if step == SendStep::BlockBeforeSend {
+            for coin in &msg.coins {
+                check_hook_for(store, &coin.denom)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn pay_with_hooks(
+    store: &impl Store,
+    owner: &[u8],
+    msg: &Send,
+    changes: &mut Changes,
+    mut hooks: impl FnMut(SendStep, &mut Changes) -> Result<()>,
+) -> Result<Vec<u8>> {
     let recipient = balances::address(&msg.to)?;
     let payment = msg.payment()?;
     ensure!(
@@ -122,11 +139,7 @@ pub(super) fn pay(
     let mut writes = Changes::default();
     send_coins(crate::SDK_VERSION, |step| -> Result<()> {
         match step {
-            SendStep::BlockBeforeSend => {
-                for (denom, _) in &payment {
-                    check_hook_for(store, denom)?;
-                }
-            }
+            SendStep::BlockBeforeSend | SendStep::TrackBeforeSend => hooks(step, &mut writes)?,
             SendStep::Debit => {
                 for (denom, value) in &payment {
                     balances::adjust(store, &mut writes, owner, denom, &value.neg())?;
@@ -138,12 +151,8 @@ pub(super) fn pay(
                 }
             }
             SendStep::EnsureAccount => tx::ensure_recipient(store, &mut writes, &recipient)?,
-            // No contract is registered for either hook. Messages are
-            // already validated and authentication checks sender locks.
-            SendStep::TrackBeforeSend
-            | SendStep::Restrict
-            | SendStep::Validate
-            | SendStep::Events => {}
+            // The caller has already validated the payment and sender.
+            SendStep::Restrict | SendStep::Validate | SendStep::Events => {}
         }
         Ok(())
     })?;

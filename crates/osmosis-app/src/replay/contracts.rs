@@ -8,6 +8,7 @@ mod events;
 mod exact_in;
 mod exact_out;
 mod factory;
+mod hooks;
 mod ibc;
 mod packets;
 
@@ -230,12 +231,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 .collect(),
         };
         let mut writes = Changes::default();
-        send::pay(
-            &self.changes.overlay(self.store),
-            &balances::address(sender)?,
-            &msg,
-            &mut writes,
-        )?;
+        self.pay(&msg, &mut writes)?;
         self.payment_event(sender, to, amount)?;
         self.changes.extend(writes);
         Ok(())
