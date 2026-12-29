@@ -1,5 +1,6 @@
 //! Check real transfer proofs and writes without requiring the Wasm artifacts.
 
+mod alias;
 mod forward;
 mod unescrow;
 

@@ -87,7 +87,7 @@ fn rate_limiter_sees_the_burn_and_can_refuse_before_publication() -> Result<()> 
     let state = pending.overlay(&recorded.parent);
     let result = send(
         &state,
-        header().time,
+        &header(),
         SENDER,
         Outgoing::resolve(&state, &request()?)?,
         |delta, addr, msg| {
@@ -135,7 +135,7 @@ fn height_only_transfer_commits_sorted_data_and_no_callback() -> Result<()> {
         let mut invoked = false;
         let result = send(
             &state,
-            header().time,
+            &header(),
             SENDER,
             Outgoing::resolve(&state, &msg)?,
             |_, _, _| {
@@ -153,7 +153,7 @@ fn height_only_transfer_commits_sorted_data_and_no_callback() -> Result<()> {
     let mut invoked = false;
     let (writes, packet, _) = send(
         &state,
-        header().time,
+        &header(),
         SENDER,
         Outgoing::resolve(&state, &msg)?,
         |_, addr, body| {
@@ -189,7 +189,7 @@ fn bad_transfers_fail_before_the_limiter() -> Result<()> {
         let mut invoked = false;
         let result = send(
             &pending.overlay(&recorded.parent),
-            header().time,
+            &header(),
             SENDER,
             Outgoing::resolve(&pending.overlay(&recorded.parent), &msg)?,
             |_, _, _| {
@@ -457,7 +457,7 @@ fn refused_native_transfer_stages_escrow_and_emits_a_bank_send() -> Result<()> {
             .iter()
             .any(|a| a.key == "recipient" && a.value == dest)
     );
-    let result = send(&state, header().time, SENDER, plan, |delta, addr, body| {
+    let result = send(&state, &header(), SENDER, plan, |delta, addr, body| {
         assert_eq!(addr, LIMITER);
         let message: Value = serde_json::from_slice(body)?;
         assert_eq!(message["send_packet"]["packet"]["data"]["denom"], "uosmo");

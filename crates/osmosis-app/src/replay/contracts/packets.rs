@@ -26,7 +26,11 @@ use super::Dispatch;
 use crate::bank;
 use crate::fees::validate_denom;
 use crate::replay::tx::amino::hook_message;
-use crate::replay::{amount, decode, ibc::relay, read, swaps, tx};
+use crate::replay::{
+    amount, decode,
+    ibc::{alias, relay},
+    read, swaps, tx,
+};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -250,6 +254,7 @@ enum ReceiveAck {
     Success(Vec<u8>),
     Forwarded,
     Rejected,
+    ForwardDisabled,
 }
 
 impl ReceiveAck {
@@ -276,10 +281,13 @@ impl ReceiveCache {
         changes: &mut Changes,
         touched: &mut swaps::Activity,
     ) {
-        if matches!(ack, ReceiveAck::Rejected) {
-            // ibc-hooks v0.0.22 returns ErrWasmError with code 6.
-            // No contract error text enters the packet commitment.
-            relay::write_ack(changes, packet, &acknowledgement::error(6));
+        let error = match &ack {
+            ReceiveAck::Rejected => Some(6),        // ibc-hooks ErrWasmError
+            ReceiveAck::ForwardDisabled => Some(2), // denom alias ErrForwardDisabled
+            ReceiveAck::Forwarded | ReceiveAck::Success(_) => None,
+        };
+        if let Some(code) = error {
+            relay::write_ack(changes, packet, &acknowledgement::error(code));
             return;
         }
         changes.extend(self.changes);
@@ -402,9 +410,21 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
     }
 
     fn receive_transfer(&mut self, packet: &Packet) -> Result<ReceiveAck> {
+        let mut data: Transfer = serde_json::from_slice(&packet.data)?;
+        // Denomination aliasing is outside ibc-hooks, the rate limiter
+        // and packet forwarding. Verify the unmodified packet first.
+        if alias::receive(
+            self.store,
+            &self.header.chain_id,
+            packet,
+            &mut data.denom,
+            &data.memo,
+        )? == alias::Receive::ForwardDisabled
+        {
+            return Ok(ReceiveAck::ForwardDisabled);
+        }
         let params: Params = decode(&read(self.store, transfer::PORT_ID, transfer::PARAMS_KEY)?)?;
         ensure!(params.receive_enabled, "IBC receives disabled");
-        let mut data: Transfer = serde_json::from_slice(&packet.data)?;
         ensure!(!data.sender.trim().is_empty(), "empty transfer sender");
         let channel = &packet.destination_channel;
         let forward = forward::Request::parse(packet, &data)?;
@@ -478,7 +498,8 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             success.as_deref(),
             callback.is_some(),
         )?;
-        let data: Transfer = serde_json::from_slice(&packet.data)?;
+        let mut data: Transfer = serde_json::from_slice(&packet.data)?;
+        alias::rewrite_refund(self.store, &self.header.chain_id, &mut data.denom)?;
         ensure!(
             success.is_some() || callback.is_some(),
             "refund without a callback unsupported"

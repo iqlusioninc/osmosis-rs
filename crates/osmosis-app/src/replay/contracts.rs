@@ -32,10 +32,12 @@ const MAX_MESSAGES: usize = 64;
 const MAX_FUNDS: usize = 32;
 
 /// Errors the application reported after dispatch. An incoming hook
-/// converts either outcome to its own error acknowledgement. A direct
+/// converts a rejection to its own error acknowledgement. A direct
 /// execution instead returns the originating module's code.
 pub(super) fn rejection_code(error: &anyhow::Error) -> Option<u32> {
-    if error.is::<ibc::RateLimitExceeded>() {
+    if error.is::<super::ibc::alias::OutboundDisabled>() {
+        Some(1)
+    } else if error.is::<ibc::RateLimitExceeded>() {
         Some(2)
     } else if error.is::<crate::wasm::ContractRejection>() {
         Some(cosmos_sdk_wasmd::errors::EXECUTE_FAILED)

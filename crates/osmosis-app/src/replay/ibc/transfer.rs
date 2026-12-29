@@ -165,6 +165,19 @@ impl<'a> Outgoing<'a> {
 
 /// The transfer keeper tracks the sum across all channels by local bank
 /// denomination. An exhausted total has no leaf in ibc-go.
+pub(super) fn total_escrow(store: &impl Store, denom: &str) -> Result<Int> {
+    use celestia_proto::cosmos::base::v1beta1::IntProto;
+
+    let key = transfer::total_escrow_for_denom_key(denom);
+    match store.get(PORT, &key)? {
+        Some(raw) if !raw.is_empty() => {
+            let record: IntProto = decode(&raw)?;
+            amount(record.int.as_bytes())
+        }
+        _ => Ok(Int::zero()),
+    }
+}
+
 pub(in crate::replay) fn adjust_escrow(
     store: &impl Store,
     changes: &mut Changes,
@@ -175,13 +188,7 @@ pub(in crate::replay) fn adjust_escrow(
     use prost::Message as _;
 
     let key = transfer::total_escrow_for_denom_key(denom);
-    let total = match changes.get(store, PORT, &key)? {
-        Some(raw) if !raw.is_empty() => {
-            let record: IntProto = decode(&raw)?;
-            amount(record.int.as_bytes())?
-        }
-        _ => Int::zero(),
-    };
+    let total = total_escrow(&changes.overlay(store), denom)?;
     let next = total.checked_add(delta)?;
     ensure!(!next.is_negative(), "insufficient total escrow");
     if next.is_zero() {
@@ -430,7 +437,7 @@ fn limiter_packet(msg: &MsgTransfer, data: &Data<'_>) -> Result<Vec<u8>> {
 /// exact transfer. It sees the updated balances and supply.
 pub(in crate::replay) fn send(
     store: &impl Store,
-    now: Time,
+    header: &ctypes::Header,
     signer: &str,
     outgoing: Outgoing<'_>,
     authorize: impl FnOnce(&Changes, &str, &[u8]) -> Result<Changes>,
@@ -442,7 +449,7 @@ pub(in crate::replay) fn send(
         value,
     } = outgoing;
     let (owner, forwarded) = sender_and_memo(msg, signer, store)?;
-    let (cp, connection) = counterparty(store, now, msg)?;
+    let (cp, connection) = counterparty(store, header.time, msg)?;
     let channel = &msg.source_channel;
     let coin = msg.token.as_ref().context("missing transfer token")?;
     let quantity = value.to_string();
@@ -478,6 +485,7 @@ pub(in crate::replay) fn send(
         delta.extend(writes);
     }
 
+    super::alias::check_send(&header.chain_id, &data.denom)?;
     // Plain ICS-20 keeps ibc-go's sorted packet bytes. Only the hook
     // path rewrites the memo and marshals in protobuf field order.
     let bytes = data.commitment_bytes(forwarded.as_deref());
