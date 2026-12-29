@@ -316,6 +316,7 @@ func unjail(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper.Keeper
 	}{
 		{"expired", 2}, {"exact", 2}, {"early", 2}, {"tombstone", 2}, {"never_bonded", 3},
 		{"already_free", 3}, {"below_minimum", 3}, {"no_delegation", 3}, {"no_validator", -1},
+		{"fully_undelegated", 2}, {"zero_tokens_with_shares", 2},
 	} {
 		branch, _ := ctx.CacheContext()
 		pools.bonded = 0
@@ -341,10 +342,19 @@ func unjail(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper.Keeper
 				info.Tombstoned = tc.name == "tombstone"
 				must(sk.SetValidatorSigningInfo(branch, cons, info))
 			}
+			if tc.name == "fully_undelegated" {
+				// The last shares were redeemed before the unbonding
+				// completion removed the operator record.
+				v.Tokens = math.ZeroInt()
+				v.DelegatorShares = math.LegacyZeroDec()
+			}
+			if tc.name == "zero_tokens_with_shares" {
+				v.Tokens = math.ZeroInt()
+			}
 			v.MinSelfDelegation = math.NewInt(10)
 			must(k.SetValidator(branch, v))
 			must(k.SetValidatorByPowerIndex(branch, v))
-			if tc.name != "no_delegation" {
+			if tc.name != "no_delegation" && tc.name != "fully_undelegated" {
 				held := math.LegacyNewDec(10)
 				if tc.name == "below_minimum" {
 					held = math.LegacyMustNewDecFromStr("9.999999999999999999")

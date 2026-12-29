@@ -229,6 +229,19 @@ impl Position {
     }
 
     fn lookup(store: &impl Store, sender: Owner<'_>, address: &str) -> Result<Option<Self>> {
+        let position = Self::read_position(store, sender, address)?;
+        if let Some(stake) = &position {
+            ensure!(
+                stake.tokens.is_positive() && stake.supply.is_positive(),
+                "invalid exchange rate"
+            );
+        }
+        Ok(position)
+    }
+
+    // After the last shares are withdrawn, an unbonding validator can
+    // still be indexed with zero tokens and no delegation.
+    fn read_position(store: &impl Store, sender: Owner<'_>, address: &str) -> Result<Option<Self>> {
         let op = operator(address)?;
         let field = length_prefixed(&op)?;
         let validator_key = address_key(keys::VALIDATORS, &field);
@@ -242,10 +255,6 @@ impl Position {
         );
         let tokens = amount(validator.tokens.as_bytes())?;
         let supply = LegacyDec::unmarshal(validator.delegator_shares.as_bytes())?;
-        ensure!(
-            tokens.is_positive() && supply.is_positive(),
-            "invalid exchange rate"
-        );
         let keys = keys::delegation_keys(
             crate::SDK_VERSION.store_layout(),
             &length_prefixed(sender.address)?,

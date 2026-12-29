@@ -456,15 +456,17 @@ at one height, a tie and a rotation with no net bank transfer. Run
 v33.0.0 checkout to reproduce the staking and slashing store changes
 and the staking keeper's calls to the bank. Add the argument `downtime`
 to reproduce the six vote-window cases in
-`staking/tests/rotation/downtime.json`. The `unjail` argument records nine
+`staking/tests/rotation/downtime.json`. The `unjail` argument records eleven
 `MsgUnjail` cases in `staking/tests/rotation/unjail.json`. These compare
 the Amino message, handler gas, ABCI code, end-block writes and staking
 pool balances.
 
-Replay checks that the signer controls the validator. It applies the
-SDK self-delegation and signing rules at the block timestamp. A missing
-signing record is allowed for a validator that never bonded. Failed
-reads stop replay. A successful message clears the jail flag, and
+Replay verifies that the signer controls the validator and applies the
+SDK self-delegation and signing rules at the block timestamp. Once an
+operator withdraws its last shares, the keeper reports the missing
+self-delegation before computing an exchange rate. A validator that
+never bonded can lack a signing record. Failed reads stop replay.
+A successful message clears the jail flag, and
 EndBlock ranks the operator for the next set. Gas checks cover a
 single signed unjail with a stored key and native fee.
 
