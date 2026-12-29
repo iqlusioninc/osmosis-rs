@@ -1,6 +1,7 @@
 //! Original packet and later acknowledgement from the same classic transfer.
 use super::super::forward;
 use super::*;
+use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
 
 #[derive(Deserialize)]
 struct Recorded {
@@ -91,11 +92,76 @@ fn pending_packet_rejects_errors_and_competing_handlers() -> Result<()> {
     let mut data: Transfer = serde_json::from_slice(&incoming.data)?;
     for memo in [
         r#"{"forward":{"port":"transfer","channel":"channel-100","receiver":"abc"}}"#,
-        r#"{"forward":{"port":"transfer","channel":"channel-208","receiver":"abc","next":{}}}"#,
+        r#"{"forward":{"port":"transfer","channel":"channel-208","receiver":"abc","next":"bad"}}"#,
         r#"{"forward":{"port":"transfer","channel":"channel-208","receiver":"abc"},"wasm":{}}"#,
     ] {
         data.memo = memo.into();
         assert!(forward::Request::parse(&incoming, &data).is_err());
+    }
+    Ok(())
+}
+
+fn outgoing(fields: &str) -> Result<MsgTransfer> {
+    let (_, recv, _) = fixture()?;
+    let message: MsgRecvPacket = recv.message(relay::RECV)?;
+    let incoming = message.packet.context("missing original")?;
+    let mut data: Transfer = serde_json::from_slice(&incoming.data)?;
+    data.memo =
+        r#"{"forward":{"port":"transfer","channel":"channel-208","receiver":"abc",FIELDS}}"#
+            .replace("FIELDS", fields);
+    let request = forward::Request::parse(&incoming, &data)?.context("forwarding memo")?;
+    request.transfer(&data, "ibc/local", 123)
+}
+
+#[test]
+fn next_memo_uses_middleware_order_and_primitive_rules() -> Result<()> {
+    for (fields, expected) in [
+        (r#""next":{}"#, "{}"),
+        (r#""next":null"#, ""),
+        (r#""next":false"#, "false"),
+        (r#""next": [1.50, 2]"#, "[1.50,2]"),
+        (
+            r#""next":"{ \"z\": 1.50, \"a\": true }""#,
+            r#"{"z":1.50,"a":true}"#,
+        ),
+        (
+            r#""next":{"a":0,"y":[{"z":1.0,"x":"<>&"}],"a":-0.0}"#,
+            r#"{"y":[{"z":1,"x":"\u003c\u003e\u0026"}],"a":-0}"#,
+        ),
+    ] {
+        assert_eq!(outgoing(fields)?.memo, expected, "{fields}");
+    }
+    Ok(())
+}
+
+#[test]
+fn forwarding_timeouts_use_go_duration_decoding() -> Result<()> {
+    for (timeout, expected) in [
+        ("1.9", 1_u64),
+        ("1e6", 1_000_000),
+        (r#""2m30s""#, 150_000_000_000),
+        (r#""1.5ms""#, 1_500_000),
+        ("-2", 600_000_000_000),
+        ("9007199254740992", 1_u64 << 53),
+        (r#""3000h""#, 10_800_000_000_000_000),
+    ] {
+        let tx = outgoing(&format!(r#""timeout":{timeout}"#))?;
+        assert_eq!(tx.timeout_timestamp, 123 + expected, "{timeout}");
+    }
+    for fields in [
+        r#""timeout":"10""#,
+        r#""timeout":1e400"#,
+        r#""timeout":1e21"#,
+        r#""timeout":9007199254740993"#,
+        r#""timeout":null"#,
+        r#""retries":256"#,
+        r#""retries":2.0"#,
+        r#""port":"transfer""#,
+        r#""next":{},"next":{}"#,
+        r#""next":{"ignored":1e400,"ignored":1}"#,
+        r#""unrecognized":true"#,
+    ] {
+        assert!(outgoing(fields).is_err(), "{fields}");
     }
     Ok(())
 }
