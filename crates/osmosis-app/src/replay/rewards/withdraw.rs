@@ -284,16 +284,30 @@ pub(in crate::replay) fn commission(
     bytes: &[u8],
     changes: &mut Changes,
 ) -> Result<Vec<u8>> {
+    let val = commission_owner(bytes)?;
+    ensure!(val == sender.address, "commission signer mismatch");
+    authorized_commission(store, &val, changes)
+}
+
+pub(in crate::replay) fn commission_owner(bytes: &[u8]) -> Result<Vec<u8>> {
+    use celestia_proto::cosmos::distribution::v1beta1::MsgWithdrawValidatorCommission;
+    let msg: MsgWithdrawValidatorCommission = decode(bytes)?;
+    operator(&msg.validator_address)
+}
+
+/// The operator has either signed directly or granted this message to
+/// the signer. Only the operator's withdrawal address may receive funds.
+pub(in crate::replay) fn authorized_commission(
+    store: &impl Store,
+    val: &[u8],
+    changes: &mut Changes,
+) -> Result<Vec<u8>> {
     use celestia_proto::cosmos::distribution::v1beta1::{
-        MsgWithdrawValidatorCommission, MsgWithdrawValidatorCommissionResponse,
-        ValidatorAccumulatedCommission,
+        MsgWithdrawValidatorCommissionResponse, ValidatorAccumulatedCommission,
     };
     use distribution::CommissionStep;
 
-    let msg: MsgWithdrawValidatorCommission = decode(bytes)?;
-    let val = operator(&msg.validator_address)?;
-    ensure!(val == sender.address, "commission signer mismatch");
-    let k = key(keys::ACCUMULATED_COMMISSION, &val)?;
+    let k = key(keys::ACCUMULATED_COMMISSION, val)?;
     let record: ValidatorAccumulatedCommission = decode(&read(store, STORE, &k)?)?;
     let earned = from_proto(&record.commission)?;
     let plan = distribution::validator_commission(&earned, |d, n| (d.to_owned(), n))?
@@ -308,7 +322,7 @@ pub(in crate::replay) fn commission(
                 staged.set(STORE, k.clone(), retained.encode_to_vec());
             }
             CommissionStep::Debit(whole) => {
-                let k = key(keys::OUTSTANDING_REWARDS, &val)?;
+                let k = key(keys::OUTSTANDING_REWARDS, val)?;
                 let mut current: ValidatorOutstandingRewards = decode(&read(store, STORE, &k)?)?;
                 let debit: Vec<_> = whole
                     .iter()
@@ -317,7 +331,7 @@ pub(in crate::replay) fn commission(
                 current.rewards = to_proto(&subtract(&from_proto(&current.rewards)?, &debit)?);
                 staged.set(STORE, k, current.encode_to_vec());
             }
-            CommissionStep::Pay(whole) => transfer_rewards(store, &mut staged, &val, whole)?,
+            CommissionStep::Pay(whole) => transfer_rewards(store, &mut staged, val, whole)?,
         }
         Ok(())
     })?;
