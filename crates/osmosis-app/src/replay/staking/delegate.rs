@@ -212,16 +212,12 @@ impl Funding {
 }
 
 impl Position {
-    // EndBlock can rerank bonded validators and verify that a jailed
-    // validator stays outside the power index. Other changes require
-    // reconstructing the entire active set.
+    // The pool follows the status. An operator jailed during this
+    // block remains bonded until the validator selection pass.
     fn status(&self) -> Result<BondStatus> {
         let status = BondStatus::from_i32(self.validator.status);
         ensure!(
-            matches!(
-                (status, self.validator.jailed),
-                (BondStatus::Bonded, false) | (BondStatus::Unbonding | BondStatus::Unbonded, true)
-            ),
+            status != BondStatus::Unspecified,
             "unsupported staking validator status"
         );
         Ok(status)

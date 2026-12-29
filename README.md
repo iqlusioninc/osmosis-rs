@@ -348,7 +348,7 @@ Replay handles ordinary heights with an unchanged set of bonded operators
 and accounts for missed votes in the Osmosis signing window. The validator
 order comes from the previous verified header. The slashing test compares
 the bitmaps and counters for a new absence and an expired miss at
-79,255,003 with the next committed state. Blocks that would jail a validator remain unsupported.
+79,255,003 with the next committed state. Downtime penalties remain unsupported.
 
 Before transactions, replay checks the first authorization expiry and
 deletes each expired queue entry and its message authorizations. Grants
@@ -415,8 +415,8 @@ Refresh the proofs with `python3 scripts/record_valsetpref.py "$RPC"`.
 From the v33 Go checkout, run `scripts/valsetpref.go` from this repository
 to regenerate the 17 keeper comparisons in `valsetpref.tsv`.
 
-Replay handles native MsgDelegate transactions to bonded, unjailed
-validators that stay in the active set. It settles rewards
+Replay handles native MsgDelegate transactions to bonded, unbonding
+and unbonded validators with a positive exchange rate. It settles rewards
 on the old stake, transfers the new principal and initializes the next
 reward period at the updated share price. The transaction at 79,255,753
 delegates 11,950 OSMO and collects 547,936 uosmo. Its updated validator
@@ -491,7 +491,9 @@ The second case also checks both fee balances, the sender account and
 the unchanged staking records. In a separate test, changing the first
 validator to jailed and unbonded routes the deposit to the non-bonded
 pool. The keeper deletes the old power rank and skips insertion. The
-same modified parent in Go and Rust uses 382,982 gas.
+same modified parent in Go and Rust uses 382,982 gas. With the jail
+flag cleared, both unbonded and unbonding validators use 386,404 gas.
+That includes writing the new power index entry.
 Refresh the fixtures with
 `python3 scripts/record_delegate_gas.py HTTPS_RPC_URL`.
 
@@ -529,18 +531,19 @@ Redeeming the last shares of a jailed, unbonded validator removes its
 indexes and settles its rewards immediately. When this happens during
 redelegation the Osmosis keeper cannot find the source after crediting
 the destination. It returns staking code 3 and rolls back both changes.
-Non-jailed validators outside the bonded set still stop replay.
+An unjailed validator outside the bonded set retains its power index
+entry and can rejoin during validator selection.
 
 Native `MsgUndelegate` can withdraw all or part of a delegator's
-stake from a bonded validator or a jailed validator that is unbonding
-or unbonded. It settles rewards, moves any bonded payout into the
+stake from a bonded, unbonding or unbonded validator. It settles rewards, moves any bonded payout into the
 unbonded pool and schedules completion. The payout stays queued even
 if the validator is removed. An unbonding validator retains its empty
 record until its own completion. The same per-block limit covers
 historical reward and slash records scanned during both removal paths. For self-delegation, the shared SDK evaluates the remaining
 shares at the original exchange rate. An operator can withdraw down to
-the minimum. Replay stops before a withdrawal that would jail the
-validator. The withdrawal at
+the minimum. Crossing below it jails the operator. Later messages see
+the jail flag immediately, while the pool still follows the validator's
+bond status until EndBlock. The withdrawal at
 79,260,990 moved 179,796,874 uosmo and reduced the validator's power by
 180. Both the result and the app hash matched the signed successor after
 37 writes. Two withdrawals at the same height and completion time share

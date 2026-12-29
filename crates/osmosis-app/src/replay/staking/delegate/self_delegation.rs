@@ -88,7 +88,7 @@ fn setup(operator: &str, tx: &tx::Authenticated) -> Result<Changes> {
 }
 
 #[test]
-fn operator_can_redeem_to_the_minimum_but_not_silently_cross_it() -> Result<()> {
+fn operator_redeeming_below_the_minimum_is_jailed_before_end_block() -> Result<()> {
     let address = vec![9; 20];
     let op = bech32::encode("osmovaloper", address.to_base32(), Variant::Bech32)?;
     let tx = tx::Authenticated {
@@ -119,22 +119,43 @@ fn operator_can_redeem_to_the_minimum_but_not_silently_cross_it() -> Result<()> 
     assert_eq!(pos.supply, LegacyDec::new(8));
     assert!(!pos.validator.jailed);
 
-    let mut unsupported = Changes::default();
-    let err = pos
-        .redeem(
-            &state,
-            &mut unsupported,
-            &mut crate::replay::BlockContext::new(&ctypes::Header {
-                height: 10,
-                ..Default::default()
-            }),
-            &tx,
-            &Int::one(),
-        )
-        .err()
-        .context("accepted a jail transition")?;
-    assert_eq!(err.to_string(), "validator jailing unsupported");
-    assert_eq!(unsupported.iter().count(), 0);
+    let mut further = Changes::default();
+    let amount = pos.redeem(
+        &state,
+        &mut further,
+        &mut crate::replay::BlockContext::new(&ctypes::Header {
+            height: 10,
+            ..Default::default()
+        }),
+        &tx,
+        &Int::one(),
+    )?;
+    assert_eq!(amount, Int::one());
+    let after = further.overlay(&state);
+    let jailed = Position::load(&after, (&tx).into(), &op)?;
+    assert!(jailed.validator.jailed);
+    assert_eq!(jailed.status()?, BondStatus::Bonded);
+    assert_eq!(jailed.tokens, Int::from_u64(7));
+    assert_eq!(jailed.supply, LegacyDec::new(7));
+    assert_eq!(jailed.held, Some(LegacyDec::new(2)));
+    // A later message in the same block sees the jail. Its stake is
+    // still in the bonded pool until the end-block transition.
+    let mut remainder = Changes::default();
+    let amount = jailed.redeem(
+        &after,
+        &mut remainder,
+        &mut crate::replay::BlockContext::new(&ctypes::Header {
+            height: 10,
+            ..Default::default()
+        }),
+        &tx,
+        &Int::one(),
+    )?;
+    assert_eq!(amount, Int::one());
+    let final_position = Position::load(&remainder.overlay(&after), (&tx).into(), &op)?;
+    assert!(final_position.validator.jailed);
+    assert_eq!(final_position.held, Some(LegacyDec::new(1)));
+    assert_eq!(final_position.tokens, Int::from_u64(6));
     Ok(())
 }
 
