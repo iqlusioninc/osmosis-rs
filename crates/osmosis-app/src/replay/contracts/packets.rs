@@ -109,29 +109,41 @@ impl Transfer {
     /// Credit the packet in a private batch. A failed aggregate escrow
     /// check must discard the debit, credit and any new recipient.
     fn receive_tokens(&self, store: &impl Store, packet: &Packet) -> Result<(String, Changes)> {
+        let value = crate::IBC_HOST.validate_transfer_packet(
+            &self.denom,
+            &self.amount,
+            &self.sender,
+            &self.receiver,
+        )?;
+        // The wire parser accepts more SDK forms than the current replay
+        // paths. Forwarding and Wasm funds both require canonical decimal.
+        ensure!(
+            value.to_string() == self.amount,
+            "noncanonical token amount"
+        );
         let token = local_token(store, packet, &self.denom)?;
         let destination = (
             packet.destination_port.as_str(),
             packet.destination_channel.as_str(),
         );
-        self.credit(store, destination, token, &self.receiver)
+        Self::credit(store, destination, token, &self.receiver, value)
     }
 
     fn refund_tokens(&self, store: &impl Store, source: (&str, &str)) -> Result<(String, Changes)> {
         let local = crate::IBC_HOST.refund_denom(source, &self.denom);
         let token = resolve_token(store, local)?;
-        self.credit(store, source, token, &self.sender)
+        let value = amount(self.amount.as_bytes())?;
+        ensure!(value.is_positive(), "empty voucher transfer");
+        Self::credit(store, source, token, &self.sender, value)
     }
 
     fn credit(
-        &self,
         store: &impl Store,
         channel: (&str, &str),
         (action, denom): (ReceiveAction, String),
         recipient: &str,
+        value: cosmos_sdk_math::Int,
     ) -> Result<(String, Changes)> {
-        let value = amount(self.amount.as_bytes())?;
-        ensure!(value.is_positive(), "empty voucher transfer");
         let mut changes = Changes::default();
         let owner = tx::receive_account(store, &mut changes, recipient)?;
         match action {

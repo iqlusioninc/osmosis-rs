@@ -15,7 +15,7 @@ workspace = true
 wasm = ["dep:cosmos-sdk-capability", "dep:cosmos-sdk-proofs", "dep:cosmos-sdk-wasmd", "dep:cosmwasm-std", "dep:cosmwasm-vm", "dep:wasmer"]
 
 [dependencies]
-cosmos-sdk-ibc.workspace = true
+cosmos-sdk-ibc = { workspace = true, features = ["sdk-math"] }
 cosmos-sdk-json.workspace = true
 cosmos-sdk-capability = { workspace = true, optional = true }
 cosmos-sdk-proofs = { workspace = true, optional = true }
