@@ -54,7 +54,7 @@ fn verify(
     let packet = decode::<MsgRecvPacket>(&entry.value)?
         .packet
         .context("packet")?;
-    let data: Transfer = serde_json::from_slice(&packet.data)?;
+    let data = Transfer::decode(&packet.data)?;
     let (denom, mut writes) = data.receive_tokens(&state, &packet)?;
     assert_eq!(denom, expected);
     // Use the same proven escrow and recipient for a simulated refund.

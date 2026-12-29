@@ -61,7 +61,7 @@ fn returning_wbtc_with_forward_memo_writes_the_proven_error_ack() -> Result<()> 
         .get("ibc", &key)?
         .context("missing acknowledgement proof")?;
     assert_eq!(writes.get(&state, "ibc", &key)?, Some(expected));
-    let data: Transfer = serde_json::from_slice(&packet.data)?;
+    let data = Transfer::decode(&packet.data)?;
     let denom = data
         .denom
         .strip_prefix("transfer/channel-1/")

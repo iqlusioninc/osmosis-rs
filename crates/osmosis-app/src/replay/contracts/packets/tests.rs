@@ -99,6 +99,69 @@ impl Case {
     }
 }
 
+#[test]
+fn transfer_codec_preserves_go_packet_strings() -> Result<()> {
+    let raw = br#"{"denom":"uatom","amount":"1","sender":"a","receiver":"b","amount":"20","memo":"\ud800"}"#;
+    let decoded = Transfer::decode(raw)?;
+    assert_eq!(decoded.amount, "20");
+    assert_eq!(decoded.memo, "\u{fffd}");
+    assert_eq!(Transfer::decode(br#"{"amount":"3"} {}"#)?.amount, "3");
+    assert!(Transfer::decode(br#"{"unexpected":"x"}"#).is_err());
+    assert!(Transfer::decode(br#"{"amount":3}"#).is_err());
+    Ok(())
+}
+
+#[test]
+fn only_an_alias_rewrite_can_replace_disagreeing_hook_input() -> Result<()> {
+    struct Empty;
+    impl Store for Empty {
+        fn get(&self, store: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+            assert_eq!(store, "transfer");
+            Ok(None)
+        }
+    }
+    let mut packet = Packet {
+        source_port: "transfer".to_owned(),
+        source_channel: "channel-1".to_owned(),
+        data: br#"{"denom":"uatom","amount":"1","amount":"2"}"#.to_vec(),
+        ..Packet::default()
+    };
+    let received =
+        Transfer::incoming(&Empty, "osmosis-1", &packet)?.context("expected transfer")?;
+    assert_eq!(received.amount, "2");
+    packet.data = br#"{"denom":"uatom","memo":"first","memo":null}"#.to_vec();
+    let mismatch = Transfer::incoming(&Empty, "osmosis-1", &packet);
+    assert!(mismatch.is_err_and(|e| e.to_string().contains("inconsistent transfer")));
+    packet.data = br#"{"denom":"uatom"} {}"#.to_vec();
+    assert!(Transfer::incoming(&Empty, "osmosis-1", &packet).is_err());
+
+    packet.data = br#"{"denom":"transfer/channel-1/factory/osmo1z0qrq605sjgcqpylfl4aa6s90x738j7m58wyatt0tdzflg2ha26q67k743/wbtc","memo":"first","memo":null}"#.to_vec();
+    assert!(Transfer::incoming(&Empty, "other", &packet).is_err());
+    let converted = Transfer::incoming(&Empty, "osmosis-1", &packet)?.context("expected alias")?;
+    assert!(converted.denom.ends_with("/alloyed/allBTC"));
+    assert!(converted.memo.is_empty());
+    Ok(())
+}
+
+#[test]
+fn acknowledgements_must_be_nonempty_and_canonical() -> Result<()> {
+    for raw in [
+        r#"{}"#,
+        r#"{"result":null}"#,
+        r#"{"result":""}"#,
+        r#"{"error":" "}"#,
+        r#"{"result":[1]}"#,
+        r#"{"result":"AR=="}"#,
+        r#"{"result":"AQ=="} {}"#,
+        r#"{"error":"x","result":"AQ=="}"#,
+    ] {
+        assert!(CheckedAck::parse(raw.as_bytes()).is_err(), "{raw}");
+    }
+    assert!(CheckedAck::parse(br#"{"result":"AQ=="}"#)?.success);
+    assert!(!CheckedAck::parse(br#"{"error":"denied"}"#)?.success);
+    Ok(())
+}
+
 // A malformed packet must stop at the transfer keeper before computing
 // a local balance key. Refunds follow their own v8 keeper path.
 #[test]
@@ -152,7 +215,7 @@ fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Re
     let header = state.header();
     let packet = relay::receive(&state, &header, &msg.signer, msg.clone(), &mut changes)?
         .context("expected a fresh packet")?;
-    let mut data: Transfer = serde_json::from_slice(&packet.data)?;
+    let mut data = Transfer::decode(&packet.data)?;
     let receiver = data.receiver.clone();
     let call = data
         .prepare(&packet.destination_channel)?
@@ -202,7 +265,7 @@ fn juno_voucher_binds_the_remote_contract_and_local_transfer_port() -> Result<()
     let packet = relay::receive(&state, &header, &msg.signer, msg.clone(), &mut changes)?
         .context("expected a fresh receipt from Juno")?;
     assert!(packet.source_port.starts_with("wasm.juno1"));
-    let data: Transfer = serde_json::from_slice(&packet.data)?;
+    let data = Transfer::decode(&packet.data)?;
     let (action, denom) = local_token(&state, &packet, &data.denom)?;
     assert_eq!(action, ReceiveAction::Mint);
     assert_eq!(
@@ -290,7 +353,7 @@ fn acknowledgements_check_both_commitments_before_releasing_a_callback() -> Resu
         assert_eq!(changes.iter().count(), 0);
         let (packet, callback) =
             relay::acknowledge(&state, &header, &msg.signer, msg.clone(), &mut changes)?;
-        let data: Transfer = serde_json::from_slice(&packet.data)?;
+        let data = Transfer::decode(&packet.data)?;
         assert_eq!(callback.as_deref(), Some(data.sender.as_str()));
         state.check(&changes)?;
         let mut second = Changes::default();
@@ -413,7 +476,7 @@ fn callback_failure_requires_a_verified_ack_and_a_strict_gas_bound() -> Result<(
     assert_eq!(delivery.receipt.code, 11);
     let mut ack: MsgAcknowledgement = decode(&tx.messages[1].value)?;
     let packet = ack.packet.as_ref().context("packet")?;
-    let data: Transfer = serde_json::from_slice(&packet.data)?;
+    let data = Transfer::decode(&packet.data)?;
     let key = [&[2][..], &bank::address(&data.sender)?].concat();
     let mut registered = Changes::default();
     registered.set("wasm", key, vec![8, 1]);
@@ -471,7 +534,7 @@ fn signed_alternative_fee_and_remote_acknowledgement() -> Result<()> {
     let signer = ack.signer.clone();
     let (packet, callback) = relay::acknowledge(&acknowledged, &header, &signer, ack, &mut delta)?;
     assert!(callback.is_none());
-    let data: Transfer = serde_json::from_slice(&packet.data)?;
+    let data = Transfer::decode(&packet.data)?;
     assert_eq!(data.sender, authenticated.sender);
     assert_eq!(data.memo, transfer.memo);
     assert_eq!(packet.source_channel, transfer.source_channel);
@@ -564,7 +627,7 @@ fn direct_voucher(
     let packet = decode::<MsgRecvPacket>(&entry.value)?
         .packet
         .context("packet")?;
-    let mut data: Transfer = serde_json::from_slice(&packet.data)?;
+    let mut data = Transfer::decode(&packet.data)?;
     let channel = &packet.destination_channel;
     let before = Limit::Receive.message(&packet, &data)?;
     assert!(data.prepare(channel)?.is_none());

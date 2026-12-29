@@ -18,6 +18,7 @@ fn active(store: &impl Store, chain: &str) -> Result<bool> {
 #[derive(Debug, PartialEq, Eq)]
 pub(in crate::replay) enum Receive {
     Deliver,
+    Rewritten,
     ForwardDisabled,
 }
 
@@ -42,7 +43,7 @@ pub(in crate::replay) fn receive(
         return Ok(Receive::ForwardDisabled);
     }
     *denom = prefix + ALL_BTC;
-    Ok(Receive::Deliver)
+    Ok(Receive::Rewritten)
 }
 
 // An error acknowledgement for a pre-conversion send refunds from the
@@ -127,7 +128,7 @@ mod tests {
                 assert_eq!(decision, Receive::ForwardDisabled, "{memo}");
                 assert_eq!(denom, original);
             } else {
-                assert_eq!(decision, Receive::Deliver, "{memo}");
+                assert_eq!(decision, Receive::Rewritten, "{memo}");
                 assert_eq!(denom, format!("transfer/channel-1/{ALL_BTC}"));
             }
         }
@@ -144,7 +145,7 @@ mod tests {
             let mut denom = original.clone();
             assert_eq!(
                 receive(&Escrow(Some(0)), MAINNET, &packet, &mut denom, memo)?,
-                Receive::Deliver
+                Receive::Rewritten
             );
             assert_eq!(denom, expected);
         }
