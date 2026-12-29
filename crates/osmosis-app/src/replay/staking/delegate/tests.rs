@@ -150,11 +150,35 @@ impl OrderedStore for ReceivingIndex<'_> {
 // shares from a jailed, unbonded validator to an active validator.
 #[test]
 fn redelegation_releases_the_old_period_and_moves_only_the_payout() -> Result<()> {
-    let rpc = Recording(serde_json::from_str(include_str!(
-        "../../../../../osmosis-verify/tests/fixtures/redelegate-79260481.json"
-    ))?);
-    let anchor = hex::decode("05732E81D11E5190991F4126AA28354E2CA586A2BB340E36A213992225CB06A8")?;
-    let mut follower = Follower::new(&rpc, 79_260_481, &anchor, Config::default())?;
+    check_redelegation_case(
+        include_str!("../../../../../osmosis-verify/tests/fixtures/redelegate-79260481.json"),
+        79_260_481,
+        "05732E81D11E5190991F4126AA28354E2CA586A2BB340E36A213992225CB06A8",
+        "c7c201d663b56d7458d2f1d3873afa6fe3c75721",
+        false,
+    )
+}
+
+#[test]
+fn bonded_redelegation_schedules_completion_without_moving_pool_funds() -> Result<()> {
+    check_redelegation_case(
+        include_str!("../../../../../osmosis-verify/tests/fixtures/redelegate-79238155.json"),
+        79_238_155,
+        "0DDB4E1AE759758B0C24F25C06C39A7022ACE84B9526BAB125E4E59B90E83779",
+        "404b4f604322504619d38ad33211497aca8506a1",
+        true,
+    )
+}
+
+fn check_redelegation_case(
+    fixture: &str,
+    height: i64,
+    anchor: &str,
+    source: &str,
+    scheduled: bool,
+) -> Result<()> {
+    let rpc = Recording(serde_json::from_str(fixture)?);
+    let mut follower = Follower::new(&rpc, height, &hex::decode(anchor)?, Config::default())?;
     let now = Time::from_unix(1_798_385_000, 0);
     let block = follower.advance(&rpc, now)?;
     let next = follower.advance(&rpc, now)?;
@@ -171,7 +195,7 @@ fn redelegation_releases_the_old_period_and_moves_only_the_payout() -> Result<()
     };
     let mut changes = Changes::default();
     let tx = tx::authenticate(&parent, header, &bytes.0, 1, &mut changes)?;
-    let src = hex::decode("c7c201d663b56d7458d2f1d3873afa6fe3c75721")?;
+    let src = hex::decode(source)?;
     let mut index = ReceivingIndex {
         state: &parent,
         prefix: keys::receiving_redelegations(
@@ -200,7 +224,7 @@ fn redelegation_releases_the_old_period_and_moves_only_the_payout() -> Result<()
     message.amount.as_mut().context("amount")?.amount = "1000000".into();
     redelegate(
         &changes.overlay(&index),
-        header.height,
+        header,
         &tx,
         &message.encode_to_vec(),
         &mut partial,
@@ -221,6 +245,10 @@ fn redelegation_releases_the_old_period_and_moves_only_the_payout() -> Result<()
         old.rate().tokens_from_shares_truncated(&remaining)?
     );
 
+    if scheduled {
+        check_repeated_move(&changes.overlay(&index), header, &tx, &message, &partial)?;
+    }
+
     let delivery = execute(&index)?;
     changes.extend(delivery.changes);
     let mut transition = Transition {
@@ -230,12 +258,25 @@ fn redelegation_releases_the_old_period_and_moves_only_the_payout() -> Result<()
     transition.check_results(next.previous_results())?;
     power::finish(&parent, &mut transition.changes)?;
     let changes = &transition.changes;
-    check_balances(&after, changes, 5)?;
+    check_balances(&after, changes, if scheduled { 3 } else { 5 })?;
+    let target = Position::load(&parent, (&tx).into(), &message.validator_dst_address)?;
+    let dst = length_prefixed(&target.operator)?;
+    let mut empty = std::collections::BTreeSet::new();
+    if scheduled {
+        empty.insert(keys::redelegation_by_source(&owner, &source, &dst));
+        empty.insert(keys::redelegation_by_destination(&owner, &source, &dst));
+    }
     let mut owners = std::collections::BTreeMap::new();
     let mut indexes = std::collections::BTreeMap::new();
     for (name, key, value) in changes.iter() {
         match (name, key[0]) {
             ("bank", _) => continue,
+            (STORE, keys::REDELEGATION_BY_VAL_SRC_INDEX | keys::REDELEGATION_BY_VAL_DST_INDEX) => {
+                // These indexes have no value to prove with the ordinary verifier.
+                assert!(empty.remove(key));
+                assert_eq!(value, Some([].as_slice()));
+                continue;
+            }
             (STORE, keys::DELEGATION_BY_VAL_INDEX) => {
                 indexes.insert(key.to_vec(), value);
                 continue;
@@ -252,12 +293,81 @@ fn redelegation_releases_the_old_period_and_moves_only_the_payout() -> Result<()
             .with_context(|| format!("prove {name}/{}", hex::encode(key)))?;
         assert_eq!(value, actual.as_deref(), "{name}/{}", hex::encode(key));
     }
+    assert!(empty.is_empty());
     assert_eq!(owners.len(), 2);
     assert_eq!(owners, indexes);
     assert_ne!(
         header.validators_hash,
         next.block().header.next_validators_hash
     );
+    Ok(())
+}
+
+// Keep the original positions and seed just the scheduler with one prior
+// move at the same height. Redelegations have distinct entries even when
+// the completion times match. A queue error must leave both positions alone.
+fn check_repeated_move(
+    base: &impl OrderedStore,
+    header: &ctypes::Header,
+    tx: &tx::Authenticated,
+    msg: &MsgBeginRedelegate,
+    partial: &Changes,
+) -> Result<()> {
+    use celestia_proto::cosmos::staking::v1beta1::{DvvTriplets, Redelegation};
+
+    let mut staged = Changes::default();
+    let mut primary = None;
+    let mut queue = None;
+    for (name, key, value) in partial.iter() {
+        if name != STORE {
+            continue;
+        }
+        match key[0] {
+            keys::REDELEGATION => primary = Some(key.to_vec()),
+            keys::REDELEGATION_QUEUE => queue = Some(key.to_vec()),
+            _ if key == keys::UNBONDING_ID => {}
+            _ => continue,
+        }
+        staged.set(
+            STORE,
+            key.to_vec(),
+            value.context("missing scheduler value")?.to_vec(),
+        );
+    }
+    let primary = primary.context("missing scheduled entry")?;
+    let queue = queue.context("missing scheduled batch")?;
+    let apply = |staged: &Changes, writes: &mut Changes| {
+        redelegate(
+            &staged.overlay(base),
+            header,
+            tx,
+            &msg.encode_to_vec(),
+            writes,
+        )
+    };
+    let mut writes = Changes::default();
+    apply(&staged, &mut writes)?;
+    let updated = writes.overlay(base);
+    let record: Redelegation = decode(&read(&updated, STORE, &primary)?)?;
+    let [first, second] = record.entries.as_slice() else {
+        anyhow::bail!("expected two entries")
+    };
+    assert_eq!(first.unbonding_id + 1, second.unbonding_id);
+    assert_eq!(first.completion_time, second.completion_time);
+    let mut batch: DvvTriplets = decode(&read(&updated, STORE, &queue)?)?;
+    assert_eq!(batch.triplets.len(), 2);
+    assert_eq!(batch.triplets[0], batch.triplets[1]);
+
+    batch
+        .triplets
+        .resize(super::super::MAX_RECORDS, batch.triplets[0].clone());
+    staged.set(STORE, queue, batch.encode_to_vec());
+    let mut writes = Changes::default();
+    assert!(
+        apply(&staged, &mut writes)
+            .is_err_and(|e| e.to_string().contains("too many queued redelegations"))
+    );
+    assert_eq!(writes.iter().count(), 0);
     Ok(())
 }
 

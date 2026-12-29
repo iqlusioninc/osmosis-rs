@@ -13,7 +13,7 @@ use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 use serde_json::{Value, json};
 
-use super::{STORE, operator};
+use super::{STORE, operator, save_record};
 use crate::replay::rewards::withdraw::Delegator;
 use crate::replay::{amount, balances, decode, read, tx};
 
@@ -135,7 +135,7 @@ fn delegate(
 ) -> Result<Vec<u8>> {
     let (value, _) = request(store, sender, &msg.delegator_address, msg.amount.clone())?;
     let stake = Position::load(store, sender, &msg.validator_address)?;
-    stake.bond(store, changes, height, sender, sender.address, &value)?;
+    stake.bond(store, changes, height, sender, Some(sender.address), &value)?;
     Ok(Vec::new())
 }
 
@@ -254,9 +254,9 @@ impl Position {
         changes: &mut Changes,
         height: i64,
         sender: Owner<'_>,
-        from: &[u8],
+        from: Option<&[u8]>,
         value: &Int,
-    ) -> Result<()> {
+    ) -> Result<LegacyDec> {
         ensure!(
             self.validator.status == BondStatus::Bonded as i32 && !self.validator.jailed,
             "expected a bonded validator"
@@ -274,20 +274,23 @@ impl Position {
             self.held.as_ref(),
             Trigger::BeforeSharesChange,
         )?;
-        balances::transfer(
-            store,
-            changes,
-            from,
-            &balances::module("bonded_tokens_pool"),
-            "uosmo",
-            value,
-        )?;
+        // A redelegation within the bonded pool has no bank leg.
+        if let Some(from) = from {
+            balances::transfer(
+                store,
+                changes,
+                from,
+                &balances::module("bonded_tokens_pool"),
+                "uosmo",
+                value,
+            )?;
+        }
         let bonded = rate.add_tokens_from_delegation(value)?;
         ensure!(bonded.issued.is_positive(), "delegation issues no shares");
         let held = if let Some(old) = &self.held {
             old.checked_add(&bonded.issued)?
         } else {
-            bonded.issued
+            bonded.issued.clone()
         };
         let next = ExchangeRate {
             tokens: &bonded.tokens,
@@ -295,8 +298,26 @@ impl Position {
         };
         delegator.initialize(changes, period, next, &held)?;
         self.write(changes, sender.sender, next, &held);
-        Ok(())
+        Ok(bonded.issued)
     }
+}
+
+fn allocate_id(store: &impl Store, changes: &mut Changes) -> Result<keys::UnbondingId> {
+    let id = keys::UnbondingId::next(crate::SDK_VERSION.store_layout(), |key| -> Result<_> {
+        store
+            .get(STORE, key)?
+            .map(|b| Ok(u64::from_be_bytes(b.as_slice().try_into()?)))
+            .transpose()
+    })?;
+    let keys::UnbondingId::Indexed(counter) = id else {
+        anyhow::bail!("expected indexed unbondings")
+    };
+    changes.set(
+        STORE,
+        keys::UNBONDING_ID.to_vec(),
+        counter.to_be_bytes().to_vec(),
+    );
+    Ok(id)
 }
 
 #[cfg(test)]
