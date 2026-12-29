@@ -15,6 +15,7 @@ mod gamm;
 mod gas_tests;
 mod ibc;
 mod liquidity;
+mod lockup;
 mod meter;
 mod protocol;
 #[cfg(test)]
@@ -365,6 +366,7 @@ fn run_messages(
                     &message.value,
                     &mut writes,
                 )?,
+                lockup::LOCK => lockup::apply(&parent, tx, &message.value, &mut writes)?,
                 gamm::JOIN | gamm::EXIT => {
                     gamm::apply(&parent, tx, message, &mut writes, &mut touched)?
                 }

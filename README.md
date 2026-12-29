@@ -638,6 +638,19 @@ contributed 85,802,137 base units of boneOsmo after paying the trader.
 The signed balance and fee pool proofs are reproducible with
 `python3 scripts/record_community_pool.py HTTPS_RPC_URL`.
 
+Replay supports `MsgLockTokens` when the owner adds a single denomination
+to an existing non-unlocking period lock. It verifies the owner and duration
+index, transfers funds into escrow, and updates the selected path in each
+accumulation tree. The v33 keeper also updates the empty-denomination,
+zero-duration entry when the synthetic lock lookup is empty. Creating new
+locks, inserting duration leaves, synthetic locks and superfluid delegations
+remain outside this path.
+
+The signed transaction at height 79,270,278 checks the legacy Amino
+signature, returned lock ID, both bank balances and all five lockup writes.
+Record the fixture with
+`python3 scripts/record_period_lock.py HTTPS_RPC_URL`.
+
 Osmosis pays validator rewards every 50 blocks. The shared
 `cosmos-sdk-coins` crate handles power shares, commissions and changes
 in delegation stake after slashing. The staking queues and downtime
