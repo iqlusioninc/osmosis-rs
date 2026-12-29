@@ -1,4 +1,4 @@
-//! EndBlock writes from a subset of an unchanged bonded set.
+//! EndBlock power writes and next-height staking history.
 
 use super::*;
 use celestia_proto::cosmos::base::v1beta1::IntProto;
@@ -77,5 +77,84 @@ fn same_index_rewrites_a_byte_distinct_previous_power() -> Result<()> {
         changed.get(rank.as_slice()),
         Some(&Some([2; 20].as_slice()))
     );
+    Ok(())
+}
+
+fn history_row(db: &Records, id: u8) -> Result<Vec<u8>> {
+    let op = length_prefixed(&[id; 20])?;
+    read(db, STORE, &address_key(keys::VALIDATORS, &op))
+}
+
+fn history_hash(members: &[(u8, i64)]) -> Result<Vec<u8>> {
+    let validators: Vec<_> = members
+        .iter()
+        .map(|&(id, power)| ctypes::Validator::new(ctypes::PubKey::Ed25519([id; 32]), power))
+        .collect();
+    Ok(ctypes::ValidatorSet::new(&validators)?.hash())
+}
+
+fn history_update(id: u8, power: i64) -> ctypes::proto::abci::ValidatorUpdate {
+    ctypes::proto::abci::ValidatorUpdate {
+        pub_key: Some(ctypes::PubKey::Ed25519([id; 32]).to_proto()),
+        power,
+    }
+}
+
+// The history at H+1 contains the H end-block membership, while the
+// consensus transition first takes effect at H+2.
+#[test]
+fn history_rotates_operators_and_binds_both_sets() -> Result<()> {
+    let mut db = Records::default();
+    let mut writes = Changes::default();
+    for (id, n) in [(1, 8), (2, 6), (3, 7)] {
+        stake(&mut db, &mut writes, id, n, n)?;
+    }
+    let original = vec![history_row(&db, 1)?, history_row(&db, 2)?];
+    let expected = vec![history_row(&db, 1)?, history_row(&db, 3)?];
+    let mut header = ctypes::Header {
+        validators_hash: history_hash(&[(1, 8), (2, 6)])?,
+        next_validators_hash: history_hash(&[(1, 8), (3, 7)])?,
+        ..Default::default()
+    };
+    let joining = ctypes::PubKey::Ed25519([3; 32]);
+    let index = address_key(
+        keys::VALIDATORS_BY_CONS_ADDR,
+        &length_prefixed(&joining.address())?,
+    );
+    db.0.insert(index, vec![3; 20]);
+    let mut leaving: Validator = decode(&original[1])?;
+    leaving.status = BondStatus::Unbonding as i32;
+    let exiting = address_key(keys::VALIDATORS, &length_prefixed(&[2; 20])?);
+    db.0.insert(exiting, leaving.encode_to_vec());
+    let last = keys::last_validator_power(&length_prefixed(&[2; 20])?);
+    db.0.remove(&last);
+    let mut updates = ValidatorUpdates {
+        updates: vec![history_update(3, 7), history_update(2, 0)],
+    };
+    db.0.insert(keys::VALIDATOR_UPDATES.to_vec(), updates.encode_to_vec());
+    let mut history = original.clone();
+    power::refresh(&db, &header, &mut history)?;
+    assert_eq!(history, expected);
+
+    history.clone_from(&original);
+    db.0.insert(last.clone(), 6i64.encode_to_vec());
+    assert!(power::refresh(&db, &header, &mut history).is_err());
+    assert_eq!(history, original);
+    db.0.remove(&last);
+
+    let joined = keys::last_validator_power(&length_prefixed(&[3; 20])?);
+    db.0.insert(joined.clone(), 9i64.encode_to_vec());
+    assert!(power::refresh(&db, &header, &mut history).is_err());
+    assert_eq!(history, original);
+    db.0.insert(joined, 7i64.encode_to_vec());
+
+    header.next_validators_hash = history_hash(&[(1, 8), (3, 9)])?;
+    assert!(power::refresh(&db, &header, &mut history).is_err());
+    assert_eq!(history, original);
+    header.next_validators_hash = history_hash(&[(1, 8), (3, 7)])?;
+    updates.updates.push(history_update(4, 0));
+    db.0.insert(keys::VALIDATOR_UPDATES.to_vec(), updates.encode_to_vec());
+    assert!(power::refresh(&db, &header, &mut history).is_err());
+    assert_eq!(history, original);
     Ok(())
 }

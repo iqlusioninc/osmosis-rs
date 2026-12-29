@@ -159,12 +159,29 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
     Ok(())
 }
 
-fn replacements(store: &impl Store) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
+enum HistoryUpdate {
+    Active(Vec<u8>),
+    Remove(PubKey),
+}
+
+fn replacements(store: &impl Store) -> Result<BTreeMap<Vec<u8>, HistoryUpdate>> {
     let updates: ValidatorUpdates = decode(&read(store, STORE, keys::VALIDATOR_UPDATES)?)?;
     let mut replacements = BTreeMap::new();
     for update in updates.updates {
         let public = PubKey::from_proto(update.pub_key.as_ref().context("missing update key")?)?;
         let address = public.address();
+        ensure!(update.power >= 0, "negative validator update");
+        if update.power == 0 {
+            // A removal is identified by the prior key. The validator
+            // can already be absent from the live operator index.
+            ensure!(
+                replacements
+                    .insert(address, HistoryUpdate::Remove(public))
+                    .is_none(),
+                "duplicate validator update"
+            );
+            continue;
+        }
         let index = address_key(keys::VALIDATORS_BY_CONS_ADDR, &length_prefixed(&address)?);
         let op = read(store, STORE, &index)?;
         let key = address_key(keys::VALIDATORS, &length_prefixed(&op)?);
@@ -178,7 +195,9 @@ fn replacements(store: &impl Store) -> Result<BTreeMap<Vec<u8>, Vec<u8>>> {
             "inconsistent validator update"
         );
         ensure!(
-            replacements.insert(address, bytes).is_none(),
+            replacements
+                .insert(address, HistoryUpdate::Active(bytes))
+                .is_none(),
             "duplicate validator update"
         );
     }
@@ -204,7 +223,18 @@ pub(in crate::replay) fn refresh(
         // set only commits to keys and power, so ValidatorUpdates alone
         // cannot tell us which token or share balances have changed.
         let (current, record) = match updates.remove(&previous.address) {
-            Some(record) => {
+            Some(HistoryUpdate::Remove(key)) => {
+                ensure!(previous.pub_key == key, "removed validator key mismatch");
+                let op = operator(&old.operator_address)?;
+                let last = keys::last_validator_power(&length_prefixed(&op)?);
+                ensure!(
+                    store.get(STORE, &last)?.is_none(),
+                    "removed validator retains power"
+                );
+                prior.push(previous);
+                continue;
+            }
+            Some(HistoryUpdate::Active(record)) => {
                 let updated: Validator = decode(&record)?;
                 ensure!(
                     updated.operator_address == old.operator_address,
@@ -232,10 +262,24 @@ pub(in crate::replay) fn refresh(
         next.push((current, record));
         prior.push(previous);
     }
-    ensure!(
-        updates.is_empty(),
-        "validator set membership change unsupported"
-    );
+    // Positive updates left after matching prior members are new bonds.
+    // Every removal must have matched an actual member of the old set.
+    for update in updates.into_values() {
+        let HistoryUpdate::Active(record) = update else {
+            anyhow::bail!("removal outside the prior validator set");
+        };
+        let joining: Validator = decode(&record)?;
+        let current = consensus(&joining)?;
+        let op = operator(&joining.operator_address)?;
+        let last = keys::last_validator_power(&length_prefixed(&op)?);
+        let power =
+            LastPower::from_store(crate::SDK_VERSION, read(store, STORE, &last)?)?.indexed()?;
+        ensure!(
+            power.value() == current.voting_power,
+            "joining validator power mismatch"
+        );
+        next.push((current, record));
+    }
     ensure!(
         ValidatorSet::new(&prior)?.hash() == header.validators_hash,
         "prior staking history does not match the current set"
