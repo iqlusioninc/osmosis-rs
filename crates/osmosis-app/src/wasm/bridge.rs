@@ -92,10 +92,12 @@ impl Querier for Bridge {
     fn query_raw(
         &self,
         request: &[u8],
-        _gas_limit: u64,
+        gas_limit: u64,
     ) -> BackendResult<SystemResult<ContractResult<Binary>>> {
         let request = request.to_vec();
-        self.ask(request.len(), move |host| host.query(&request))
+        self.ask(request.len(), move |host| {
+            host.query_with_limit(&request, gas_limit)
+        })
     }
 }
 

@@ -94,3 +94,104 @@ fn invalid_offsets_and_overflow_stop_the_stargate_query() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn stargate_charges_the_pending_supply_and_absent_offset_once() -> Result<()> {
+    use celestia_proto::cosmos::bank::v1beta1::QuerySupplyOfRequest;
+    use cosmos_sdk_gas::TransactionGas;
+    use cosmos_sdk_store::bank;
+    let denom = format!("ibc/{}", "A".repeat(64));
+    let total = bank::denom_key(bank::SUPPLY, denom.as_bytes());
+    let mut state = State::default();
+    state
+        .0
+        .insert(("bank".into(), total.clone()), b"10000000000000".to_vec());
+    let mut changes = osmosis_state::Changes::default();
+    changes.set("bank", total, b"9999999999999".to_vec());
+    let overlay = changes.overlay(&state);
+    let data = cosmwasm_std::Binary::from(QuerySupplyOfRequest { denom }.encode_to_vec());
+    let query = serde_json::to_vec(&serde_json::json!({
+        "stargate":{"path":"/cosmos.bank.v1beta1.Query/SupplyOf","data":data}
+    }))?;
+    // The SDK charges for a read of each 69-byte key and the 13-byte
+    // pending value. A missing offset pays only for the key.
+    let mut host = Host::new(&overlay, &[5; 32], true);
+    host.storage_meter = Some(TransactionGas::new(133_249));
+    assert_eq!(
+        host.storage_meter
+            .as_mut()
+            .context("meter")?
+            .consume(130_796, "setup"),
+        Ok(())
+    );
+    let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(raw)) =
+        host.query(&query)?
+    else {
+        bail!("supply query failed")
+    };
+    let result: serde_json::Value = serde_json::from_slice(&raw)?;
+    assert_eq!(result["amount"]["amount"], "9999999999999");
+    assert_eq!(
+        host.storage_meter.as_ref().context("meter")?.consumed(),
+        133_249
+    );
+    host.storage_meter = Some(TransactionGas::new(2_452));
+    assert!(
+        host.query(&query)
+            .is_err_and(|err| err.is::<StorageOutOfGas>())
+    );
+    assert_eq!(
+        host.storage_meter
+            .as_ref()
+            .context("meter")?
+            .first_out_of_gas(),
+        Some(("contract sub-query", 2_453))
+    );
+    Ok(())
+}
+
+#[test]
+fn stargate_charges_a_signed_offset_even_if_it_fails_validation() -> Result<()> {
+    use cosmos_sdk_gas::TransactionGas;
+    let mut state = State::default();
+    state
+        .0
+        .insert(("bank".into(), b"\0uosmo".to_vec()), b"105".to_vec());
+    for (value, valid) in [(b"-5", true), (b"05", false)] {
+        state
+            .0
+            .insert(("bank".into(), b"\x58uosmo".to_vec()), value.to_vec());
+        let mut host = Host::new(&state, &[5; 32], true);
+        host.storage_meter = Some(TransactionGas::new(9_000));
+        let response = host.query(
+            br#"{"stargate":{"path":"/cosmos.bank.v1beta1.Query/SupplyOf","data":"CgV1b3Ntbw=="}}"#,
+        );
+        assert_eq!(response.is_ok(), valid);
+        assert_eq!(
+            host.storage_meter.as_ref().context("meter")?.consumed(),
+            2_051
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn local_vm_limit_is_distinct_from_transaction_exhaustion() -> Result<()> {
+    use cosmos_sdk_gas::TransactionGas;
+    let state = State::default();
+    let mut host = Host::new(&state, &[5; 32], true);
+    host.storage_meter = Some(TransactionGas::new(9_000));
+    let query =
+        br#"{"stargate":{"path":"/cosmos.bank.v1beta1.Query/SupplyOf","data":"CgV1b3Ntbw=="}}"#;
+    let err = host
+        .query_with_limit(query, cosmos_sdk_wasmd::GAS_MULTIPLIER * 1_000 - 1)
+        .err()
+        .context("budget")?;
+    assert!(!err.is::<StorageOutOfGas>());
+    assert!(err.to_string().contains("local VM query budget"));
+    assert_eq!(
+        host.storage_meter.as_ref().context("meter")?.consumed(),
+        1_000
+    );
+    Ok(())
+}

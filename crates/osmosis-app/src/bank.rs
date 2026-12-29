@@ -63,7 +63,10 @@ pub fn supply(store: &(impl Store + ?Sized), denom: &str) -> Result<Int> {
 /// Stargate follows the release's bank query. Mint, burn and native
 /// Wasm still read the raw supply directly.
 #[cfg(feature = "wasm")]
-pub(crate) fn supply_of(store: &(impl Store + ?Sized), denom: &str) -> Result<Int> {
+pub(crate) fn supply_of(
+    denom: &str,
+    mut read: impl FnMut(&[u8]) -> Result<Option<Vec<u8>>>,
+) -> Result<Int> {
     use cosmos_sdk_coins::bank::SupplyField;
 
     validate_denom(denom)?;
@@ -71,7 +74,7 @@ pub(crate) fn supply_of(store: &(impl Store + ?Sized), denom: &str) -> Result<In
         crate::SDK_VERSION,
         denom.as_bytes(),
         |field, key| {
-            let Some(bytes) = store.get("bank", key)? else {
+            let Some(bytes) = read(key)? else {
                 return Ok(None);
             };
             let value = match field {
@@ -338,7 +341,10 @@ mod tests {
         let view = changes.overlay(&Empty);
         assert_eq!(supply(&view, "ucoin")?, amount(b"4")?);
         #[cfg(feature = "wasm")]
-        assert_eq!(supply_of(&view, "ucoin")?, amount(b"2")?);
+        assert_eq!(
+            supply_of("ucoin", |key| view.get("bank", key))?,
+            amount(b"2")?
+        );
         assert_eq!(view.get("bank", &offset)?, Some(b"-2".to_vec()));
         Ok(())
     }
