@@ -548,7 +548,10 @@ ordered responses, two sender balances and nine recipient balances.
 Fees may use
 uosmo or a single registered fee token. Replay verifies the registration
 before paying the non-native fee collector in the original denomination.
-Epoch conversion is outside this path.
+The replay checks the day and week schedules before running the
+ordinary keepers. The first block strictly past a deadline needs the
+corresponding epoch hooks. Replay stops at that boundary until the hook
+is supported. A late block advances the schedule by one period.
 
 The shared SDK checks delivery against the transaction's timeout height.
 A transaction is still valid at that height. For nonempty transaction

@@ -48,6 +48,13 @@ def main():
             raise ValueError("unexpected authz queue prefix value")
     save("authz-queues.json")
 
+    # Each gap proves the next epoch record, including the end of the index.
+    for height in [*PARENTS, HEIGHT]:
+        for start in (b"\x01", b"\x01day\x00", b"\x01week\x00"):
+            if record.query("epochs", start, height)["value"] is not None:
+                raise ValueError("unexpected epoch probe value")
+    save("epoch-queues.json")
+
     record.HEIGHT, record.HASH = HEIGHT, HASH
     record.record_chain()
 
