@@ -23,12 +23,24 @@ use crate::wasm::Runtime;
 
 pub(super) use authz::EXEC;
 pub(super) use exact_out::SwapResult;
-pub(super) use ibc::RateLimitExceeded;
 pub(super) use packets::Outcome;
 
 const MAX_DEPTH: usize = 8;
 const MAX_MESSAGES: usize = 64;
 const MAX_FUNDS: usize = 32;
+
+/// Errors the application reported after dispatch. An incoming hook
+/// converts either outcome to its own error acknowledgement. A direct
+/// execution instead returns the originating module's code.
+pub(super) fn rejection_code(error: &anyhow::Error) -> Option<u32> {
+    if error.is::<ibc::RateLimitExceeded>() {
+        Some(2)
+    } else if error.is::<crate::wasm::ContractRejection>() {
+        Some(cosmos_sdk_wasmd::errors::EXECUTE_FAILED)
+    } else {
+        None
+    }
+}
 
 pub(super) struct Dispatch<'a, 'code, S> {
     store: &'a S,

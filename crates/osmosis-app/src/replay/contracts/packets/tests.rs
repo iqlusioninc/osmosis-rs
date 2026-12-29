@@ -643,6 +643,18 @@ fn hook_rejection(entry: &'static str) -> Result<Vec<u8>> {
 
 #[test]
 fn rejected_wasm_hook_preserves_the_receipt_and_discards_application_state() -> Result<()> {
+    check_rejected_hook(hook_rejection("execution").context("nested wasm message"))
+}
+
+#[test]
+fn outgoing_rate_limit_in_a_receive_hook_keeps_only_the_receipt_and_error_ack() -> Result<()> {
+    let result = hook_rejection("sudo")
+        .map_err(super::super::ibc::rate_limit_error)
+        .context("authorizing transfer with the rate limiter");
+    check_rejected_hook(result)
+}
+
+fn check_rejected_hook(result: Result<Vec<u8>>) -> Result<()> {
     use crate::replay::protocol::Swap;
     use cosmos_sdk_ibc::{host, packet};
     let [state, ..] = cases()?;
@@ -667,7 +679,7 @@ fn rejected_wasm_hook_preserves_the_receipt_and_discards_application_state() -> 
     app.changes.set("bank", vec![1], vec![2]);
     app.changes.set("wasm", vec![3], vec![4]);
     app.touched.swaps.push(swap(7));
-    let ack = ReceiveAck::hook(hook_rejection("execution").context("nested wasm message"))?;
+    let ack = ReceiveAck::hook(result)?;
     app.finish(ack, &packet, &mut writes, &mut activity);
     assert_eq!(activity.swaps.len(), 1);
     assert_eq!(activity.swaps[0].pool, 5);
@@ -704,6 +716,7 @@ fn hook_rejection_is_distinct_from_replay_and_vm_failures() {
     ));
     for reason in [
         "contract execution failed: not enough output",
+        "rate limit exceeded: contract sudo failed",
         "missing state proof",
         "VM reply: trap",
     ] {

@@ -951,6 +951,9 @@ contract. A new recipient gets a base account. A successful hook must
 return no data. When execution or a reply returns an explicit contract
 error, replay discards the application's writes and swap activity, keeps
 the packet receipt and commits the ibc-hooks error acknowledgement.
+This includes a rate limiter refusing an outgoing transfer from the hook
+when the parent requested no error reply. A direct transaction keeps the
+rate limiter's own error code.
 A missing proof, unsupported response, VM trap or replay limit still
 stops execution.
 
