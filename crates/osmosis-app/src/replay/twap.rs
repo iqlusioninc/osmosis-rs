@@ -12,6 +12,8 @@ use crate::fixed::{BIG, DEC, Precision};
 use crate::pools::{Concentrated, Gamm};
 
 use super::{begin::timestamp, decode, read};
+mod pruning;
+pub(super) use pruning::end_block as prune;
 
 #[derive(Clone, Message)]
 struct Record {

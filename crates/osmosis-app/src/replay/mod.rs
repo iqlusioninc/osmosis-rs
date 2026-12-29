@@ -198,6 +198,7 @@ fn execute_inner(
     for prices in block_prices.into_values() {
         twap::update(store, &mut changes, &block.header, prices)?;
     }
+    changes.extend(twap::prune(&changes.overlay(store))?);
     // v33 x/poolmanager.AlloyedAssetCompositionUpdateRate.
     if block.header.height % 700 == 0 {
         #[cfg(feature = "wasm")]

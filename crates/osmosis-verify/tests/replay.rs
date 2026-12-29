@@ -31,6 +31,7 @@ impl Recording {
         self.proofs(include_str!("fixtures/validator-queues.json"))?
             .proofs(include_str!("fixtures/authz-queues.json"))?
             .proofs(include_str!("fixtures/epoch-queues.json"))?
+            .proofs(include_str!("fixtures/twap-prune.json"))?
             .proofs(include_str!("fixtures/validators-replay.json"))
     }
 
