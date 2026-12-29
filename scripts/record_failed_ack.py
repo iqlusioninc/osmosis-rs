@@ -53,6 +53,7 @@ def capture():
         ("acc", b"\x00"),
         ("transfer", b"\x01"), ("transfer", b"\x02" + trace),
         ("acc", b"\x01" + OWNER), ("wasm", b"\x02" + OWNER),
+        ("ibc", b"clientParams"),
         ("ibc", b"channelEnds/ports/transfer/channels/channel-208"),
         ("ibc", b"connections/connection-1453"),
         ("capability", b"index"),

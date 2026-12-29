@@ -24,23 +24,23 @@ panic = "warn"
 # Update Cosmos SDK dependencies and the Celestia adapter together.
 # Cargo treats SDK types from distinct git revisions as different types.
 [workspace.dependencies]
-cosmos-sdk-capability = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-coins = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-gas = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-comet = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-math = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-query = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-restore = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-signing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-slashing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-snapshots = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-store = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-ibc = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-json = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-wasmd = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-types = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
-cosmos-sdk-version = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "d1be3f971b7bf2647eb04ec3e8f7cb99f2e24cd2" }
+cosmos-sdk-capability = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-coins = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-gas = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-comet = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-math = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-proofs = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-query = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-restore = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-signing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-slashing = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-snapshots = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-store = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-ibc = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-json = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-wasmd = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-types = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
+cosmos-sdk-version = { git = "https://github.com/iqlusioninc/cosmos-sdk-rs", rev = "b6f559c064bd3c0c63102377abb4b84754ba9e6f" }
 # One revision supplies the RPC, proof and persistent store types.
 ctypes = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }
 light = { git = "https://github.com/celestiaorg/celestia-rs", rev = "72a72f81466eddf1e15832c422040ae2e82bb297" }

@@ -732,3 +732,82 @@ fn hook_rejection_is_distinct_from_replay_and_vm_failures() {
         Ok(ReceiveAck::Success(_))
     ));
 }
+
+#[test]
+fn previous_channel_upgrade_precedes_an_existing_receipt() -> Result<()> {
+    use cosmos_sdk_ibc::host;
+
+    let [state, ..] = cases()?;
+    let msg: MsgRecvPacket = state.message(relay::RECV)?;
+    let packet = msg.packet.as_ref().context("packet")?;
+    let id = &packet.destination_channel;
+    let start = format!("recvStartSequence/ports/transfer/channels/{id}").into_bytes();
+    let key = host::packet_receipt_key("transfer", id, packet.sequence);
+    let mut pending = Changes::default();
+    pending.set("ibc", key, vec![1]);
+    pending.set(
+        "ibc",
+        start.clone(),
+        (packet.sequence + 1).to_be_bytes().to_vec(),
+    );
+    let receive = |prior: &Changes| -> Result<_> {
+        let mut changes = Changes::default();
+        let result = relay::receive(
+            &prior.overlay(&state),
+            &state.header(),
+            &msg.signer,
+            msg.clone(),
+            &mut changes,
+        );
+        assert_eq!(changes.iter().count(), 0);
+        result
+    };
+    let error = receive(&pending)
+        .err()
+        .context("expected old channel packet error")?;
+    assert!(error.to_string().contains("previous channel upgrade"));
+    pending.set("ibc", start, packet.sequence.to_be_bytes().to_vec());
+    assert!(receive(&pending)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn relay_checks_the_client_type_in_active_parameters() -> Result<()> {
+    use celestia_proto::ibc::core::client::v1::Params;
+    use prost::Message as _;
+
+    let [state, ..] = cases()?;
+    let msg: MsgRecvPacket = state.message(relay::RECV)?;
+    let header = state.header();
+    let mut params = Changes::default();
+    let mut writes = Changes::default();
+    for allowed in ["06-solomachine", "07-Tendermint", " 07-tendermint "] {
+        let deny = Params {
+            allowed_clients: vec![allowed.into()],
+        };
+        params.set("ibc", b"clientParams".to_vec(), deny.encode_to_vec());
+        let result = relay::receive(
+            &params.overlay(&state),
+            &header,
+            &msg.signer,
+            msg.clone(),
+            &mut writes,
+        );
+        let error = result.err().context("accepted a disabled client type")?;
+        assert!(error.to_string().contains("unauthorized IBC client"));
+        assert_eq!(writes.iter().count(), 0);
+    }
+    let permit = Params {
+        allowed_clients: vec!["*".into()],
+    };
+    params.set("ibc", b"clientParams".to_vec(), permit.encode_to_vec());
+    let packet = relay::receive(
+        &params.overlay(&state),
+        &header,
+        &msg.signer,
+        msg.clone(),
+        &mut writes,
+    )?;
+    assert!(packet.is_some());
+    Ok(())
+}

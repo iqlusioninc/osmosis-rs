@@ -30,6 +30,20 @@ const CLIENT: &str = "/ibc.lightclients.tendermint.v1.ClientState";
 const CONSENSUS: &str = "/ibc.lightclients.tendermint.v1.ConsensusState";
 const STORE: &str = "ibc";
 
+// GetClientStatus checks the stored allowlist before consulting the
+// light client. This adapter supports the 07-tendermint module.
+fn authorize_tendermint(store: &impl Store) -> Result<()> {
+    use celestia_proto::ibc::core::client::v1::Params;
+    use cosmos_sdk_ibc::client::{PARAMS_KEY, is_allowed_client};
+
+    let params: Params = decode(&read(store, STORE, PARAMS_KEY)?)?;
+    ensure!(
+        is_allowed_client(&params.allowed_clients, "07-tendermint"),
+        "unauthorized IBC client type 07-tendermint"
+    );
+    Ok(())
+}
+
 fn wire_height(h: &Height) -> WireHeight {
     WireHeight::new(h.revision_number, h.revision_height)
 }
@@ -337,6 +351,7 @@ pub(super) fn apply(
     let mut wrapper: Any = decode(&read(store, STORE, &client_key)?)?;
     ensure!(wrapper.type_url == CLIENT, "wrong client state type");
     let mut client: Client = decode(&wrapper.value)?;
+    authorize_tendermint(store)?;
     let packet = ClientHeader::decode(update.message.value.as_slice())?;
     let prior = Consensus::load(
         store,

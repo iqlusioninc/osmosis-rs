@@ -536,6 +536,13 @@ height. At 79,256,564 the Columbus client advances from 5-31904924 to
 5-31904925 using validators from 5-31904920. Replay checks the timestamp
 at the tip as well as the trusted header in that case.
 
+Client updates and packet processing read the active IBC client
+parameters. They require an exact entry for 07-tendermint or the
+single wildcard. An absent parameter record stops replay. For a
+verified receive, the destination channel's upgrade boundary is checked
+before its packet receipt. An older packet stops replay even if it
+already has a receipt.
+
 A verified update can also fill a gap below the latest height. Replay
 checks both adjacent consensus states in the iteration index, including
 earlier updates in the same block. The new timestamp must fall strictly
@@ -1068,7 +1075,7 @@ The ATOM return test at 79,255,111 compares eight stored values or
 deletions with the archive. It substitutes
 small Wasm exports to check the authorization and reply messages. This
 fixture covers one leg of the transaction. A second test uses the
-shared SDK proof reader to verify 23 inputs and six resulting records against
+shared SDK proof reader to verify 24 inputs and six resulting records against
 the app hashes signed at 79,255,111 and 79,255,112. On each side it checks
 the two absent bank indices against the proven balance deletions or
 absences. Empty neighboring index values preclude direct ICS-23 proofs.
@@ -1174,14 +1181,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,274,001. The 4,671 transactions and block handlers produced
-280,681 writes across 19,000 consecutive blocks. Each commit matched the
+reached 79,275,001. The 4,835 transactions and block handlers produced
+292,237 writes across 20,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,274,001 all 39 reopened store roots matched proofs from a
+through 79,275,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 3000` with
 `https://rpc.lavenderfive.com/osmosis`. The final app hash was
-`7FDF6DB0A7A12C82142B606D48CD07EB192A7C7C1B5196CA70A24BF350AE7C0C`.
+`23D851ECE42BAF19C0588E0E4031D24D4A3F8DFA8BECEF0A88FC6DB61D81FFAA`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

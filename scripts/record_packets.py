@@ -43,12 +43,16 @@ def capture(height, block_hash, owner, channel, conn, client, proof_height, sequ
     ]
     inputs = [
         ("transfer", b"\x01"),
+        ("ibc", b"clientParams"),
         ("ibc", f"channelEnds/ports/transfer/channels/channel-{channel}".encode()),
         ("ibc", f"connections/connection-{conn}".encode()),
         ("capability", b"index"),
         ("capability", b"capability_index" + owner.to_bytes(8, "big")),
     ]
     receive = channel in (750, 169)
+    if receive:
+        start = f"recvStartSequence/ports/transfer/channels/channel-{channel}".encode()
+        inputs.append(("ibc", start))
     if channel == 750:
         inputs.append(("transfer", b"params"))
         inputs.append(("transfer", b"\x02" + hashlib.sha256(b"transfer/channel-750/uusdc").digest()))

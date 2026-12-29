@@ -19,6 +19,7 @@ def inputs():
     yield "tokenfactory", b"denoms|" + ATOM + b"|beforesendhook"
     yield "ibc", b"channelEnds/ports/transfer/channels/channel-0"
     yield "ibc", b"connections/connection-1"
+    yield "ibc", b"clientParams"
     yield "ibc", b"clients/07-tendermint-1/clientState"
     yield "ibc", b"clients/07-tendermint-1/consensusStates/4-34526408"
     yield "capability", b"index"
