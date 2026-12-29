@@ -86,21 +86,8 @@ impl Gamm {
             });
         }
         ensure!(price.is_positive(), "negative spot price");
-        // osmomath.SigFigRound uses eight decimal places with extra leading
-        // zeros below 0.1. Match its intermediate SDK banker's rounding.
-        let mut scaled = price;
-        let tenth: LegacyDec = "0.1".parse()?;
-        let mut factor = Int::from_u64(100_000_000);
-        for _ in 0..18 {
-            if scaled >= tenth {
-                break;
-            }
-            scaled = scaled.checked_mul_int64(10)?;
-            factor = factor.checked_mul_raw(10)?;
-        }
-        let rounded = scaled.checked_mul_int64(100_000_000)?.round_int()?;
         Ok(Observation {
-            price: rounded.to_legacy_dec().checked_quo_int(&factor)?,
+            price: crate::fixed::sig_fig_round(price, 8)?,
             error: None,
         })
     }

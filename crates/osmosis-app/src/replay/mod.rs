@@ -36,6 +36,8 @@ pub(crate) use rewards::withdraw::delegation_rewards;
 #[cfg(feature = "wasm")]
 pub(crate) use twap::arithmetic_to_now;
 mod tx;
+#[cfg(test)]
+mod valset_tests;
 mod votes;
 
 pub use votes::record_votes;
@@ -523,6 +525,16 @@ fn run_messages_after_epoch(
                         }
                         result => result?,
                     }
+                }
+                staking::delegate::preferences::SET
+                | staking::delegate::preferences::DELEGATE_SET => {
+                    staking::delegate::preferences::apply(
+                        &parent,
+                        header.height,
+                        tx,
+                        message,
+                        &mut writes,
+                    )?
                 }
                 staking::delegate::DELEGATE => staking::delegate::apply(
                     &parent,

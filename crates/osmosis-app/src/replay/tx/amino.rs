@@ -138,6 +138,9 @@ pub(super) fn sign_bytes(
                 })
             }
             crate::replay::ibc::TRANSFER => transfer(&entry.value)?,
+            delegate::preferences::SET | delegate::preferences::DELEGATE_SET => {
+                delegate::preferences::legacy(entry)?
+            }
             delegate::DELEGATE | delegate::REDELEGATE | delegate::UNDELEGATE | delegate::CANCEL => {
                 delegate::legacy(entry)?
             }
@@ -564,7 +567,7 @@ mod tests {
             );
             count += 1;
         }
-        assert_eq!(count, 20);
+        assert_eq!(count, 22);
         Ok(())
     }
 
