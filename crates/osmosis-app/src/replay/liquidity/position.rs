@@ -5,6 +5,7 @@
 mod accumulators;
 pub(in crate::replay) mod claim;
 pub(in crate::replay) mod create;
+mod locks;
 pub(in crate::replay) mod withdraw;
 
 use anyhow::{Context as _, Result, ensure};
@@ -82,25 +83,26 @@ pub(in crate::replay) fn legacy(bytes: &[u8]) -> Result<serde_json::Value> {
 }
 
 struct Keys {
+    released: Option<locks::Links>,
     position: Vec<u8>,
     owner: Vec<u8>,
     pool: Vec<u8>,
 }
 
 impl Keys {
-    fn unlocked(store: &impl Store, owner: &[u8], pool: u64, id: u64) -> Result<Self> {
-        ensure!(
-            store.get(STORE, format!("\x0d{id}").as_bytes())?.is_none(),
-            "locked position"
-        );
-        Ok(Self {
+    fn new(owner: &[u8], pool: u64, id: u64, released: Option<locks::Links>) -> Self {
+        Self {
+            released,
             position: format!("\x08{id}").into_bytes(),
             owner: format!("\x02|{}|{pool}|{id}", hex::encode(owner)).into_bytes(),
             pool: [&[9][..], &pool.to_be_bytes(), b"|", &id.to_be_bytes()].concat(),
-        })
+        }
     }
 
     fn remove(self, changes: &mut Changes) {
+        if let Some(links) = self.released {
+            links.remove(changes);
+        }
         for key in [self.position, self.owner, self.pool] {
             changes.remove(STORE, key);
         }
@@ -171,9 +173,11 @@ fn load(
     owner: &str,
     address: &[u8],
     id: u64,
+    now: Time,
 ) -> Result<(Position, Keys)> {
     let position = owned(store, owner, id)?;
-    let keys = Keys::unlocked(store, address, position.pool, id)?;
+    let released = locks::Links::released(store, id, now)?;
+    let keys = Keys::new(address, position.pool, id, released);
     ensure!(
         read(store, STORE, &keys.owner)? == [1],
         "missing position owner"
@@ -199,7 +203,8 @@ fn pool_record(store: &impl Store, position: &Position) -> Result<(Vec<u8>, Conc
 fn created(store: &impl Store, addr: &[u8], pool: u64, prior: u64) -> Result<(u64, Keys)> {
     let id: u64 = decode(&read(store, STORE, NEXT_ID)?)?;
     ensure!(id > prior && id < u64::MAX, "invalid next position ID");
-    let new = Keys::unlocked(store, addr, pool, id)?;
+    locks::check_new(store, id)?;
+    let new = Keys::new(addr, pool, id, None);
     for key in [&new.position, &new.pool, &new.owner] {
         ensure!(
             store.get(STORE, key)?.is_none(),
@@ -279,7 +284,7 @@ pub(in crate::replay) fn apply(
 ) -> Result<Vec<u8>> {
     let msg: Add = decode(bytes)?;
     ensure!(msg.sender == tx.sender, "liquidity signer mismatch");
-    let (position, prior) = load(store, &tx.sender, &tx.address, msg.id)?;
+    let (position, prior) = load(store, &tx.sender, &tx.address, msg.id, now)?;
     let (next, new) = created(store, &tx.address, position.pool, position.id)?;
     let (pool_key, pool) = pool_record(store, &position)?;
     let range = Range::active(&pool, position.lower, position.upper)?;
