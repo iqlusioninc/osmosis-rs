@@ -12,6 +12,8 @@ use super::balances;
 
 const ACTIVATION_HEIGHT: i64 = 75_640_600;
 const EXPIRY_SECONDS: i64 = 1_806_451_200;
+// Pinned by Osmosis v33 app/recoverylock/params.json.
+const RECOVERY: &str = "osmo1atuap9kfnt6y8ykvn3437e7j3z8qffh3gsqtcw";
 const LISTED: &str = include_str!("restrictions/listed.txt");
 const FROZEN: &str = include_str!("restrictions/frozen.txt");
 
@@ -26,11 +28,21 @@ fn accounts(cache: &'static Cached, text: &'static str) -> Result<&'static Addre
     Ok(set.as_ref().map_err(|e| *e)?)
 }
 
+pub(super) fn recovery_locked(height: i64, seconds: i64, owner: &[u8]) -> Result<bool> {
+    static TEMPORARY: Cached = OnceLock::new();
+    Ok(height >= ACTIVATION_HEIGHT
+        && seconds < EXPIRY_SECONDS
+        && accounts(&TEMPORARY, LISTED)?.contains(owner))
+}
+
+pub(super) fn is_recovery(address: &[u8]) -> Result<bool> {
+    Ok(address == balances::address(RECOVERY)?)
+}
+
 /// Apply to both the outer signer and the owner of an authorized action.
 /// The clock comes from the verified block, never from the local machine.
 pub(super) fn check_signer(header: &Header, sender: &[u8]) -> Result<()> {
     static PERMANENT: Cached = OnceLock::new();
-    static TEMPORARY: Cached = OnceLock::new();
     if header.height < ACTIVATION_HEIGHT {
         return Ok(());
     }
@@ -38,12 +50,10 @@ pub(super) fn check_signer(header: &Header, sender: &[u8]) -> Result<()> {
         !accounts(&PERMANENT, FROZEN)?.contains(sender),
         "frozen Osmosis signer"
     );
-    if header.time.seconds < EXPIRY_SECONDS {
-        ensure!(
-            !accounts(&TEMPORARY, LISTED)?.contains(sender),
-            "recovery lock transaction unsupported"
-        );
-    }
+    ensure!(
+        !recovery_locked(header.height, header.time.seconds, sender)?,
+        "recovery lock transaction unsupported"
+    );
     Ok(())
 }
 

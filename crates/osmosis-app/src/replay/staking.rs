@@ -70,7 +70,7 @@ pub(super) fn complete(
     changes: &mut Changes,
 ) -> Result<()> {
     let formatted = begin::timestamp(time)?;
-    validators::complete(store, formatted.as_bytes(), height, changes)?;
+    validators::complete(store, formatted.as_bytes(), time.seconds, height, changes)?;
     let now = unix_nanos(time.seconds, time.nanos);
     let mut remaining = MAX_RECORDS;
     // A redelegation can inherit a source validator's unbonding

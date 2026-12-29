@@ -17,11 +17,7 @@ use prost::Message;
 use super::{STORE, operator};
 use crate::replay::{amount, decode, read};
 
-fn consensus(val: &Validator) -> Result<ctypes::Validator> {
-    ensure!(
-        val.status == BondStatus::Bonded as i32 && !val.jailed,
-        "expected a bonded validator"
-    );
+pub(super) fn consensus_key(val: &Validator) -> Result<PubKey> {
     let key = val
         .consensus_pubkey
         .as_ref()
@@ -31,7 +27,15 @@ fn consensus(val: &Validator) -> Result<ctypes::Validator> {
         "unsupported consensus key"
     );
     let raw: Vec<u8> = decode(&key.value)?;
-    let key = PubKey::Ed25519(raw.as_slice().try_into()?);
+    Ok(PubKey::Ed25519(raw.as_slice().try_into()?))
+}
+
+fn consensus(val: &Validator) -> Result<ctypes::Validator> {
+    ensure!(
+        val.status == BondStatus::Bonded as i32 && !val.jailed,
+        "expected a bonded validator"
+    );
+    let key = consensus_key(val)?;
     let power = PowerReduction::default()
         .potential(&amount(val.tokens.as_bytes())?)
         .context("validator power overflow")?;
