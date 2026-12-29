@@ -5,6 +5,7 @@ mod delegation;
 #[cfg(feature = "wasm")]
 mod outgoing;
 mod payment;
+mod unjail;
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::auth::v1beta1::Params;
@@ -14,8 +15,11 @@ use cosmos_sdk_store::{auth, bank, length_prefixed, tokenfactory, wasmd};
 use osmosis_state::{Changes, OrderedStore, Store};
 
 use super::{
-    Any, Delivery, balances, decode, rewards::withdraw::WITHDRAW, send,
-    staking::delegate::DELEGATE, tx,
+    Any, Delivery, balances, decode,
+    rewards::withdraw::WITHDRAW,
+    send,
+    staking::delegate::{DELEGATE, unjail::UNJAIL},
+    tx,
 };
 
 const KV: GasConfig = GasConfig::kv();
@@ -38,7 +42,7 @@ pub(super) fn covers(
 ) -> Result<bool> {
     let [msg] = messages else { return Ok(false) };
     let supported = match msg.type_url.as_str() {
-        DELEGATE | WITHDRAW => return Ok(had_key && fee.pool.is_none()),
+        DELEGATE | WITHDRAW | UNJAIL => return Ok(had_key && fee.pool.is_none()),
         #[cfg(feature = "wasm")]
         super::ibc::TRANSFER => super::ibc::decode_transfer(&msg.value)?.token.is_some(),
         send::MSG_SEND => {
@@ -60,6 +64,10 @@ pub(super) fn covers(
 pub(super) struct Meter(TransactionGas);
 
 impl Meter {
+    pub(super) fn new(limit: u64) -> Self {
+        Self(TransactionGas::new(limit))
+    }
+
     pub(super) fn settle(
         mut self,
         store: &impl OrderedStore,
@@ -68,6 +76,7 @@ impl Meter {
         mut delivery: Delivery,
     ) -> Result<Delivery> {
         let charged = match tx.messages[0].type_url.as_str() {
+            UNJAIL => self.unjail(store, &delivery, tx),
             DELEGATE => self.delegate(store, &delivery.changes, tx, u64::try_from(height)?),
             WITHDRAW => {
                 self.direct_withdrawal(store, &delivery.changes, tx, u64::try_from(height)?)
@@ -260,7 +269,7 @@ impl Meter {
             memo_params,
             first_key,
         } = input;
-        let mut meter = Self(TransactionGas::new(u64::try_from(tx.gas_wanted)?));
+        let mut meter = Self::new(u64::try_from(tx.gas_wanted)?);
         let signed = &tx.address;
         let after = writes.overlay(store);
         let counter = wasmd::TX_COUNTER;

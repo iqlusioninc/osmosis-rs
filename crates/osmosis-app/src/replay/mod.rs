@@ -503,6 +503,18 @@ fn run_messages_after_epoch(
         let value = {
             let parent = changes.overlay(store);
             match message.type_url.as_str() {
+                staking::delegate::unjail::UNJAIL => {
+                    if let Some(err) = staking::delegate::unjail::apply(
+                        &parent,
+                        header.time,
+                        tx,
+                        &message.value,
+                        &mut writes,
+                    )? {
+                        return Ok(Delivery::failed(tx, err.code()));
+                    }
+                    Vec::new()
+                }
                 staking::delegate::CANCEL => {
                     staking::delegate::cancel(&parent, header, tx, &message.value, &mut writes)?
                 }

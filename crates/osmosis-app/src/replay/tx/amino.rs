@@ -168,6 +168,11 @@ pub(super) fn sign_bytes(
                     "value":{"amount":coins(&msg.amount)?,"depositor":msg.depositor}
                 })
             }
+            delegate::unjail::UNJAIL => {
+                let msg: celestia_proto::cosmos::slashing::v1beta1::MsgUnjail =
+                    decode(&entry.value)?;
+                json!({"type":"cosmos-sdk/MsgUnjail","value":{"address":msg.validator_addr}})
+            }
             crate::replay::rewards::withdraw::COMMISSION => {
                 let msg: MsgWithdrawValidatorCommission = decode(&entry.value)?;
                 json!({
@@ -540,6 +545,31 @@ mod tests {
         let changed = authenticate(&before, &header, &raw.encode_to_vec(), 1, &mut writes);
         assert!(changed.is_err_and(|e| e.to_string().contains("invalid legacy Amino signature")));
         assert_eq!(writes.iter().count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn unjail_uses_the_legacy_address_field() -> Result<()> {
+        use celestia_proto::cosmos::slashing::v1beta1::MsgUnjail;
+        let fixture: Value =
+            serde_json::from_str(include_str!("../staking/tests/rotation/unjail.json"))?;
+        let case = &fixture["Cases"][0];
+        let msg = MsgUnjail {
+            validator_addr: case["Address"]
+                .as_str()
+                .context("missing operator")?
+                .to_owned(),
+        };
+        let body = Body {
+            messages: vec![Any {
+                type_url: "/cosmos.slashing.v1beta1.MsgUnjail".into(),
+                value: msg.encode_to_vec(),
+            }],
+            ..Default::default()
+        };
+        let bytes = sign_bytes("osmosis-1", 1, 2, &body, &Fee::default())?;
+        let doc: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(doc["msgs"][0], case["Amino"]);
         Ok(())
     }
 
