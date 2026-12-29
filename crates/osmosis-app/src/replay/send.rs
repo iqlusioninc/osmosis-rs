@@ -23,7 +23,7 @@ fn enabled(store: &impl Store) -> Result<bool> {
     enabled_for(store, [DENOM])
 }
 
-fn enabled_for<'a>(
+pub(super) fn enabled_for<'a>(
     mut store: &impl Store,
     denoms: impl IntoIterator<Item = &'a str>,
 ) -> Result<bool> {

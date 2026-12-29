@@ -82,41 +82,52 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             let outgoing = transfer::Outgoing::resolve(&state, msg)?;
             self.events
                 .outbound(msg, outgoing.action, &outgoing.value)?;
-            let charge = self
-                .transfer_meter
-                .take()
-                .map(|meter| (meter, outgoing.value.clone(), outgoing.action));
-            transfer::send(
-                &state,
-                self.header,
-                sender,
-                outgoing,
-                |debits, limiter, body| {
-                    metered = charge
-                        .map(|(meter, value, action)| {
-                            meter.begin_transfer(&state, debits, msg, &value, action, limiter)
-                        })
-                        .transpose()?
-                        .map(crate::wasm::SudoGas::new);
-                    let (writes, response) = self
-                        .vm
-                        .rate_limit(
-                            &debits.overlay(&state),
-                            self.index,
-                            limiter,
-                            body,
-                            metered.as_mut(),
-                        )
-                        .map_err(rate_limit_error)
-                        .context("authorizing transfer with the rate limiter")?;
-                    ensure!(
-                        response.messages.is_empty(),
-                        "rate limiter submessages unsupported"
+            let mut charge = self.transfer_meter.take();
+            let action = outgoing.action;
+            let value = outgoing.value.clone();
+            transfer::send(&state, self.header, sender, outgoing, |hook| {
+                let transfer::SendHook::RateLimit {
+                    debits,
+                    limiter,
+                    body,
+                } = hook
+                else {
+                    if let Some(meter) = &mut charge {
+                        meter.begin_transfer(&state, msg, action)?;
+                    }
+                    return super::hooks::outbound(
+                        self.vm,
+                        self.index,
+                        &state,
+                        msg,
+                        action,
+                        &value,
+                        charge.as_mut(),
                     );
-                    self.events.call("sudo", limiter, &response)?;
-                    Ok(writes)
-                },
-            )?
+                };
+                metered = charge
+                    .take()
+                    .map(|meter| meter.begin_limit(&state, debits, msg, &value, action, limiter))
+                    .transpose()?
+                    .map(crate::wasm::SudoGas::new);
+                let (writes, response) = self
+                    .vm
+                    .rate_limit(
+                        &debits.overlay(&state),
+                        self.index,
+                        limiter,
+                        body,
+                        metered.as_mut(),
+                    )
+                    .map_err(rate_limit_error)
+                    .context("authorizing transfer with the rate limiter")?;
+                ensure!(
+                    response.messages.is_empty(),
+                    "rate limiter submessages unsupported"
+                );
+                self.events.call("sudo", limiter, &response)?;
+                Ok(writes)
+            })?
         };
         if let Some(gas) = metered
             && gas.complete

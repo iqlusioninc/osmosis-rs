@@ -196,9 +196,13 @@ fn debit(
     denom: &str,
     value: &Int,
     action: SendAction,
+    before: impl FnOnce() -> Result<Changes>,
 ) -> Result<Changes> {
-    crate::replay::send::check_transfer_denom(store, denom)?;
-    let mut delta = Changes::default();
+    ensure!(
+        crate::replay::send::enabled_for(store, [denom])?,
+        "bank sends disabled"
+    );
+    let mut delta = before()?;
     match action {
         SendAction::Burn => {
             let module = bank::module(PORT);
@@ -410,12 +414,23 @@ fn sender_and_memo(
 
 /// No writes escape until the configured rate limiter has accepted this
 /// exact transfer. It sees the updated balances and supply.
+// Both stages can enter the same Wasm runtime. Pass only the writes
+// visible to each stage, in the order the keepers execute them.
+pub(in crate::replay) enum SendHook<'a> {
+    BeforeSend,
+    RateLimit {
+        debits: &'a Changes,
+        limiter: &'a str,
+        body: &'a [u8],
+    },
+}
+
 pub(in crate::replay) fn send(
     store: &impl Store,
     header: &ctypes::Header,
     signer: &str,
     outgoing: Outgoing<'_>,
-    authorize: impl FnOnce(&Changes, &str, &[u8]) -> Result<Changes>,
+    mut run: impl FnMut(SendHook<'_>) -> Result<Changes>,
 ) -> Result<(Changes, Packet, SendRoute)> {
     let Outgoing {
         msg,
@@ -463,7 +478,9 @@ pub(in crate::replay) fn send(
     };
     super::validate_packet(&packet)?;
 
-    let mut delta = debit(store, &owner, &coin.denom, &value, action)?;
+    let mut delta = debit(store, &owner, &coin.denom, &value, action, || {
+        run(SendHook::BeforeSend)
+    })?;
 
     let limiter: String =
         serde_json::from_slice(&read(store, "params", b"rate-limited-ibc/contract")?)?;
@@ -472,7 +489,11 @@ pub(in crate::replay) fn send(
         // x/ibc-rate-limit authorizes the packet before the channel keeper
         // assigns a sequence or supplies the counterparty.
         let body = Limit::Send.message(&packet, &data)?;
-        let writes = authorize(&delta, &limiter, &body)?;
+        let writes = run(SendHook::RateLimit {
+            debits: &delta,
+            limiter: &limiter,
+            body: &body,
+        })?;
         delta.extend(writes);
     }
 

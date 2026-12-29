@@ -24,6 +24,19 @@ const MAX_EVENTS: usize = 1024;
 const MAX_ATTRIBUTES: usize = 8192;
 const MAX_BYTES: usize = 1 << 20;
 
+// Only a keeper validation error can be suppressed by a tracking
+// listener. Replay limits and malformed host responses remain fatal.
+#[derive(Debug)]
+pub(super) struct InvalidEvent(String);
+
+impl std::fmt::Display for InvalidEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InvalidEvent {}
+
 #[derive(Default)]
 pub(super) struct Events {
     active: bool,
@@ -134,36 +147,33 @@ impl Events {
         Ok(())
     }
 
-    fn contract_attributes(&mut self, ty: &str, contract: &str, attrs: &[Attribute]) -> Result<()> {
-        // Bound the borrowed list before the keeper normalizes it.
-        ensure!(
-            attrs.len() < MAX_ATTRIBUTES - self.attributes,
-            "too many reply attributes"
-        );
-        let fields = attrs.iter().map(|a| (a.key.as_str(), a.value.as_str()));
-        let normalized = keeper::contract_attributes(contract, fields)
-            .map_err(|err| anyhow::Error::msg(err.to_string()))?;
-        self.push(ty, normalized)
-    }
-
     pub(super) fn call(&mut self, kind: &str, contract: &str, response: &Response) -> Result<()> {
-        if !self.active {
-            return Ok(());
+        fn fields(attrs: &[Attribute]) -> impl Iterator<Item = (&str, &str)> {
+            attrs.iter().map(|a| (a.key.as_str(), a.value.as_str()))
         }
+
+        // Keep the input to the batch validator bounded, including private
+        // managers. push also enforces the cumulative limit of a reply.
         self.push(kind, [("_contract_address", contract)])?;
-        if !response.attributes.is_empty() {
-            self.contract_attributes("wasm", contract, &response.attributes)?;
+        ensure!(response.events.len() <= MAX_EVENTS, "too many reply events");
+        let mut remaining = MAX_ATTRIBUTES - self.attributes;
+        for attrs in std::iter::once(&response.attributes)
+            .chain(response.events.iter().map(|event| &event.attributes))
+        {
+            remaining = remaining
+                .checked_sub(attrs.len())
+                .context("too many reply attributes")?;
         }
-        for event in &response.events {
-            ensure!(
-                event.ty.trim().len() <= MAX_BYTES,
-                "unsupported Wasm event type"
-            );
-            let kind = keeper::custom_type(&event.ty)
-                .map_err(|err| anyhow::Error::msg(err.to_string()))?;
-            self.contract_attributes(&kind, contract, &event.attributes)?;
-        }
-        Ok(())
+        keeper::emit_response(
+            contract,
+            fields(&response.attributes),
+            response
+                .events
+                .iter()
+                .map(|event| (event.ty.as_str(), fields(&event.attributes))),
+            |err| anyhow::Error::new(InvalidEvent(err.to_string())),
+            |ty, attrs| self.push(ty, attrs),
+        )
     }
 
     pub(super) fn transfer(&mut self, from: &str, to: &str, coins: &str) -> Result<()> {

@@ -17,9 +17,49 @@ use cosmos_sdk_store::{bank, wasmd};
 use osmosis_state::{Changes, Store};
 
 impl Meter {
+    // A callback has its own meter, bounded by the transaction's remaining gas.
+    // Neither the per-call cap nor a failed callback replenishes the parent.
+    pub(in crate::replay) fn listener_limit(&self, cap: u64) -> u64 {
+        self.0.remaining().unwrap_or(cap).min(cap)
+    }
+
+    fn transfer_result<T>(&self, result: Result<T>) -> Result<T> {
+        if self.0.first_out_of_gas().is_some() {
+            return Err(crate::wasm::TransferOutOfGas(Some(self.0.consumed())).into());
+        }
+        result
+    }
+
+    pub(in crate::replay) fn listener(
+        &mut self,
+        store: &impl Store,
+        key: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
+        let result = self.get(store, cosmos_sdk_store::tokenfactory::STORE, key);
+        self.transfer_result(result)
+    }
+
+    pub(in crate::replay) fn charge_listener(&mut self, used: u64) -> Result<()> {
+        let result = self
+            .0
+            .consume(used, "track before send gas")
+            .map_err(|err| anyhow::anyhow!("listener gas: {err:?}"));
+        self.transfer_result(result)
+    }
+
+    pub(in crate::replay) fn begin_transfer(
+        &mut self,
+        store: &impl Store,
+        msg: &MsgTransfer,
+        action: SendAction,
+    ) -> Result<()> {
+        let result = self.before_bank(store, msg, action);
+        self.transfer_result(result)
+    }
+
     // Only enter after the debit is valid. A missing proof or malformed
     // amount remains a replay error, never a contract rejection.
-    pub(in crate::replay) fn begin_transfer(
+    pub(in crate::replay) fn begin_limit(
         mut self,
         store: &impl Store,
         debits: &Changes,
@@ -28,11 +68,8 @@ impl Meter {
         action: SendAction,
         limiter: &str,
     ) -> Result<TransactionGas> {
-        let result = self.before_sudo(store, debits, msg, value, action, limiter);
-        if self.0.first_out_of_gas().is_some() {
-            return Err(crate::wasm::TransferOutOfGas(Some(self.0.consumed())).into());
-        }
-        result?;
+        let result = self.after_bank(store, debits, msg, value, action, limiter);
+        self.transfer_result(result)?;
         Ok(self.0)
     }
 
@@ -44,10 +81,7 @@ impl Meter {
     ) -> Result<i64> {
         let mut meter = Self(gas);
         let result = meter.send_packet(store, packet, route);
-        if meter.0.first_out_of_gas().is_some() {
-            return Err(crate::wasm::TransferOutOfGas(Some(meter.0.consumed())).into());
-        }
-        result?;
+        meter.transfer_result(result)?;
         Ok(i64::try_from(meter.0.consumed())?)
     }
 
@@ -87,14 +121,11 @@ impl Meter {
         Ok(())
     }
 
-    fn before_sudo(
+    fn before_bank(
         &mut self,
         store: &impl Store,
-        debits: &Changes,
         msg: &MsgTransfer,
-        value: &Int,
         action: SendAction,
-        limiter: &str,
     ) -> Result<()> {
         let token = msg.token.as_ref().context("missing transfer token")?;
         let denom = &token.denom;
@@ -122,6 +153,24 @@ impl Meter {
             );
             self.read(store, "bank", &key)?;
         }
+        // SendCoinsFromAccountToModule resolves the receiving module first.
+        if matches!(action, SendAction::Burn) {
+            self.account(store, &balances::module(PORT_ID))?;
+        }
+        Ok(())
+    }
+
+    fn after_bank(
+        &mut self,
+        store: &impl Store,
+        debits: &Changes,
+        msg: &MsgTransfer,
+        value: &Int,
+        action: SendAction,
+        limiter: &str,
+    ) -> Result<()> {
+        let denom = &msg.token.as_ref().context("missing transfer token")?.denom;
+        let owner = balances::address(&msg.sender)?;
         let after = debits.overlay(store);
         match action {
             SendAction::Burn => self.burn_voucher(store, &after, &owner, denom, value)?,
@@ -139,7 +188,6 @@ impl Meter {
         denom: &str,
     ) -> Result<()> {
         ensure!(owner != address, "expected a user escrow transfer");
-        self.denom_hooks(store, denom)?;
         self.account(store, owner)?;
         self.denom_balance(store, after, owner, denom)?;
         self.denom_balance(store, after, address, denom)?;
@@ -160,8 +208,7 @@ impl Meter {
     ) -> Result<()> {
         let module = balances::module(PORT_ID);
         ensure!(owner != module, "expected a user voucher return");
-        self.account(store, &module)?;
-        self.denom_hooks(store, denom)?;
+
         self.account(store, owner)?;
 
         let mut credit = Changes::default();
@@ -185,6 +232,19 @@ impl Meter {
     fn limiter_setup(&mut self, store: &impl Store, limiter: &str) -> Result<()> {
         self.read(store, "params", b"rate-limited-ibc/contract")?;
         self.sudo_setup(store, limiter)
+    }
+
+    pub(in crate::replay) fn missing_contract(
+        mut self,
+        store: &impl Store,
+        addr: &[u8],
+    ) -> Result<u64> {
+        ensure!(
+            self.get(store, wasmd::STORE, &wasmd::contract_key(addr))?
+                .is_none(),
+            "expected missing contract"
+        );
+        Ok(self.0.consumed())
     }
 
     pub(in crate::replay) fn sudo_meter(
@@ -220,6 +280,29 @@ mod tests {
     use super::*;
     use celestia_proto::cosmos::base::v1beta1::Coin;
     use cosmos_sdk_store::auth;
+
+    // Each hook gets the smaller of the 500,000-gas cap and the
+    // parent's remaining budget. The next call includes the previous debit.
+    #[test]
+    fn before_send_meter_keeps_the_transaction_limit() -> Result<()> {
+        let mut gas = Meter::new(530_000);
+        assert_eq!(gas.listener_limit(500_000), 500_000);
+        gas.charge_listener(60_000)?;
+        assert_eq!(gas.listener_limit(500_000), 470_000);
+        gas.charge_listener(470_000)?;
+        assert_eq!(gas.listener_limit(500_000), 0);
+        let err = gas
+            .charge_listener(1)
+            .err()
+            .context("accepted child gas overrun")?;
+        assert_eq!(
+            err.downcast_ref::<crate::wasm::TransferOutOfGas>()
+                .context("missing transfer failure")?
+                .0,
+            Some(530_001)
+        );
+        Ok(())
+    }
 
     // Model the encoded lengths observed in the v33 keeper trace at
     // 79,270,125. Only the bank amounts and code ID need decoding here.
@@ -284,7 +367,9 @@ mod tests {
         let run = |msg: &MsgTransfer, pinned, limit| {
             let mut meter = Meter(TransactionGas::new(limit));
             assert!(meter.0.consume(75_046, "ante").is_ok());
-            meter.begin_transfer(
+            meter.begin_transfer(&Parent { pinned }, msg, SendAction::Burn)?;
+            meter.denom_hooks(&Parent { pinned }, &denom)?;
+            meter.begin_limit(
                 &Parent { pinned },
                 &debits,
                 msg,
@@ -356,7 +441,9 @@ mod tests {
         let run = |limit| {
             let mut meter = Meter(TransactionGas::new(limit));
             assert!(meter.0.consume(106_916, "ante").is_ok());
-            meter.begin_transfer(
+            meter.begin_transfer(&EscrowState, &msg, SendAction::Escrow(address))?;
+            meter.denom_hooks(&EscrowState, DENOM)?;
+            meter.begin_limit(
                 &EscrowState,
                 &debits,
                 &msg,

@@ -303,10 +303,18 @@ impl<'a> Runtime<'a> {
         host.smart = Some(&mut nested);
         // A VM error stops replay. A contract-level rejection is still a
         // completed call and must pay for the work it actually performed.
-        let (result, report) = run(&mut host, compiled.as_ref().clone(), limit, |instance| {
-            let result = call(instance);
-            Ok((result, instance.create_gas_report()))
-        })
+        // A local reservation can be larger or smaller than the SDK budget.
+        // Only exhaustion of the latter can establish transaction failure.
+        let allowance = vm_limit.map_or(limit, |budget| budget.min(limit));
+        let (result, report) = run(
+            &mut host,
+            compiled.as_ref().clone(),
+            allowance,
+            |instance| {
+                let result = call(instance);
+                Ok((result, instance.create_gas_report()))
+            },
+        )
         .with_context(|| format!("calling {contract}"))?;
         // The call and all nested queries have released this module.
         drop(compiled);
@@ -317,7 +325,8 @@ impl<'a> Runtime<'a> {
             unmetered_query,
             ..
         } = host;
-        self.budget.refund(limit, report.remaining)?;
+        self.budget
+            .refund(limit, limit - allowance + report.remaining)?;
         let mut outcome = (|| {
             if let Some(error) = failed {
                 if error.is::<super::TransferOutOfGas>()
@@ -326,6 +335,16 @@ impl<'a> Runtime<'a> {
                     settle(meter, budget, report.used_internally, 0)?;
                 }
                 return Err(error);
+            }
+            if result.is_err()
+                && report.remaining == 0
+                && let (Some(meter), Some(budget)) = (&mut storage_meter, vm_limit)
+                && allowance == budget
+            {
+                // consumeRuntimeGas runs before wasmd inspects the VM error.
+                // Both the instruction counter and a callback can exhaust
+                // the allowance. Only the gas report covers both paths.
+                settle(meter, budget, report.used_internally, 0)?;
             }
             let (value, bytes) = result?;
             if let (Some(meter), Some(budget)) = (&mut storage_meter, vm_limit) {

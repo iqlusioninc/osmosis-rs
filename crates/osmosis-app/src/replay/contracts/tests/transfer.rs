@@ -17,7 +17,7 @@ use super::super::{Dispatch, ibc};
 use super::{OUTPUT, Parent};
 use crate::{
     bank,
-    replay::ibc::transfer::{Outgoing, send},
+    replay::ibc::transfer::{Outgoing, SendHook, send},
     wasm::Runtime,
 };
 
@@ -90,7 +90,15 @@ fn rate_limiter_sees_the_burn_and_can_refuse_before_publication() -> Result<()> 
         &header(),
         SENDER,
         Outgoing::resolve(&state, &request()?)?,
-        |delta, addr, msg| {
+        |hook| {
+            let SendHook::RateLimit {
+                debits: delta,
+                limiter: addr,
+                body: msg,
+            } = hook
+            else {
+                return Ok(Changes::default());
+            };
             assert_eq!(addr, LIMITER);
             assert_eq!(
                 delta.get(&state, "bank", &[&[0][..], OUTPUT.as_bytes()].concat())?,
@@ -138,7 +146,7 @@ fn height_only_transfer_commits_sorted_data_and_no_callback() -> Result<()> {
             &header(),
             SENDER,
             Outgoing::resolve(&state, &msg)?,
-            |_, _, _| {
+            |_| {
                 invoked = true;
                 Ok(Changes::default())
             },
@@ -156,7 +164,15 @@ fn height_only_transfer_commits_sorted_data_and_no_callback() -> Result<()> {
         &header(),
         SENDER,
         Outgoing::resolve(&state, &msg)?,
-        |_, addr, body| {
+        |hook| {
+            let SendHook::RateLimit {
+                limiter: addr,
+                body,
+                ..
+            } = hook
+            else {
+                return Ok(Changes::default());
+            };
             invoked = true;
             assert_eq!(addr, LIMITER);
             let value: Value = serde_json::from_slice(body)?;
@@ -192,7 +208,7 @@ fn bad_transfers_fail_before_the_limiter() -> Result<()> {
             &header(),
             SENDER,
             Outgoing::resolve(&pending.overlay(&recorded.parent), &msg)?,
-            |_, _, _| {
+            |_| {
                 invoked = true;
                 Ok(Changes::default())
             },
@@ -464,6 +480,7 @@ fn refused_native_transfer_stages_escrow_and_emits_a_bank_send() -> Result<()> {
         balance(&bank::address(SENDER)?)?,
         b"4299408".to_vec(),
     );
+    pending.remove("wasm", b"listener".to_vec());
     pending.remove("bank", balance(&escrow)?);
     pending.remove("bank", layout::denom_key(layout::SEND_ENABLED, b"uosmo"));
     pending.remove(
@@ -495,7 +512,18 @@ fn refused_native_transfer_stages_escrow_and_emits_a_bank_send() -> Result<()> {
             .iter()
             .any(|a| a.key == "recipient" && a.value == dest)
     );
-    let result = send(&state, &header(), SENDER, plan, |delta, addr, body| {
+    let result = send(&state, &header(), SENDER, plan, |hook| {
+        let SendHook::RateLimit {
+            debits: delta,
+            limiter: addr,
+            body,
+        } = hook
+        else {
+            let mut callback = Changes::default();
+            callback.set("wasm", b"listener".to_vec(), vec![1]);
+            return Ok(callback);
+        };
+        assert_eq!(delta.get(&state, "wasm", b"listener")?, Some(vec![1]));
         assert_eq!(addr, LIMITER);
         let message: Value = serde_json::from_slice(body)?;
         assert_eq!(message["send_packet"]["packet"]["data"]["denom"], "uosmo");
@@ -517,6 +545,7 @@ fn refused_native_transfer_stages_escrow_and_emits_a_bank_send() -> Result<()> {
     let err = result.err().context("expected limiter rejection")?;
     assert_eq!(err.to_string(), "rate limited");
     assert!(state.get("transfer", &total)?.is_none());
+    assert!(state.get("wasm", b"listener")?.is_none());
     assert_eq!(
         bank::balance(&state, SENDER, "uosmo")?.to_string(),
         "4299408"
