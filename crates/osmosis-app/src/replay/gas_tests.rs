@@ -39,6 +39,7 @@ fn check(fixture: &str, height: i64, hash: &str, code: u32, used: i64) -> Result
         &ante.overlay(&parent),
         &block.block().header,
         &admitted,
+        &[],
         #[cfg(feature = "wasm")]
         None,
         #[cfg(feature = "wasm")]
@@ -200,6 +201,7 @@ fn delegation_gas_for_new_stake_and_a_slash_in_the_starting_period() -> Result<(
         },
         &block.block().header,
         &admitted,
+        &[],
         #[cfg(feature = "wasm")]
         None,
         #[cfg(feature = "wasm")]
@@ -217,6 +219,7 @@ fn delegation_gas_for_new_stake_and_a_slash_in_the_starting_period() -> Result<(
         &ante.overlay(&parent),
         &block.block().header,
         &admitted,
+        &[],
         #[cfg(feature = "wasm")]
         None,
         #[cfg(feature = "wasm")]
@@ -293,6 +296,7 @@ fn delegation_gas_with_a_jailed_validator() -> Result<()> {
         &input.overlay(&parent),
         &block.block().header,
         &admitted,
+        &[],
         #[cfg(feature = "wasm")]
         None,
         #[cfg(feature = "wasm")]

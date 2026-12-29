@@ -112,3 +112,5 @@ fn mismatched_or_missing_epoch_records_stop_execution() -> Result<()> {
     }
     Ok(())
 }
+
+mod daily;

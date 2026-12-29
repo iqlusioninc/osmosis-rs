@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result, ensure};
 use osmosis_state::OrderedStore;
 
 use crate::concentrated::max_input_for_ticks;
-use crate::fees::{Int, TakerFee};
+use crate::fees::{Int, QuoteFees};
 use crate::pools::{self, Estimate, Hop, Kind, NoQuote};
 
 const INITIAL: u64 = 16_384;
@@ -52,8 +52,14 @@ pub fn search(
     let base = &hops.last().context("empty protocol route")?.token_out;
     let price = |n: u64| -> Result<Candidate> {
         let input = step.checked_mul(&Int::from_u64(n))?;
-        let quotes =
-            pools::route_with_fee(store, base, hops, &input, Kind::ExactIn, TakerFee::Protocol)?;
+        let quotes = pools::route_with_fee(
+            store,
+            base,
+            hops,
+            &input,
+            Kind::ExactIn,
+            QuoteFees::Protocol,
+        )?;
         let output = quotes.last().context("missing last quote")?.output();
         let profit = output.checked_sub(&input)?;
         Ok(Candidate {

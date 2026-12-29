@@ -2,6 +2,7 @@
 //! liquidity before each tick. Uptime uses the pool before the entire swap.
 
 mod incentives;
+pub(super) use incentives::Emission;
 pub(super) mod position;
 #[cfg(test)]
 mod tests;

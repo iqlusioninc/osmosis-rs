@@ -172,7 +172,7 @@ mod tests {
     fn only_protocol_estimates_can_stop_at_the_price_limit() -> Result<()> {
         use crate::{
             concentrated::{Kind, quote_with_fee},
-            fees::{Int, TakerFee},
+            fees::{Int, QuoteFees},
         };
         let price = |fee| {
             quote_with_fee(
@@ -185,12 +185,12 @@ mod tests {
                 fee,
             )
         };
-        let partial = price(TakerFee::Protocol)?;
+        let partial = price(QuoteFees::Protocol)?;
         assert_eq!(partial.input.gross, Int::from_u64(99_999_900));
         assert_eq!(partial.output, Int::from_u64(99));
         assert_eq!(partial.ticks_crossed, 1);
         assert!(
-            price(TakerFee::Charge)
+            price(QuoteFees::Charge)
                 .err()
                 .context("partial user fill")?
                 .to_string()

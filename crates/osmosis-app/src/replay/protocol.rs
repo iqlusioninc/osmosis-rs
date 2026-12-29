@@ -14,10 +14,22 @@ use osmosis_state::{Changes, OrderedStore};
 use prost::Message;
 
 use super::{read, swaps::read_u64, twap::Prices};
-use crate::fees::{Int, TakerFee};
+use crate::fees::{Int, QuoteFees};
 use crate::pools::{self, Estimate, Hop, Kind};
 use crate::protorev::{self, Search};
 use routes::Config;
+use routes::lookup;
+
+pub(super) fn pair(
+    store: &impl osmosis_state::Store,
+    first: &str,
+    second: &str,
+) -> Result<Option<u64>> {
+    match lookup(store, first, second)? {
+        Some(id) => Ok(Some(id)),
+        None => lookup(store, second, first),
+    }
+}
 
 const STORE: &str = "protorev";
 const OSMO: &str = "uosmo";
@@ -25,6 +37,9 @@ const OSMO: &str = "uosmo";
 // in one post-handler. Unsupported transactions stop the entire replay.
 const MAX_ROUTES: usize = 256;
 const MAX_SWAPS: usize = 128;
+// Daily conversion has its own work bound. Keep the individual transaction
+// limit unchanged and share the keeper's search budget across both lists.
+pub(super) const MAX_EPOCH_SWAPS: usize = 4096;
 
 #[derive(Clone, Message)]
 pub(super) struct Swap {
@@ -80,7 +95,7 @@ fn comparison_value(store: &impl OrderedStore, base: &str, profit: &Int) -> Resu
         &[hop],
         profit,
         Kind::ExactIn,
-        TakerFee::Protocol,
+        QuoteFees::Protocol,
     ) {
         Err(error) if error.is::<crate::pools::NoQuote>() => return Ok(None),
         result => result?,
@@ -139,9 +154,14 @@ fn best_route(
     Ok(best)
 }
 
+pub(super) fn daily_bases(store: &impl osmosis_state::Store) -> Result<Vec<String>> {
+    Config::load(store)?.daily_bases()
+}
+
 pub(super) fn run(
     store: &impl OrderedStore,
     header: &ctypes::Header,
+    epoch: &[Swap],
     swaps: &[Swap],
     prices: &mut BTreeMap<u64, Prices>,
 ) -> Result<Changes> {
@@ -158,6 +178,7 @@ pub(super) fn run(
         changes.set(STORE, vec![13, 13], 0u64.to_be_bytes().to_vec());
         changes.set(STORE, vec![14, 14], height.to_be_bytes().to_vec());
     }
+    ensure!(epoch.len() <= MAX_EPOCH_SWAPS, "too many epoch swap hooks");
     ensure!(swaps.len() <= MAX_SWAPS, "too many protocol swap hooks");
     let spent = if last == height {
         read_u64(store, STORE, &[13, 13])?
@@ -177,7 +198,7 @@ pub(super) fn run(
     };
     let config = Config::load(store)?;
     let mut updated = BTreeMap::new();
-    for swap in swaps {
+    for swap in epoch.iter().chain(swaps) {
         if budget.remaining == 0 {
             break;
         }

@@ -138,22 +138,30 @@ fn execute_inner(
         "evidence handling unsupported"
     );
     let mut changes = Changes::default();
-    epochs::advance(
+    let mut epoch = swaps::Activity::default();
+    epochs::run(
         store,
         block.header.time,
         block.header.height,
         &mut changes,
-        |id, number, _| anyhow::bail!("unsupported {id} epoch end {number}"),
+        &mut epoch,
     )?;
     begin::apply(store, block, &mut changes)?;
-    rewards::allocate(store, &mut changes, block.header.height, previous)?;
+    let mut allocation = Changes::default();
+    rewards::allocate(
+        &changes.overlay(store),
+        &mut allocation,
+        block.header.height,
+        previous,
+    )?;
+    changes.extend(allocation);
     changes.extend(record_votes(store, block, previous)?);
     #[cfg(feature = "wasm")]
     let mut vm = dir
         .map(|path| crate::wasm::Runtime::new(path, &block.header))
         .transpose()?;
     let mut receipts = Vec::new();
-    let mut block_prices = std::collections::BTreeMap::new();
+    let mut block_prices = epoch.prices;
     for index in 0..block.data.txs.len() {
         let mut ante = Changes::default();
         let admission = tx::authenticate_at(
@@ -169,6 +177,7 @@ fn execute_inner(
             &changes.overlay(store),
             &block.header,
             &admission,
+            &epoch.swaps,
             #[cfg(feature = "wasm")]
             vm.as_mut(),
             #[cfg(feature = "wasm")]
@@ -187,6 +196,11 @@ fn execute_inner(
         } else {
             delivered
         };
+        // BaseApp commits the post-handler cache only after a successful
+        // transaction. Until then the earlier epoch hooks remain pending.
+        if delivered.receipt.code == 0 {
+            epoch.swaps.clear();
+        }
         changes.extend(delivered.changes);
         block_prices.extend(delivered.touched.prices);
         receipts.push(delivered.receipt);
@@ -333,13 +347,15 @@ fn run_admitted(
     store: &impl OrderedStore,
     header: &ctypes::Header,
     admitted: &tx::Admission,
+    epoch: &[protocol::Swap],
     #[cfg(feature = "wasm")] vm: Option<&mut crate::wasm::Runtime<'_>>,
     #[cfg(feature = "wasm")] index: u32,
 ) -> Result<Delivery> {
-    let delivery = run_messages(
+    let delivery = run_messages_after_epoch(
         store,
         header,
         &admitted.tx,
+        epoch,
         #[cfg(feature = "wasm")]
         vm,
         #[cfg(feature = "wasm")]
@@ -353,10 +369,31 @@ fn run_admitted(
     }
 }
 
+#[cfg(test)]
 fn run_messages(
     store: &impl OrderedStore,
     header: &ctypes::Header,
     tx: &tx::Authenticated,
+    #[cfg(feature = "wasm")] vm: Option<&mut crate::wasm::Runtime<'_>>,
+    #[cfg(feature = "wasm")] index: u32,
+) -> Result<Delivery> {
+    run_messages_after_epoch(
+        store,
+        header,
+        tx,
+        &[],
+        #[cfg(feature = "wasm")]
+        vm,
+        #[cfg(feature = "wasm")]
+        index,
+    )
+}
+
+fn run_messages_after_epoch(
+    store: &impl OrderedStore,
+    header: &ctypes::Header,
+    tx: &tx::Authenticated,
+    epoch: &[protocol::Swap],
     #[cfg(feature = "wasm")] mut vm: Option<&mut crate::wasm::Runtime<'_>>,
     #[cfg(feature = "wasm")] index: u32,
 ) -> Result<Delivery> {
@@ -561,9 +598,15 @@ fn run_messages(
             value,
         });
     }
-    if !touched.swaps.is_empty() {
+    if !epoch.is_empty() || !touched.swaps.is_empty() {
         let swaps = std::mem::take(&mut touched.swaps);
-        let post = protocol::run(&changes.overlay(store), header, &swaps, &mut touched.prices)?;
+        let post = protocol::run(
+            &changes.overlay(store),
+            header,
+            epoch,
+            &swaps,
+            &mut touched.prices,
+        )?;
         changes.extend(post);
     }
     // Each response keeps the message's type URL prefix and wire order.

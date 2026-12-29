@@ -12,20 +12,10 @@ pub(super) use uptime::incentives_for_position;
 use super::super::{
     Accumulator, Changes, Concentrated, Growth, Int, OrderedStore, STORE, Store, Tick, Time, age,
     decimal, decode, encode,
-    incentives::{self, UPTIMES},
+    incentives::{self, DURATIONS, UPTIMES},
     parse, tick_key, time,
 };
 use super::{LegacyDec, Position, balances, read};
-
-const SECOND: i64 = 1_000_000_000;
-const DURATIONS: [i64; UPTIMES] = [
-    1,
-    60 * SECOND,
-    3_600 * SECOND,
-    86_400 * SECOND,
-    7 * 86_400 * SECOND,
-    14 * 86_400 * SECOND,
-];
 
 #[derive(Clone, Message)]
 struct Record {

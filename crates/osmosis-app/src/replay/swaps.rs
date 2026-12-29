@@ -828,6 +828,20 @@ struct Volume {
     coins: Vec<Coin>,
 }
 
+pub(super) fn osmo_volume(store: &impl Store, id: u64) -> Result<Int> {
+    let Some(raw) = store.get("poolmanager", format!("\x03|{id}|").as_bytes())? else {
+        return Ok(Int::zero());
+    };
+    let volume: Volume = decode(&raw)?;
+    volume
+        .coins
+        .iter()
+        .find(|coin| coin.denom == "uosmo")
+        .map(|coin| amount(&coin.amount))
+        .transpose()
+        .map(|n| n.unwrap_or_else(Int::zero))
+}
+
 pub(super) fn update_volume(
     store: &impl Store,
     changes: &mut Changes,

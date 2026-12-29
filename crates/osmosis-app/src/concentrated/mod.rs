@@ -309,7 +309,7 @@ pub fn quote(
         token_out,
         amount,
         kind,
-        fees::TakerFee::Charge,
+        fees::QuoteFees::Charge,
     )
 }
 
@@ -320,11 +320,14 @@ pub(crate) fn quote_with_fee(
     token_out: &str,
     amount: &Int,
     kind: Kind,
-    fee: fees::TakerFee,
+    fee: fees::QuoteFees,
 ) -> Result<Quote> {
     ensure!(pool_id > 0, "pool ID must be positive");
     ensure!(amount.is_positive(), "amount must be positive");
-    let pool = pools::concentrated(store, pool_id)?;
+    let mut pool = pools::concentrated(store, pool_id)?;
+    if matches!(fee, fees::QuoteFees::IncentiveProbe) {
+        pool.spread_factor = "0".into();
+    }
     let direction = if token_in == pool.token0 && token_out == pool.token1 {
         Direction::Decreasing
     } else if token_in == pool.token1 && token_out == pool.token0 {
@@ -347,7 +350,10 @@ pub(crate) fn quote_with_fee(
             // request, but settlement checks the amount actually consumed.
             let input = if swap.remaining > BigUint::one() {
                 ensure!(
-                    matches!(fee, fees::TakerFee::Protocol),
+                    matches!(
+                        fee,
+                        fees::QuoteFees::Protocol | fees::QuoteFees::IncentiveProbe
+                    ),
                     "reached the price limit before filling the order"
                 );
                 let spent = units(&input.net)? - &swap.remaining;

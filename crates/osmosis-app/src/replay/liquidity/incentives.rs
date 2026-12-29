@@ -14,6 +14,75 @@ use super::{
 pub(super) const UPTIMES: usize = 6;
 const MAX_RECORDS: usize = 64;
 
+const SECOND: i64 = 1_000_000_000;
+pub(super) const DURATIONS: [i64; UPTIMES] = [
+    1,
+    60 * SECOND,
+    3_600 * SECOND,
+    86_400 * SECOND,
+    7 * 86_400 * SECOND,
+    14 * 86_400 * SECOND,
+];
+
+pub(in crate::replay) struct Emission<'a> {
+    pub pool: u64,
+    pub time: Time,
+    pub uptime: i64,
+    pub rate: LegacyDec,
+    pub denom: &'a str,
+    pub value: &'a Int,
+}
+
+impl Emission<'_> {
+    pub(in crate::replay) fn create(
+        self,
+        store: &impl OrderedStore,
+        changes: &mut Changes,
+    ) -> Result<()> {
+        use crate::replay::{read, send};
+        use crate::{bank, pools};
+        use anyhow::Context as _;
+        let slot = DURATIONS
+            .iter()
+            .position(|&ns| ns == self.uptime)
+            .context("invalid incentive uptime")?;
+        let key = format!("\x03{}", self.pool).into_bytes();
+        let mut pool = pools::concentrated(store, self.pool)?;
+        ensure!(
+            pool.encode_to_vec() == read(store, STORE, &key)?,
+            "unsupported CL record"
+        );
+        let before = pool.last_liquidity_update.clone();
+        super::advance_uptimes(store, changes, &mut pool, self.time)?;
+        if pool.last_liquidity_update != before {
+            changes.set(STORE, key, pool.encode_to_vec());
+        }
+        let id = u64::decode(read(store, STORE, &[18])?.as_slice())?;
+        let next = id.checked_add(1).context("incentive record ID overflow")?;
+        changes.set(STORE, vec![18], next.encode_to_vec());
+        let body = Record {
+            remaining: RawCoin {
+                denom: self.denom.to_owned(),
+                amount: LegacyDec::from_int(self.value).as_scaled().to_string(),
+            },
+            rate: self.rate.marshal(),
+            start: self.time.to_proto().encode_to_vec(),
+        };
+        let key = format!("\x04|{}|{slot}|{id}|", self.pool).into_bytes();
+        changes.set(STORE, key, body.encode_to_vec());
+        send::check_hook_for(store, self.denom)?;
+        bank::transfer(
+            store,
+            changes,
+            &bank::module("incentives"),
+            &bank::address(&pool.incentives_address)?,
+            self.denom,
+            self.value,
+        )?;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Message)]
 struct Record {
     #[prost(message, required, tag = "1")]
