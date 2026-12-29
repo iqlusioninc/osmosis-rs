@@ -873,6 +873,15 @@ Direct contract calls can fund a pool whose module name and unsigned
 base account both match the contract address. The module must have
 no permissions and the Wasm contract must have a nonzero code ID.
 This exception applies only to the attached payment.
+
+For a direct execution with one attached coin, replay checks the sender's
+remaining balance after fees. At height 79,267,888 the fee left too little
+for the payment. The signed result has SDK code 5 and the fee, sequence
+and Wasm transaction counter writes survive. A missing balance,
+policy or contract proof stops replay.
+The sender and collector balances and both account writes are checked
+against the next signed state.
+
 In block 79,259,256 the hook's swap paid 819,195,715 uosmo to a new base
 account numbered 4,735,540. Replay checked all 15 transaction results and
 302 writes against the next signed header.
@@ -1319,6 +1328,19 @@ for general queries or for continuing along the chain.
 cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb \
   --example record_parent -- osmosis-state > parent.json
 cmp parent.json crates/osmosis-verify/tests/fixtures/parent-79255001.json
+```
+
+The payment at 79,267,888 uses the default bank send policy. Its absent
+override has a neighbor with an empty value. The offline test checks
+this one lookup with a native IAVL trace bound to the signed bank root.
+Refresh both recordings using the historical RPC and a trusted local
+database retaining the parent.
+
+```sh
+python3 scripts/record_attached_funds.py HTTPS_RPC_URL
+cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb \
+  --example record_parent -- osmosis-state --uosmo-send 79267887 > bank-79267887.json
+cmp bank-79267887.json crates/osmosis-verify/tests/fixtures/bank-79267887.json
 ```
 
 At two other parents, the first queued authorization has an empty

@@ -49,6 +49,9 @@ serde_json.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+cosmos-sdk-query.workspace = true
+iavl.workspace = true
+kvdb.workspace = true
 osmosis-verify.workspace = true
 tempfile.workspace = true
 wat.workspace = true

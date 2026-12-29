@@ -4,6 +4,7 @@
 
 mod community;
 mod crossing;
+mod funds;
 mod pool;
 mod replies;
 mod transfer;

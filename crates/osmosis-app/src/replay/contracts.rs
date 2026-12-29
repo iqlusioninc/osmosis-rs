@@ -31,6 +31,17 @@ const MAX_DEPTH: usize = 8;
 const MAX_MESSAGES: usize = 64;
 const MAX_FUNDS: usize = 32;
 
+// This marker applies only to the bank debit before a top-level
+// execution. A nested call may have a reply or hook of its own.
+#[derive(Debug)]
+pub(super) struct UnpaidAttachedFunds;
+
+impl std::fmt::Display for UnpaidAttachedFunds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("insufficient funds attached to execution")
+    }
+}
+
 /// Errors the application reported after dispatch. An incoming hook
 /// converts a rejection to its own error acknowledgement. A direct
 /// execution instead returns the originating module's code.
@@ -233,8 +244,19 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         depth: usize,
     ) -> Result<Vec<u8>> {
         let _: serde_json::Value = serde_json::from_slice(msg).context("invalid contract JSON")?;
-        if !funds.is_empty() {
-            self.attach_funds(sender, contract, &funds)?;
+        if !funds.is_empty()
+            && let Err(error) = self.attach_funds(sender, contract, &funds)
+        {
+            if depth == 0
+                && let [coin] = funds.as_slice()
+                && error.is::<balances::InsufficientBalance>()
+            {
+                // wasmd checks send policy before transferring funds. Require
+                // that policy even when the balance alone shows a shortfall.
+                send::check_transfer_denom(&self.changes.overlay(self.store), &coin.denom)?;
+                return Err(error).context(UnpaidAttachedFunds);
+            }
+            return Err(error);
         }
         self.call(
             contract,
