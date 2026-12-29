@@ -357,6 +357,17 @@ offset and computes its release time. EndBlock updates the power index,
 validator set and staking pools. Replay stops before applying a nonzero
 downtime penalty or scanning more than 1,024 chunks for one validator.
 
+The BeginBlock evidence hook processes duplicate votes and light client
+attacks reported by the finalized block. It checks the age and signing
+record, charges outstanding unbondings and redelegations in keeper order,
+then updates the validator, pool balances, distribution records and
+tombstone. A second report in the same block sees the first result.
+Historical records include the post-penalty shares and tokens even when
+the destination of a redelegation stays active. The next block uses
+the signed validator set to recover the earlier voting power.
+Replay limits each staking index scan to 8,192 records, with at most
+64 KiB and 256 entries per unbonding or redelegation.
+
 Before transactions, replay checks the first authorization expiry and
 deletes each expired queue entry and its message authorizations. Grants
 expiring exactly at block time remain queued until the next block with
@@ -465,7 +476,9 @@ to reproduce six vote-window cases and their pre-EndBlock staking history in
 `staking/tests/rotation/downtime.json`. The `unjail` argument records eleven
 `MsgUnjail` cases in `staking/tests/rotation/unjail.json`. These compare
 the Amino message, handler gas, ABCI code, end-block writes and staking
-pool balances.
+pool balances. The `evidence` argument records 18 BeginBlock cases in
+`staking/tests/rotation/evidence.json`. The comparison covers writes
+before and after validator selection and the historical validator rows.
 
 Replay verifies that the signer controls the validator and applies the
 SDK self-delegation and signing rules at the block timestamp. Once an
@@ -1297,14 +1310,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,283,001. The 5,897 transactions and block handlers produced
-379,390 writes across 28,000 consecutive blocks. Each commit matched the
+reached 79,284,001. The 6,230 transactions and block handlers produced
+394,544 writes across 29,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,283,001 all 39 reopened store roots matched proofs from a
+through 79,284,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`D309246E0BDCDB96EF09BCCF5F0A2EB394D6115FF3C8042BF7B2EDA6190BED6C`.
+`7D985F7425E3C00D60DA633D19C429B6209DDC345B756687BA15299DAFFBC140`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -1472,7 +1485,8 @@ Each invocation reserves up to 140 billion VM gas and returns unused gas to a sh
 4.48 trillion VM gas budget. Replay also caps host traffic at 64 MiB
 per block. These local limits do not determine the on-chain gas charge.
 
-Processing evidence remains outside this subset. An unsupported block
+Replay uses evidence from signed finalized blocks. Independent consensus
+validation of proposed evidence remains outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
 response bytes and gas wanted with authenticated transaction results.
 Each replay JSON line includes `metered_txs`, the number of transactions

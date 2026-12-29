@@ -5,6 +5,7 @@
 // "unjail" for the slashing message, its gas and validator selection.
 // Use "edits" for validator descriptions, commissions and self-bond limits.
 // Use "creations" for validator creation, bank and distribution hooks.
+// Use "evidence" for the x/evidence BeginBlock and staking updates.
 package main
 
 import (
@@ -22,6 +23,9 @@ import (
 	"cosmossdk.io/log"
 	"cosmossdk.io/math"
 	store "cosmossdk.io/store/types"
+	evidencekeeper "cosmossdk.io/x/evidence/keeper"
+	evidencetypes "cosmossdk.io/x/evidence/types"
+	abci "github.com/cometbft/cometbft/abci/types"
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	"github.com/cosmos/cosmos-sdk/codec"
 	addr "github.com/cosmos/cosmos-sdk/codec/address"
@@ -125,8 +129,8 @@ func main() {
 	cfg.SetBech32PrefixForAccount("osmo", "osmopub")
 	cfg.SetBech32PrefixForValidator("osmovaloper", "osmovaloperpub")
 	cfg.SetBech32PrefixForConsensusNode("osmovalcons", "osmovalconspub")
-	if len(os.Args) == 2 && os.Args[1] == "creations" {
-		creations()
+	if len(os.Args) == 2 && (os.Args[1] == "creations" || os.Args[1] == "evidence") {
+		creations(os.Args[1] == "evidence")
 		return
 	}
 	keys := store.NewKVStoreKeys("staking", "slashing")
@@ -250,6 +254,20 @@ type downtimeFixture struct {
 	Cases  []downtimeCase
 }
 
+func trackedValidators(branch sdk.Context, k *keeper.Keeper) []string {
+	historyCtx, _ := branch.CacheContext()
+	must(k.TrackHistoricalInfo(historyCtx))
+	historical, err := k.GetHistoricalInfo(historyCtx, branch.BlockHeight())
+	must(err)
+	var records []string
+	for i := range historical.Valset {
+		b, err := historical.Valset[i].Marshal()
+		must(err)
+		records = append(records, hex.EncodeToString(b))
+	}
+	return records
+}
+
 func downtimeVotes(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper.Keeper, sk slashkeeper.Keeper, pools *bank, validators []staking.Validator) {
 	p := slashing.DefaultParams()
 	p.SignedBlocksWindow = 2000
@@ -300,17 +318,8 @@ func downtimeVotes(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper
 		// Staking tracks history after slashing and before EndBlock
 		// updates the last power index. Isolate the history write so
 		// the fixture also retains the original EndBlock comparison.
-		historyCtx, _ := branch.CacheContext()
-		must(k.TrackHistoricalInfo(historyCtx))
-		historical, err := k.GetHistoricalInfo(historyCtx, tc.height)
-		must(err)
-		var records []string
-		for i := range historical.Valset {
-			b, err := historical.Valset[i].Marshal()
-			must(err)
-			records = append(records, hex.EncodeToString(b))
-		}
-		_, err = k.ApplyAndReturnValidatorSetUpdates(branch)
+		records := trackedValidators(branch, k)
+		_, err := k.ApplyAndReturnValidatorSetUpdates(branch)
 		must(err)
 		result.Cases = append(result.Cases, downtimeCase{records, tc.name, tc.height, tc.votes, changes(result.Parent, before), changes(before, snapshot(branch, keys)), pools.bonded})
 	}
@@ -503,13 +512,14 @@ func edits(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper.Keeper,
 
 // Create the parent with a real self-delegation. Use the v33 bank
 // and token factory transfer hooks so gas includes both hook lookups.
-func creations() {
-	keys := store.NewKVStoreKeys("acc", "bank", "staking", "slashing", "distribution", "tokenfactory", "params")
+func creations(evidence bool) {
+	keys := store.NewKVStoreKeys("acc", "bank", "staking", "slashing", "distribution", "tokenfactory", "params", "evidence", "consensus")
 	ctx := testutil.DefaultContextWithKeys(keys, nil, nil).WithBlockHeight(41).WithBlockTime(time.Unix(1749999999, 123456789).UTC())
 	ctx = ctx.WithConsensusParams(cmtproto.ConsensusParams{Validator: &cmtproto.ValidatorParams{PubKeyTypes: []string{"ed25519"}}})
 	registry := codectypes.NewInterfaceRegistry()
 	crypto.RegisterInterfaces(registry)
 	auth.RegisterInterfaces(registry)
+	evidencetypes.RegisterInterfaces(registry)
 	staking.RegisterInterfaces(registry)
 	cdc := codec.NewProtoCodec(registry)
 	amino := codec.NewLegacyAmino()
@@ -562,6 +572,14 @@ func creations() {
 	_, err = k.ApplyAndReturnValidatorSetUpdates(ctx)
 	must(err)
 	ctx = ctx.WithBlockHeight(42).WithBlockTime(ctx.BlockTime().Add(time.Second))
+	if evidence {
+		_, err = server.CreateValidator(ctx, makeMsg(2, 12, 1010000))
+		must(err)
+		_, err = k.ApplyAndReturnValidatorSetUpdates(ctx)
+		must(err)
+		misbehavior(ctx, keys, cdc, k, sk)
+		return
+	}
 	result := struct {
 		Parent records
 		Cases  []editResult
@@ -610,6 +628,145 @@ func creations() {
 		_, err = k.ApplyAndReturnValidatorSetUpdates(branch)
 		must(err)
 		result.Cases = append(result.Cases, editResult{tc.name, hex.EncodeToString(body), sign, code, meter.GasConsumed(), changes(result.Parent, snapshot(branch, keys))})
+	}
+	output := json.NewEncoder(os.Stdout)
+	output.SetIndent("", "  ")
+	must(output.Encode(result))
+}
+
+// Supply the same ABCI evidence to the Rust replay and the v33 keeper.
+// The real keepers decide eligibility, penalty, tombstone and persistence.
+type evidenceBlock struct {
+	comet.BlockInfo
+	item abci.Misbehavior
+}
+
+func (b evidenceBlock) GetCometBlockInfo(context.Context) comet.BlockInfo { return b }
+func (b evidenceBlock) GetEvidence() comet.EvidenceList                   { return b }
+func (b evidenceBlock) Len() int                                          { return 1 }
+func (b evidenceBlock) Get(i int) comet.Evidence {
+	if i != 0 {
+		panic("unexpected evidence index")
+	}
+	return b
+}
+func (b evidenceBlock) Type() comet.MisbehaviorType { return comet.MisbehaviorType(b.item.Type) }
+func (b evidenceBlock) Validator() comet.Validator  { return b }
+func (b evidenceBlock) Height() int64               { return b.item.Height }
+func (b evidenceBlock) Time() time.Time             { return b.item.Time }
+func (b evidenceBlock) TotalVotingPower() int64     { return b.item.TotalVotingPower }
+func (b evidenceBlock) Address() []byte             { return b.item.Validator.Address }
+func (b evidenceBlock) Power() int64                { return b.item.Validator.Power }
+
+type evidenceCase struct {
+	History []string
+	Name    string
+	Initial records
+	Items   []string
+	Begin   records
+	Final   records
+}
+
+func misbehavior(ctx sdk.Context, keys map[string]*store.KVStoreKey, cdc codec.Codec, k *keeper.Keeper, sk slashkeeper.Keeper) {
+	age := cmtproto.ConsensusParams{Evidence: &cmtproto.EvidenceParams{MaxAgeNumBlocks: 10, MaxAgeDuration: 20 * time.Second}}
+	ctx = ctx.WithConsensusParams(age)
+	encoded, err := age.Marshal()
+	must(err)
+	ctx.KVStore(keys["consensus"]).Set([]byte("Consensus"), encoded)
+	params := slashing.DefaultParams()
+	params.SlashFractionDoubleSign = math.LegacyMustNewDecFromStr("0.05")
+	params.SlashFractionDowntime = math.LegacyZeroDec()
+	must(sk.SetParams(ctx, params))
+	owner := sdk.AccAddress(bytes.Repeat([]byte{1}, 20))
+	src, dst := sdk.ValAddress(owner), sdk.ValAddress(bytes.Repeat([]byte{2}, 20))
+	cons := func(n byte) sdk.ConsAddress {
+		return sdk.ConsAddress((&ed25519.PubKey{Key: bytes.Repeat([]byte{n}, 32)}).Address())
+	}
+	result := struct {
+		Parent records
+		Cases  []evidenceCase
+	}{Parent: snapshot(ctx, keys)}
+	now := ctx.BlockTime().Add(12 * time.Second)
+	for _, name := range []string{"duplicate_vote", "light_client", "tombstone", "repeat", "ignored", "time_boundary", "block_boundary", "expired", "unbonded", "jailed", "unbonding", "zero", "withdrawal", "early_withdrawal", "outgoing", "outgoing_withdrawal", "bonded_destination", "multiple"} {
+		branch, _ := ctx.CacheContext()
+		branch = branch.WithBlockHeight(45).WithBlockTime(ctx.BlockTime().Add(3 * time.Second))
+		item := abci.Misbehavior{Type: abci.MisbehaviorType_DUPLICATE_VOTE, Height: 44, Time: now.Add(-10 * time.Second), Validator: abci.Validator{Address: cons(11), Power: 6}, TotalVotingPower: 6}
+		switch name {
+		case "light_client":
+			item.Type = abci.MisbehaviorType_LIGHT_CLIENT_ATTACK
+		case "ignored":
+			item.Type = abci.MisbehaviorType_UNKNOWN
+		case "expired", "time_boundary", "block_boundary":
+			item.Time = now.Add(-20*time.Second - time.Nanosecond)
+			if name != "block_boundary" {
+				item.Height--
+			}
+			if name == "time_boundary" {
+				item.Time = now.Add(-20 * time.Second)
+			}
+		case "tombstone":
+			must(sk.Tombstone(branch, cons(11)))
+		case "unbonded":
+			item.Validator.Address = cons(12)
+		case "jailed", "unbonding":
+			must(sk.Jail(branch, cons(11)))
+			if name == "unbonding" {
+				_, err = k.ApplyAndReturnValidatorSetUpdates(branch)
+				must(err)
+			}
+		case "zero":
+			p := params
+			p.SlashFractionDoubleSign = math.LegacyZeroDec()
+			must(sk.SetParams(branch, p))
+		case "withdrawal", "early_withdrawal", "outgoing", "outgoing_withdrawal", "bonded_destination", "multiple":
+			if name == "early_withdrawal" {
+				item.Height = 47
+			}
+			if name == "bonded_destination" {
+				p, err := k.GetParams(branch)
+				must(err)
+				p.MaxValidators = 2
+				must(k.SetParams(branch, p))
+				_, err = k.ApplyAndReturnValidatorSetUpdates(branch)
+				must(err)
+			}
+			if name == "withdrawal" || name == "early_withdrawal" || name == "multiple" {
+				_, _, err = k.Undelegate(branch, owner, src, math.LegacyNewDec(1000011))
+				must(err)
+			}
+			if name != "withdrawal" && name != "early_withdrawal" {
+				_, err = k.BeginRedelegation(branch, owner, src, dst, math.LegacyNewDec(1000021))
+				must(err)
+			}
+			if name == "outgoing_withdrawal" || name == "multiple" {
+				_, _, err = k.Undelegate(branch, owner, dst, math.LegacyNewDec(200000))
+				must(err)
+			}
+			_, err = k.ApplyAndReturnValidatorSetUpdates(branch)
+			must(err)
+		}
+		branch = branch.WithBlockHeight(54).WithBlockTime(now)
+		before := snapshot(branch, keys)
+		tc := evidenceCase{Name: name, Initial: changes(result.Parent, before)}
+		items := []abci.Misbehavior{item}
+		if name == "repeat" {
+			item.Type = abci.MisbehaviorType_LIGHT_CLIENT_ATTACK
+			item.Height++
+			items = append(items, item)
+		}
+		for _, m := range items {
+			body, err := m.Marshal()
+			must(err)
+			tc.Items = append(tc.Items, hex.EncodeToString(body))
+			ev := evidencekeeper.NewKeeper(cdc, runtime.NewKVStoreService(keys["evidence"]), k, sk, addr.NewBech32Codec("osmo"), evidenceBlock{item: m})
+			must(ev.BeginBlocker(branch))
+		}
+		tc.Begin = changes(before, snapshot(branch, keys))
+		tc.History = trackedValidators(branch, k)
+		_, err = k.ApplyAndReturnValidatorSetUpdates(branch)
+		must(err)
+		tc.Final = changes(before, snapshot(branch, keys))
+		result.Cases = append(result.Cases, tc)
 	}
 	output := json.NewEncoder(os.Stdout)
 	output.SetIndent("", "  ")

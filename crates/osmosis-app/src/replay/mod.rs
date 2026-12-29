@@ -12,6 +12,7 @@ mod begin;
 #[cfg(feature = "wasm")]
 mod contracts;
 mod epochs;
+mod evidence;
 mod fee_shares;
 mod gamm;
 #[cfg(test)]
@@ -183,10 +184,6 @@ fn execute_inner(
     ensure!(block.header.chain_id == "osmosis-1", "expected osmosis-1");
     ensure!(block.header.height > 1, "cannot replay genesis");
     check_block_txs(&block.data.txs)?;
-    ensure!(
-        block.evidence.evidence.is_empty(),
-        "evidence handling unsupported"
-    );
     let mut changes = Changes::default();
     let mut context = BlockContext::new(&block.header);
     let mut epoch = swaps::Activity::default();
@@ -208,6 +205,11 @@ fn execute_inner(
     changes.extend(allocation);
     let votes = votes::apply(&changes.overlay(store), block, previous, history.active())?;
     changes.extend(votes);
+    if !block.evidence.evidence.is_empty() {
+        let items = block.evidence.evidence.iter().flat_map(|item| item.abci());
+        let penalties = evidence::apply(&changes.overlay(store), &mut context, items)?;
+        changes.extend(penalties);
+    }
     history.persist(&mut changes)?;
     #[cfg(feature = "wasm")]
     let mut vm = dir

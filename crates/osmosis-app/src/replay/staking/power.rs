@@ -291,15 +291,24 @@ pub(in crate::replay) fn by_consensus(
     store: &impl Store,
     address: &[u8],
 ) -> Result<(Vec<u8>, Validator)> {
+    find_by_consensus(store, address)?.context("missing validator consensus index")
+}
+
+pub(in crate::replay) fn find_by_consensus(
+    store: &impl Store,
+    address: &[u8],
+) -> Result<Option<(Vec<u8>, Validator)>> {
     let index = address_key(keys::VALIDATORS_BY_CONS_ADDR, &length_prefixed(address)?);
-    let op = read(store, STORE, &index)?;
+    let Some(op) = store.get(STORE, &index)? else {
+        return Ok(None);
+    };
     let key = address_key(keys::VALIDATORS, &length_prefixed(&op)?);
     let record: Validator = decode(&read(store, STORE, &key)?)?;
     ensure!(
         operator(&record.operator_address)? == op && consensus_key(&record)?.address() == address,
         "inconsistent validator index"
     );
-    Ok((key, record))
+    Ok(Some((key, record)))
 }
 
 fn replacements(store: &impl Store) -> Result<BTreeMap<Vec<u8>, HistoryUpdate>> {
@@ -360,13 +369,24 @@ pub(in crate::replay) fn apply_penalties(
             let raw = updated.context("missing historical validator")?;
             let new: Validator = decode(raw)?;
             ensure!(
-                new.status == BondStatus::Bonded as i32 && new.jailed,
+                new.status == BondStatus::Bonded as i32,
                 "invalid historical penalty status"
             );
             ensure!(
                 new.operator_address == old.operator_address && consensus_key(&new)? == public,
                 "historical validator identity changed"
             );
+            // Slashing the source of a redelegation can also redeem shares
+            // at its destination. That operator need not be jailed.
+            if !new.jailed {
+                let before =
+                    cosmos_sdk_math::LegacyDec::unmarshal(old.delegator_shares.as_bytes())?;
+                let after = cosmos_sdk_math::LegacyDec::unmarshal(new.delegator_shares.as_bytes())?;
+                ensure!(
+                    !after.is_negative() && after < before,
+                    "historical penalty left shares unchanged"
+                );
+            }
             let tokens = amount(new.tokens.as_bytes())?;
             ensure!(
                 tokens <= amount(old.tokens.as_bytes())?,
@@ -397,7 +417,14 @@ pub(in crate::replay) fn refresh(
     history: &mut Vec<Vec<u8>>,
     current: Option<&ValidatorSet>,
 ) -> Result<Vec<ctypes::Validator>> {
-    let mut signed = None;
+    // A penalty may also reduce the power of a destination that remains
+    // active. Bind every historical operator to the pre-penalty signed set.
+    let signed = current.map(|set| {
+        set.validators
+            .iter()
+            .map(|v| (v.address.as_slice(), v))
+            .collect::<BTreeMap<_, _>>()
+    });
     let mut updates = if header.validators_hash == header.next_validators_hash {
         BTreeMap::new()
     } else {
@@ -407,49 +434,30 @@ pub(in crate::replay) fn refresh(
     let mut next = Vec::with_capacity(history.len());
     for bytes in history.iter() {
         let old: Validator = decode(bytes)?;
-        let previous = if old.jailed {
-            // A slash changes tokens immediately. Consensus still uses the
-            // power committed before the slash until the update takes effect.
+        ensure!(
+            old.status == BondStatus::Bonded as i32,
+            "unbonded member in historical set"
+        );
+        let public = consensus_key(&old)?;
+        let remaining = PowerReduction::default()
+            .potential(&amount(old.tokens.as_bytes())?)
+            .context("invalid historical power")?;
+        let power = if let Some(members) = &signed {
+            let member = members
+                .get(public.address().as_slice())
+                .context("missing prior signer")?;
             ensure!(
-                old.status == BondStatus::Bonded as i32,
-                "unbonded member in historical set"
+                member.pub_key == public && member.voting_power >= remaining,
+                "wrong pre-penalty validator"
             );
-            let key = consensus_key(&old)?;
-            let remaining = PowerReduction::default()
-                .potential(&amount(old.tokens.as_bytes())?)
-                .context("invalid jailed power")?;
-            let power = if let Some(current) = current {
-                if signed.is_none() {
-                    ensure!(
-                        current.hash() == header.validators_hash,
-                        "wrong signed validator set"
-                    );
-                }
-                let powers = signed.get_or_insert_with(|| {
-                    current
-                        .validators
-                        .iter()
-                        .map(|v| (v.address.as_slice(), v))
-                        .collect::<BTreeMap<_, _>>()
-                });
-                let prior = powers
-                    .get(key.address().as_slice())
-                    .context("missing jailed signer")?;
-                ensure!(
-                    prior.pub_key == key && prior.voting_power >= remaining,
-                    "wrong pre-penalty validator"
-                );
-                prior.voting_power
-            } else {
-                // Library callers replaying a zero-fraction jail can recover
-                // power from tokens. The full set hash is checked below.
-                remaining
-            };
-            ensure!(power > 0, "nonpositive historical power");
-            ctypes::Validator::new(key, power)
+            member.voting_power
         } else {
-            consensus(&old)?
+            // The reconstructed set hash below must match even when a
+            // library caller supplies no separate authenticated powers.
+            remaining
         };
+        ensure!(power > 0, "nonpositive historical power");
+        let previous = ctypes::Validator::new(public, power);
         // GetLastValidators reads each current operator record. The signed
         // set only commits to keys and power, so ValidatorUpdates alone
         // cannot tell us which token or share balances have changed.
@@ -477,7 +485,7 @@ pub(in crate::replay) fn refresh(
                 let op = operator(&old.operator_address)?;
                 let key = address_key(keys::VALIDATORS, &length_prefixed(&op)?);
                 let record = read(store, STORE, &key)?;
-                if record != *bytes {
+                if record != *bytes || old.jailed || remaining != previous.voting_power {
                     let updated: Validator = decode(&record)?;
                     let current = consensus(&updated)?;
                     ensure!(
@@ -515,6 +523,12 @@ pub(in crate::replay) fn refresh(
         ValidatorSet::new(&prior)?.hash() == header.validators_hash,
         "prior staking history does not match the current set"
     );
+    if let Some(current) = current {
+        ensure!(
+            current.validators.len() == prior.len(),
+            "wrong signed validator count"
+        );
+    }
     // SDK HistoricalInfo uses the consensus address (not the operator)
     // as the tie breaker for equal voting powers.
     cosmos_sdk_store::staking::sort_historical_validators(&mut next, |(v, _)| {

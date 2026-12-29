@@ -79,6 +79,10 @@ pub fn record_votes(
     apply(store, block, previous, &[])
 }
 
+pub(super) fn params(store: &impl Store) -> Result<Params> {
+    Ok(Params::decode(read(store, STORE, &[0])?.as_slice())?)
+}
+
 pub(super) fn apply(
     store: &impl OrderedStore,
     block: &Block,
@@ -95,7 +99,7 @@ pub(super) fn apply(
         !validators.is_empty() && validators.len() == commit.signatures.len(),
         "wrong previous validator count"
     );
-    let params = Params::decode(read(store, STORE, &[0])?.as_slice())?;
+    let params = params(store)?;
     let limits = Limits::from_params(&params)?;
     // History has already checked membership, power and jail flags
     // against the next set. A signer that has since left it can still

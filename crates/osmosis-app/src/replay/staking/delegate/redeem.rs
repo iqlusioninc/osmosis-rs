@@ -23,6 +23,11 @@ impl std::fmt::Display for RemovedSource {
 
 impl std::error::Error for RemovedSource {}
 
+enum Redemption<'a> {
+    Tokens(&'a Int),
+    Slash(LegacyDec),
+}
+
 impl Position {
     pub(super) fn redeem(
         self,
@@ -32,15 +37,35 @@ impl Position {
         sender: &tx::Authenticated,
         amount: &Int,
     ) -> Result<Int> {
+        self.redeem_shares(
+            store,
+            changes,
+            context,
+            sender.into(),
+            Redemption::Tokens(amount),
+        )
+    }
+
+    fn redeem_shares(
+        self,
+        store: &impl OrderedStore,
+        changes: &mut Changes,
+        context: &mut BlockContext<'_>,
+        sender: Owner<'_>,
+        request: Redemption<'_>,
+    ) -> Result<Int> {
         let held = self.held.as_ref().context("missing source delegation")?;
         let rate = self.rate();
-        let redeem = rate.unbond_shares(amount, held)?;
+        let (redeem, require_payout) = match request {
+            Redemption::Tokens(value) => (rate.unbond_shares(value, held)?, true),
+            Redemption::Slash(shares) => (shares.min(held.clone()), false),
+        };
         ensure!(redeem.is_positive(), "empty share redemption");
         let remaining = held.checked_sub(&redeem)?;
         let jailed = if self.operator == sender.address && !self.validator.jailed {
             let minimum = crate::codec::amount(self.validator.min_self_delegation.as_bytes())?;
             rate.should_jail_after_unbond(
-                &sender.address,
+                sender.address,
                 &self.operator,
                 self.validator.jailed,
                 &remaining,
@@ -56,9 +81,11 @@ impl Position {
                 || (jailed && next.tokens.is_zero() && next.shares.is_zero()),
             "invalid final validator balance"
         );
-        ensure!(next.payout.is_positive(), "empty stake payout");
+        if require_payout {
+            ensure!(next.payout.is_positive(), "empty stake payout");
+        }
         let delegator = Delegator {
-            owner: &sender.address,
+            owner: sender.address,
             operator: &self.operator,
             height: u64::try_from(context.header.height)?,
         };
@@ -81,7 +108,7 @@ impl Position {
         position.validator.jailed = jailed;
         let (updated, operator) = position.write(
             changes,
-            &sender.sender,
+            sender.sender,
             ExchangeRate {
                 tokens: &next.tokens,
                 shares: &next.shares,
@@ -103,6 +130,43 @@ impl Position {
         }
         Ok(next.payout)
     }
+}
+
+// SlashRedelegation supplies shares directly. Converting them to tokens
+// and back first would lose fractional shares at the destination rate.
+pub(in crate::replay::staking) fn slash_destination(
+    store: &impl OrderedStore,
+    changes: &mut Changes,
+    context: &mut BlockContext<'_>,
+    delegator: &str,
+    destination: &str,
+    requested: LegacyDec,
+) -> Result<Option<(BondStatus, Int)>> {
+    let address = balances::address(delegator)?;
+    let sender = Owner {
+        sender: delegator,
+        address: &address,
+    };
+    let field = length_prefixed(&operator(destination)?)?;
+    let delegation = keys::delegation(&length_prefixed(&address)?, &field);
+    if store.get(STORE, &delegation)?.is_none() {
+        return Ok(None);
+    }
+    let position = Position::load(store, sender, destination)?;
+    let payout = position.redeem_shares(
+        store,
+        changes,
+        context,
+        sender,
+        Redemption::Slash(requested),
+    )?;
+    let key = address_key(keys::VALIDATORS, &field);
+    let validator: Validator = decode(
+        &changes
+            .get(store, STORE, &key)?
+            .context("missing redelegation destination after slash")?,
+    )?;
+    Ok(Some((BondStatus::from_i32(validator.status), payout)))
 }
 
 struct RedelegationRecord {

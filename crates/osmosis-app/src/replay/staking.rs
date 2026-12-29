@@ -4,6 +4,7 @@ pub(super) mod delegate;
 pub(super) mod edit;
 pub(super) mod power;
 mod rotation;
+pub(super) mod slash;
 mod validators;
 
 use anyhow::{Context as _, Result, ensure};

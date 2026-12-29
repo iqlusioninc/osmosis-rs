@@ -2,6 +2,7 @@
 //! the v33 keepers in scripts/record_rotation.go.
 
 mod downtime;
+mod evidence;
 mod messages;
 mod unjail;
 
@@ -39,6 +40,10 @@ impl Store for Empty {
 }
 
 impl OrderedStore for Empty {
+    fn first_at_or_after(&self, _: &str, _: &[u8]) -> Result<Option<Leaf>> {
+        Ok(None)
+    }
+
     fn first_in_range(&self, _: &str, _: &[u8], _: &[u8], _: bool) -> Result<Option<Leaf>> {
         Ok(None)
     }
