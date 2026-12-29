@@ -156,9 +156,52 @@ pub(crate) struct Runtime<'a> {
     host_bytes: Rc<Cell<usize>>,
 }
 
-enum Access {
+/// SDK gas carried through a rate-limiter call. A partial meter can still
+/// detect exhaustion, but it cannot attest to the final amount.
+pub(crate) struct SudoGas {
+    pub(crate) meter: TransactionGas,
+    pub(crate) complete: bool,
+}
+
+impl SudoGas {
+    pub(crate) fn new(meter: TransactionGas) -> Self {
+        Self {
+            meter,
+            complete: true,
+        }
+    }
+
+    fn total(&self) -> Option<u64> {
+        self.complete.then(|| self.meter.consumed())
+    }
+
+    // wasmd charges raw attributes before normalizing them or adding
+    // the contract address. These charges also apply without reply events.
+    fn charge_events(&mut self, response: &Response) -> Result<()> {
+        fn fields(attrs: &[cosmwasm_std::Attribute]) -> impl Iterator<Item = (&str, &str)> {
+            attrs.iter().map(|a| (a.key.as_str(), a.value.as_str()))
+        }
+
+        let cost = cosmos_sdk_wasmd::events::event_costs(
+            fields(&response.attributes),
+            response
+                .events
+                .iter()
+                .map(|event| (event.ty.as_str(), fields(&event.attributes))),
+        );
+        match self.meter.consume(cost, "Custom contract event attributes") {
+            Ok(()) => Ok(()),
+            Err(cosmos_sdk_gas::ChargeError::OutOfGas { .. }) => {
+                Err(super::TransferOutOfGas(self.total()).into())
+            }
+            Err(cosmos_sdk_gas::ChargeError::Overflow) => bail!("Wasm event gas overflow"),
+        }
+    }
+}
+
+enum Access<'a> {
     Query(usize),
-    Write(Option<TransactionGas>),
+    Write(Option<&'a mut SudoGas>),
 }
 
 // The keeper charges VM instructions and deserialization after host
@@ -174,7 +217,7 @@ fn settle(
     match meter.consume(usage.sdk_gas, runtime::CONTRACT) {
         Ok(()) if !usage.at_limit => (),
         Ok(()) | Err(cosmos_sdk_gas::ChargeError::OutOfGas { .. }) => {
-            return Err(super::TransferOutOfGas.into());
+            return Err(super::TransferOutOfGas(None).into());
         }
         Err(cosmos_sdk_gas::ChargeError::Overflow) => bail!("Wasm runtime gas overflow"),
     }
@@ -221,7 +264,7 @@ impl<'a> Runtime<'a> {
         &mut self,
         store: &dyn OrderedStore,
         contract: &str,
-        access: Access,
+        access: Access<'_>,
         index: Option<u32>,
         call: impl FnOnce(&mut ContractInstance) -> Result<(T, u64)> + Send,
     ) -> Result<(Changes, T)> {
@@ -242,11 +285,15 @@ impl<'a> Runtime<'a> {
         let vm_limit = meter
             .as_ref()
             .map(|gas| {
-                runtime::budget(super::bridge::HOST.version, gas.limit(), gas.consumed())
-                    .map_err(|e| anyhow!("Wasm gas conversion: {e:?}"))
+                runtime::budget(
+                    super::bridge::HOST.version,
+                    gas.meter.limit(),
+                    gas.meter.consumed(),
+                )
+                .map_err(|e| anyhow!("Wasm gas conversion: {e:?}"))
             })
             .transpose()?;
-        host.storage_meter = meter;
+        host.storage_meter = meter.as_ref().map(|gas| gas.meter.clone());
         host.time = Some(self.block.time);
         host.height = Some(self.block.height);
         host.shared_bytes = Some(Rc::clone(&self.host_bytes));
@@ -268,10 +315,11 @@ impl<'a> Runtime<'a> {
             failed,
             changes,
             mut storage_meter,
+            unmetered_query,
             ..
         } = host;
         self.budget.refund(limit, report.remaining)?;
-        let outcome = (|| {
+        let mut outcome = (|| {
             if let Some(error) = failed {
                 if error.is::<super::TransferOutOfGas>()
                     && let (Some(meter), Some(budget)) = (&mut storage_meter, vm_limit)
@@ -286,6 +334,17 @@ impl<'a> Runtime<'a> {
             }
             Ok((changes, value))
         })();
+        if let (Some(output), Some(gas)) = (meter, storage_meter) {
+            output.meter = gas;
+            output.complete &= !unmetered_query;
+            // The keeper consumes the final VM charge even on a host
+            // failure. Preserve the full overrun for the ABCI receipt.
+            if let Err(err) = &mut outcome
+                && let Some(exhausted) = err.downcast_mut::<super::TransferOutOfGas>()
+            {
+                exhausted.0 = output.total();
+            }
+        }
         outcome.with_context(|| format!("calling {contract}"))
     }
 
@@ -361,10 +420,15 @@ impl<'a> Runtime<'a> {
         index: u32,
         contract: &str,
         msg: &[u8],
-        gas: Option<TransactionGas>,
+        mut gas: Option<&mut SudoGas>,
     ) -> Result<(Changes, Response)> {
-        let (writes, result) = self.dispatch_inner(store, index, contract, None, msg, gas)?;
-        Ok((writes, ContractRejection::response("execution", result)?))
+        let (writes, result) =
+            self.dispatch_inner(store, index, contract, None, msg, gas.as_deref_mut())?;
+        let response = ContractRejection::response("execution", result)?;
+        if let Some(gas) = gas {
+            gas.charge_events(&response)?;
+        }
+        Ok((writes, response))
     }
 
     fn dispatch_inner(
@@ -374,7 +438,7 @@ impl<'a> Runtime<'a> {
         contract: &str,
         info: Option<MessageInfo>,
         msg: &[u8],
-        gas: Option<TransactionGas>,
+        gas: Option<&mut SudoGas>,
     ) -> Result<(Changes, ContractResult<Response>)> {
         ensure!(
             (1..=128 * 1024).contains(&msg.len()),
@@ -522,6 +586,26 @@ mod settlement {
     use cosmos_sdk_wasmd::GAS_MULTIPLIER as M;
 
     #[test]
+    fn raw_contract_event_fees_can_exhaust_the_remaining_transaction_budget() -> Result<()> {
+        use cosmwasm_std::Event;
+
+        // One free byte allowance covers both the main and custom fields.
+        let response: Response = Response::new()
+            .add_attribute("a", "b".repeat(99))
+            .add_event(Event::new("swap").add_attribute("x", "é"));
+        let mut exact = SudoGas::new(TransactionGas::new(47));
+        exact.charge_events(&response)?;
+        assert_eq!(exact.meter.consumed(), 47);
+        let mut short = SudoGas::new(TransactionGas::new(46));
+        assert!(
+            short
+                .charge_events(&response)
+                .is_err_and(|e| e.is::<super::super::TransferOutOfGas>())
+        );
+        Ok(())
+    }
+
+    #[test]
     fn response_gas_follows_internal_usage_and_respects_exact_exhaustion() -> Result<()> {
         let mut meter = TransactionGas::new(10);
         assert_eq!(meter.consume(4, "storage"), Ok(()));
@@ -546,7 +630,7 @@ mod settlement {
         assert_eq!(meter.consume(138_609, "setup"), Ok(()));
         assert!(meter.consume(41_340, "WritePerByte").is_err());
         assert!(
-            settle(&mut meter, 54_889 * M, 193_585_485, 0)
+            settle(&mut meter, 54_889 * M, 193_573_295, 0)
                 .is_err_and(|e| e.is::<super::super::TransferOutOfGas>())
         );
         assert_eq!(meter.consumed(), 181_331);

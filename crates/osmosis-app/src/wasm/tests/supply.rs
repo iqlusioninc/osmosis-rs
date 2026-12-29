@@ -195,3 +195,19 @@ fn local_vm_limit_is_distinct_from_transaction_exhaustion() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn a_metered_query_cannot_restore_a_partial_gas_total() -> Result<()> {
+    let state = State::default();
+    let mut host = Host::new(&state, &[5; 32], true);
+    host.storage_meter = Some(cosmos_sdk_gas::TransactionGas::new(50_000));
+    let query =
+        br#"{"stargate":{"path":"/cosmos.bank.v1beta1.Query/SupplyOf","data":"CgV1b3Ntbw=="}}"#;
+    host.query(query)?;
+    assert!(!host.unmetered_query);
+    host.query(br#"{"bank":{"supply":{"denom":"uosmo"}}}"#)?;
+    assert!(host.unmetered_query);
+    host.query(query)?;
+    assert!(host.unmetered_query);
+    Ok(())
+}

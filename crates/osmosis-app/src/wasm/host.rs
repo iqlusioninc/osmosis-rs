@@ -18,13 +18,15 @@ use osmosis_state::{Changes, OrderedStore};
 
 use crate::{bank, codec};
 
+const SUPPLY_OF: &str = "/cosmos.bank.v1beta1.Query/SupplyOf";
 const MAX_OPERATIONS: usize = 32_768;
 const MAX_HOST_BYTES: usize = 32 << 20;
 
 // A transfer can run out of SDK gas before, during or after sudo. Keep
 // this separate from VM traps, missing proofs and local replay limits.
+// A host failure gets its final total only after the VM has settled.
 #[derive(Debug)]
-pub(crate) struct TransferOutOfGas;
+pub(crate) struct TransferOutOfGas(pub(crate) Option<u64>);
 
 impl std::fmt::Display for TransferOutOfGas {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -40,7 +42,7 @@ fn charge_storage(gas: &mut TransactionGas, charge: StoreCharge) -> Result<()> {
 fn storage_result(result: Result<(), ChargeError>) -> Result<()> {
     match result {
         Ok(()) => Ok(()),
-        Err(ChargeError::OutOfGas { .. }) => Err(TransferOutOfGas.into()),
+        Err(ChargeError::OutOfGas { .. }) => Err(TransferOutOfGas(None).into()),
         Err(ChargeError::Overflow) => bail!("contract storage charge overflow"),
     }
 }
@@ -49,6 +51,7 @@ type SmartQuery<'a> = dyn FnMut(&dyn OrderedStore, &str, &[u8]) -> Result<Vec<u8
 
 pub(super) struct Host<'a> {
     pub(super) storage_meter: Option<TransactionGas>,
+    pub(super) unmetered_query: bool,
     pub(super) height: Option<u64>,
     pub(super) time: Option<cosmwasm_std::Timestamp>,
     pub(super) smart: Option<&'a mut SmartQuery<'a>>,
@@ -68,6 +71,7 @@ impl<'a> Host<'a> {
         Self {
             base,
             storage_meter: None,
+            unmetered_query: false,
             height: None,
             time: None,
             smart: None,
@@ -222,6 +226,12 @@ impl<'a> Host<'a> {
         vm_limit: u64,
     ) -> Result<SystemResult<ContractResult<Binary>>> {
         let query: QueryRequest<Empty> = serde_json::from_slice(request)?;
+        // SupplyOf is the one query charged by this adapter. Keep the
+        // lower bound for other paths, but do not certify their total.
+        self.unmetered_query |= !matches!(
+            &query,
+            QueryRequest::Stargate { path, .. } if path == SUPPLY_OF
+        );
         let data = match query {
             QueryRequest::Wasm(WasmQuery::Smart { contract_addr, msg }) => {
                 let query = self.smart.as_mut().context("smart query outside runtime")?;
@@ -276,9 +286,7 @@ impl<'a> Host<'a> {
             }
             // The v33 IBC rate limiter uses this exact path through
             // wasmbinding.StargateQuerier, which returns JSON.
-            QueryRequest::Stargate { path, data }
-                if path == "/cosmos.bank.v1beta1.Query/SupplyOf" =>
-            {
+            QueryRequest::Stargate { path, data } if path == SUPPLY_OF => {
                 ensure!(data.len() <= 131, "oversized SupplyOf request");
                 let request: QuerySupplyOfRequest = codec::decode(&data)?;
                 self.stargate_supply(&request.denom, vm_limit)?

@@ -1049,8 +1049,20 @@ transaction runs out of gas, replay keeps the ante writes and discards
 the message writes. At 79,270,125 this reproduced code 11 and the
 next header's app hash.
 
-This is a lower bound. It omits other query types and later transfer
-processing. Replay leaves the exact gas used unchecked on this path.
+The rate limiter receives Go's field order and string escaping on
+send, receive and undo. Even a different order for the same fields
+changes the Wasm instruction count. On a metered return, replay charges
+for raw contract events, channel and client reads, sequence and
+commitment writes, and the smart-account post handler. The status and
+timestamp checks read the same client and consensus state twice.
+
+For a direct voucher burn with a native fee, classic signer, rate
+limiter and no callback, replay checks gas used against the signed
+result when all queries were metered. Only the Stargate supply query
+is covered. Other queries leave the total unchecked. At 79,270,134
+the transfer used 239,076 gas. At 79,270,125 and 79,274,835 the
+keeper charged 181,331 and 181,367 gas respectively, including the
+final VM charge after a storage write exhausted the transaction budget.
 
 Local replay rebuilds the transfer capability index on first use. It
 visits up to 262,144 owner records and decodes up to 64 MiB in total,
@@ -1359,8 +1371,9 @@ per block. These local limits do not determine the on-chain gas charge.
 Validator changes and many other transitions are outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
 response bytes and gas wanted with authenticated transaction results. Gas used
-is checked for the metered delegation cases above. Other gas charges and
-full transaction admission rules remain outside this replay subset.
+is checked for the metered bank sends, delegations and direct voucher
+returns above. Other gas charges and full transaction admission rules
+remain outside this replay subset.
 Only use it to reproduce blocks already finalized by the chain.
 
 ## Crates and reference data

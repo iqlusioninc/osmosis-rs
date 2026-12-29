@@ -76,7 +76,8 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         sender: &str,
         msg: &MsgTransfer,
     ) -> Result<MsgTransferResponse> {
-        let (writes, packet, connection) = {
+        let mut metered = None;
+        let (writes, packet, route) = {
             let state = self.changes.overlay(self.store);
             let outgoing = transfer::Outgoing::resolve(&state, msg)?;
             self.events
@@ -92,12 +93,19 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                 sender,
                 outgoing,
                 |debits, limiter, body| {
-                    let gas = burn
+                    metered = burn
                         .map(|(meter, value)| meter.burn(&state, debits, msg, &value, limiter))
-                        .transpose()?;
+                        .transpose()?
+                        .map(crate::wasm::SudoGas::new);
                     let (writes, response) = self
                         .vm
-                        .rate_limit(&debits.overlay(&state), self.index, limiter, body, gas)
+                        .rate_limit(
+                            &debits.overlay(&state),
+                            self.index,
+                            limiter,
+                            body,
+                            metered.as_mut(),
+                        )
                         .map_err(rate_limit_error)
                         .context("authorizing transfer with the rate limiter")?;
                     ensure!(
@@ -109,7 +117,19 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                 },
             )?
         };
-        self.events.packet(msg, &packet, &connection)?;
+        if let Some(gas) = metered
+            && gas.complete
+            && !route.callback
+        {
+            let used = crate::replay::meter::Meter::finish_send(
+                gas.meter,
+                &self.changes.overlay(self.store),
+                &packet,
+                &route,
+            )?;
+            self.transfer_gas_used = Some(used);
+        }
+        self.events.packet(msg, &packet, &route.connection_id)?;
         self.changes.extend(writes);
         Ok(MsgTransferResponse {
             sequence: packet.sequence,

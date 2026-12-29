@@ -28,7 +28,7 @@ use crate::fees::validate_denom;
 use crate::replay::tx::amino::hook_message;
 use crate::replay::{
     amount, decode,
-    ibc::{alias, decode_transfer, relay},
+    ibc::{alias, decode_transfer, limiter::Limit, relay},
     read, swaps, tx,
 };
 
@@ -210,37 +210,7 @@ fn proven_voucher(store: &impl Store, parsed: transfer::Trace<'_>) -> Result<Str
     Ok(transfer::ibc_denom(&trace.path, &trace.base_denom))
 }
 
-#[derive(Clone, Copy)]
-enum Limit {
-    Receive,
-    UndoSend,
-}
-
 impl Limit {
-    fn message(self, packet: &Packet, data: &Transfer) -> Result<Vec<u8>> {
-        let height = packet.timeout_height.unwrap_or_default();
-        let mut time = json!({});
-        if height.revision_number != 0 {
-            time["revision_number"] = json!(height.revision_number);
-        }
-        if height.revision_height != 0 {
-            time["revision_height"] = json!(height.revision_height);
-        }
-        let mut body = json!({
-            "sequence": packet.sequence, "source_port": packet.source_port, "source_channel": packet.source_channel,
-            "destination_port": packet.destination_port, "destination_channel": packet.destination_channel,
-            "timeout_height": time, "data": data,
-        });
-        if packet.timeout_timestamp != 0 {
-            body["timeout_timestamp"] = json!(packet.timeout_timestamp);
-        }
-        let operation = match self {
-            Self::Receive => "recv_packet",
-            Self::UndoSend => "undo_send",
-        };
-        Ok(serde_json::to_vec(&json!({(operation): {"packet": body}}))?)
-    }
-
     // The rate-limit middleware records a failed undo and still calls the
     // transfer keeper. A missing proof, trap or invalid VM response cannot
     // establish that the contract rejected the undo.

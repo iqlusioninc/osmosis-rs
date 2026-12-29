@@ -5,6 +5,8 @@
 #[cfg(feature = "wasm")]
 pub(super) mod alias;
 #[cfg(feature = "wasm")]
+pub(super) mod limiter;
+#[cfg(feature = "wasm")]
 pub(super) mod relay;
 #[cfg(feature = "wasm")]
 pub(super) mod transfer;

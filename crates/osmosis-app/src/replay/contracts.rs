@@ -68,6 +68,7 @@ pub(super) struct Dispatch<'a, 'code, S> {
     touched: &'a mut swaps::Activity,
     remaining: usize,
     pub(super) transfer_meter: Option<super::meter::Meter>,
+    pub(super) transfer_gas_used: Option<i64>,
     events: events::Events,
 }
 
@@ -154,6 +155,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             touched,
             remaining: MAX_MESSAGES,
             transfer_meter: None,
+            transfer_gas_used: None,
             events: events::Events::default(),
         }
     }

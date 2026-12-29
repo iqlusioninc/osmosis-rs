@@ -811,3 +811,39 @@ fn relay_checks_the_client_type_in_active_parameters() -> Result<()> {
     assert!(packet.is_some());
     Ok(())
 }
+
+#[test]
+fn receive_and_undo_limiter_use_the_go_packet_bytes() -> Result<()> {
+    let packet = Packet {
+        sequence: 32,
+        source_port: "transfer".into(),
+        source_channel: "channel-9".into(),
+        destination_port: "transfer".into(),
+        destination_channel: "channel-0".into(),
+        timeout_timestamp: 5,
+        ..Packet::default()
+    };
+    let data = Transfer {
+        denom: "uatom".into(),
+        amount: "5".into(),
+        sender: "a".into(),
+        receiver: "b".into(),
+        memo: "m\u{2028}".into(),
+    };
+    let expected = concat!(
+        r#"{"recv_packet":{"packet":{"sequence":32,"source_port":"transfer","#,
+        r#""source_channel":"channel-9","destination_port":"transfer","#,
+        r#""destination_channel":"channel-0","data":{"denom":"uatom","#,
+        r#""amount":"5","sender":"a","receiver":"b","memo":"m\u2028"},"#,
+        r#""timeout_height":{},"timeout_timestamp":5}}}"#,
+    );
+    assert_eq!(
+        String::from_utf8(Limit::Receive.message(&packet, &data)?)?,
+        expected
+    );
+    assert_eq!(
+        String::from_utf8(Limit::UndoSend.message(&packet, &data)?)?,
+        expected.replace("recv_packet", "undo_send")
+    );
+    Ok(())
+}
