@@ -410,19 +410,19 @@ fn refund_exhausts_callback(
 impl<S: OrderedStore> Dispatch<'_, '_, S> {
     pub(in crate::replay) fn apply_message(
         &mut self,
-        sender: &str,
-        url: &str,
-        msg: &[u8],
-        gas_wanted: i64,
+        tx: &tx::Authenticated,
+        message: &crate::replay::Any,
     ) -> Result<Outcome> {
-        let data = match url {
+        let sender = &tx.sender;
+        let msg = &message.value;
+        let data = match message.type_url.as_str() {
             tx::amino::EXECUTE => self.apply(sender, msg)?,
-            super::EXEC => self.exec(sender, msg)?,
+            super::EXEC => self.exec(sender, msg, tx.messages.len())?,
             crate::replay::ibc::TRANSFER => self
                 .transfer(sender, &decode_transfer(msg)?)?
                 .encode_to_vec(),
             relay::RECV => self.receive(sender, msg)?,
-            relay::ACK => return self.acknowledge(sender, msg, gas_wanted),
+            relay::ACK => return self.acknowledge(sender, msg, tx.gas_wanted),
             _ => bail!("unsupported contract message"),
         };
         Ok(Outcome::Data(data))

@@ -12,7 +12,7 @@ mod smart_tests;
 pub(super) use auction::BID;
 
 pub(super) const MAX_TX_BYTES: usize = 128 * 1024;
-const MAX_MESSAGES: usize = 8;
+pub(super) const MAX_MESSAGES: usize = 8;
 const MAX_BANK_SENDS: usize = 32;
 
 use anyhow::{Context as _, Result, ensure};

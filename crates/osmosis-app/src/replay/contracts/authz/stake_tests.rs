@@ -67,7 +67,7 @@ fn staking_grant_debits_the_owner_and_rewrites_an_unlimited_approval() -> Result
     let mut vm = crate::wasm::Runtime::new(dir.path(), header)?;
     let mut touched = swaps::Activity::default();
     let mut dispatch = Dispatch::new(&staged, &mut changes, &mut vm, 2, header, &mut touched);
-    let result = dispatch.exec(GRANTEE, &request.encode_to_vec())?;
+    let result = dispatch.exec(GRANTEE, &request.encode_to_vec(), 1)?;
     let response: MsgExecResponse = decode(&result)?;
     assert_eq!(response.results, vec![Vec::<u8>::new()]);
     assert!(changes.iter().eq(direct.iter()));
@@ -163,5 +163,107 @@ fn repeated_delegations_share_the_limit_and_expiry_queue() -> Result<()> {
         .is_err()
     );
     assert_eq!(read(&state, "authz", &key)?, stored.encode_to_vec());
+    Ok(())
+}
+
+#[test]
+fn bounded_delegation_batches_check_each_owner_and_preserve_order() -> Result<()> {
+    use crate::replay::contracts::tests::Parent;
+    use bech32::{ToBase32 as _, Variant};
+    use celestia_proto::cosmos::auth::v1beta1::BaseAccount;
+
+    let empty: Parent = serde_json::from_str("[]")?;
+    let mut initial = Changes::default();
+    let grantee = length_prefixed(&balances::address(GRANTEE)?)?;
+    let now = Time::from_unix(100, 0);
+    let mut batch = MsgExec {
+        grantee: GRANTEE.into(),
+        msgs: Vec::new(),
+    };
+    let mut owners = Vec::new();
+    for i in 1u8..=65 {
+        let raw = [i; 20];
+        let owner = bech32::encode("osmo", raw.to_base32(), Variant::Bech32)?;
+        let account = BaseAccount {
+            address: owner.clone(),
+            ..Default::default()
+        };
+        initial.set(
+            "acc",
+            cosmos_sdk_store::auth::account_key(&raw),
+            celestia_proto::Any {
+                type_url: BaseAccount::type_url(),
+                value: account.encode_to_vec(),
+            }
+            .encode_to_vec(),
+        );
+        let key = grants::authorization(
+            &length_prefixed(&raw)?,
+            &grantee,
+            delegate::DELEGATE.as_bytes(),
+        );
+        let action = MsgDelegate {
+            delegator_address: owner.clone(),
+            validator_address: OPERATOR.into(),
+            amount: Some(coin(u64::from(i))),
+        };
+        batch.msgs.push(celestia_proto::Any {
+            type_url: delegate::DELEGATE.into(),
+            value: action.encode_to_vec(),
+        });
+        owners.push(owner);
+        if i == 22 {
+            // The last sender may not use a preceding owner's permission.
+            assert!(
+                authorize(
+                    &initial.overlay(&empty),
+                    now,
+                    GRANTEE,
+                    &batch.encode_to_vec()
+                )
+                .is_err()
+            );
+        }
+        initial.set("authz", key, grant(OPERATOR, None).encode_to_vec());
+        if matches!(i, 22 | 37 | 64) {
+            assert!(
+                authorize_batch(
+                    &initial.overlay(&empty),
+                    now,
+                    GRANTEE,
+                    &batch.encode_to_vec(),
+                    2
+                )
+                .is_err_and(|err| err.to_string().contains("message count"))
+            );
+            let accepted = authorize(
+                &initial.overlay(&empty),
+                now,
+                GRANTEE,
+                &batch.encode_to_vec(),
+            )?;
+            assert_eq!(accepted.grants.iter().count(), usize::from(i));
+            let actual: Vec<_> = accepted
+                .actions
+                .iter()
+                .map(|action| match action {
+                    Authorized::Delegate(msg) => msg.delegator_address.as_str(),
+                    _ => unreachable!("delegation changed type"),
+                })
+                .collect();
+            assert_eq!(actual, owners);
+        }
+    }
+    let state = initial.overlay(&empty);
+    assert!(
+        authorize(&state, now, GRANTEE, &batch.encode_to_vec())
+            .is_err_and(|e| e.to_string().contains("message count"))
+    );
+    batch.msgs.truncate(MAX_ACTIONS + 1);
+    batch.msgs[MAX_ACTIONS].type_url = send::MSG_SEND.into();
+    assert!(
+        authorize(&state, now, GRANTEE, &batch.encode_to_vec())
+            .is_err_and(|e| e.to_string().contains("message count"))
+    );
     Ok(())
 }

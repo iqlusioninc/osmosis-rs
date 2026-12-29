@@ -538,12 +538,7 @@ fn run_messages_after_epoch(
                         &mut touched,
                     );
                     dispatcher.transfer_meter = transfer_meter.cloned();
-                    match dispatcher.apply_message(
-                        &tx.sender,
-                        &message.type_url,
-                        &message.value,
-                        tx.gas_wanted,
-                    ) {
+                    match dispatcher.apply_message(tx, message) {
                         Ok(contracts::Outcome::Data(data)) => data,
                         Ok(contracts::Outcome::CallbackOutOfGas) => {
                             return Ok(Delivery::failed(tx, 11));
