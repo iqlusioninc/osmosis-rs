@@ -16,6 +16,7 @@ def main():
     delegate = bytes.fromhex("d110f95ac9d3a9641ad6179f6491a7134853eb27")
     grant = b"\x01\x14" + owner + b"\x14" + delegate + b"/cosmos.bank.v1beta1.MsgSend"
     collector = hashlib.sha256(b"fee_collector").digest()[:20]
+    record.query("bank", b"\x00")
     record.query("bank", b"\x05")
     record.query("bank", b"\x04uosmo")
     record.query("tokenfactory", b"denoms|uosmo|beforesendhook")

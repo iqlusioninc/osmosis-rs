@@ -2,12 +2,19 @@
 //! from the state root. Neither result is supplied to message execution.
 
 use super::*;
-use crate::replay::recorded::{Recording, check_balances};
+use crate::replay::recorded::{Recording, check_balances, send_policy};
 use cosmos_sdk_store::{auth, staking as keys};
 use osmosis_verify::chain::{Config, Follower, Time};
 use osmosis_verify::state::State;
 
-fn check(fixture: &str, height: i64, hash: &str, code: u32, used: i64) -> Result<()> {
+fn check(
+    fixture: &str,
+    bank: Option<&str>,
+    height: i64,
+    hash: &str,
+    code: u32,
+    used: i64,
+) -> Result<()> {
     let rpc = Recording(serde_json::from_str(fixture)?);
     let mut follower = Follower::new(&rpc, height, &hex::decode(hash)?, Config::default())?;
     let now = Time::from_unix(1_798_387_200, 0);
@@ -24,16 +31,11 @@ fn check(fixture: &str, height: i64, hash: &str, code: u32, used: i64) -> Result
         None,
     )?;
     let bank_send = admitted.tx.messages[0].type_url == send::MSG_SEND;
-    let mut policy = Changes::default();
-    if bank_send {
-        // The adjacent reverse index has an empty value. As in the
-        // multisend fixture, require the proof-only read to fail and
-        // model the absent override in this isolated gas comparison.
-        // Replay against the full database reads the actual policy.
-        let key = b"\x04uosmo";
-        assert!(parent.get("bank", key).is_err());
-        policy.remove("bank", key.to_vec());
-    }
+    assert_eq!(bank.is_some(), bank_send);
+    let policy = match bank {
+        Some(witness) => send_policy(&rpc, &block, witness, &["uosmo"])?,
+        None => Changes::default(),
+    };
     let parent = policy.overlay(&parent);
     let delivery = run_admitted(
         &ante.overlay(&parent),
@@ -95,6 +97,7 @@ fn check(fixture: &str, height: i64, hash: &str, code: u32, used: i64) -> Result
 fn delegation_gas_with_a_nonempty_memo() -> Result<()> {
     check(
         include_str!("../../../osmosis-verify/tests/fixtures/delegate-gas-79260111.json"),
+        None,
         79_260_111,
         "D220F54EE43AE4AFA8F81056B44EFA896635990E35A4B99A8AE83E6126554738",
         0,
@@ -106,6 +109,7 @@ fn delegation_gas_with_a_nonempty_memo() -> Result<()> {
 fn delegation_gas_with_direct_signing() -> Result<()> {
     check(
         include_str!("../../../osmosis-verify/tests/fixtures/delegate-gas-79261348.json"),
+        None,
         79_261_348,
         "3D0EF38DB0E0CD52D167A3272792D368F496D9C38B7886ADAFB58BDBA0F6F4D8",
         0,
@@ -117,6 +121,7 @@ fn delegation_gas_with_direct_signing() -> Result<()> {
 fn delegation_gas_with_a_reward_transfer() -> Result<()> {
     check(
         include_str!("../../../osmosis-verify/tests/fixtures/delegate-gas-79262160.json"),
+        None,
         79_262_160,
         "639C4FA3BD4F124851A57254EF767CBEE72BAFCC2E172DBB5F3725A07D1F5E69",
         0,
@@ -128,6 +133,7 @@ fn delegation_gas_with_a_reward_transfer() -> Result<()> {
 fn delegation_gas_stops_on_the_first_write_past_the_limit() -> Result<()> {
     check(
         include_str!("../../../osmosis-verify/tests/fixtures/delegate-gas-79262319.json"),
+        None,
         79_262_319,
         "D9F6F38CEE8B697BA44110029235042421742BF1D95E6C69BE289D7665032746",
         11,
@@ -234,6 +240,9 @@ fn delegation_gas_for_new_stake_and_a_slash_in_the_starting_period() -> Result<(
 fn native_send_gas_creates_a_recipient() -> Result<()> {
     check(
         include_str!("../../../osmosis-verify/tests/fixtures/send-gas-79260316.json"),
+        Some(include_str!(
+            "../../../osmosis-verify/tests/fixtures/bank-79260316.json"
+        )),
         79_260_316,
         "7411BF61B800EC88BFE3C2CC936B63A5E78F5E104E15A6C333DC1241673229E5",
         0,
@@ -245,6 +254,9 @@ fn native_send_gas_creates_a_recipient() -> Result<()> {
 fn native_send_gas_sets_a_key_and_empties_the_balance() -> Result<()> {
     check(
         include_str!("../../../osmosis-verify/tests/fixtures/send-gas-79260331.json"),
+        Some(include_str!(
+            "../../../osmosis-verify/tests/fixtures/bank-79260331.json"
+        )),
         79_260_331,
         "19B895D288746409868A0C3C40DF3E9975CC33EF5D282B46C263723ABE9B1D8F",
         0,
@@ -256,6 +268,9 @@ fn native_send_gas_sets_a_key_and_empties_the_balance() -> Result<()> {
 fn native_send_gas_credits_an_existing_recipient() -> Result<()> {
     check(
         include_str!("../../../osmosis-verify/tests/fixtures/send-gas-79260502.json"),
+        Some(include_str!(
+            "../../../osmosis-verify/tests/fixtures/bank-79260502.json"
+        )),
         79_260_502,
         "0C9E51E21548FE9DC373ABE7C27A1D241F7C873814DA3EB2E416ECAABD483E6E",
         0,
