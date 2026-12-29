@@ -353,7 +353,7 @@ impl Position {
             tokens: &bonded.tokens,
             shares: &bonded.shares,
         };
-        delegator.initialize(changes, period, next, &held)?;
+        delegator.initialize(store, changes, period, next, &held)?;
         self.write(changes, sender.sender, next, &held);
         Ok(bonded.issued)
     }

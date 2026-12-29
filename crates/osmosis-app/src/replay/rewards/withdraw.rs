@@ -115,8 +115,8 @@ pub(in crate::replay) fn period_increase(
     })
 }
 
-// Close the current period before calculating the delegator's share. The
-// new history is retained by the validator and the reinitialized delegation.
+// IncrementValidatorPeriod retains one reference for the validator.
+// Delegations and slash events acquire their own references later.
 fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) -> Result<Period> {
     let current_key = key(keys::CURRENT_REWARDS, val)?;
     let current: ValidatorCurrentRewards = decode(&read(store, STORE, &current_key)?)?;
@@ -140,7 +140,7 @@ fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) ->
     ensure!(period.next() != 0, "reward period overflow");
     let history = ValidatorHistoricalRewards {
         cumulative_reward_ratio: to_proto(&sum),
-        reference_count: distribution::acquire_reference(crate::SDK_VERSION, 1)?,
+        reference_count: 1,
     };
     writes.set(
         STORE,
@@ -159,24 +159,70 @@ fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) ->
     })
 }
 
-// A slash retains the closed period for its event. The validator itself
-// keeps the other reference, just as after reinitializing a delegation.
+fn retain(store: &impl Store, changes: &mut Changes, val: &[u8], period: u64) -> Result<()> {
+    let key = historical(val, period)?;
+    let bytes = changes
+        .get(store, STORE, &key)?
+        .context("missing closed reward period")?;
+    let mut history: ValidatorHistoricalRewards = decode(&bytes)?;
+    history.reference_count =
+        distribution::acquire_reference(crate::SDK_VERSION, history.reference_count)?;
+    changes.set(STORE, key, history.encode_to_vec());
+    Ok(())
+}
+
+struct Slash<'a, S> {
+    store: &'a S,
+    writes: &'a mut Changes,
+    operator: &'a [u8],
+    tokens: &'a Int,
+}
+
+impl<S: Store> distribution::SlashKeeper for Slash<'_, S> {
+    type Error = anyhow::Error;
+
+    fn close_period(&mut self) -> Result<u64> {
+        Ok(close(self.store, self.writes, self.operator, self.tokens)?.number)
+    }
+
+    fn retain_period(&mut self, period: u64) -> Result<(), distribution::RetainError<Self::Error>> {
+        // An absent or undecodable proved record is a local replay failure.
+        retain(self.store, self.writes, self.operator, period)
+            .map_err(distribution::RetainError::Fatal)
+    }
+
+    fn write_event(&mut self, height: u64, period: u64, value: Vec<u8>) -> Result<()> {
+        let key = keys::slash_event(&length_prefixed(self.operator)?, height, period);
+        self.writes.set(STORE, key, value);
+        Ok(())
+    }
+}
+
 pub(in crate::replay) fn record_slash(
     store: &impl Store,
     writes: &mut Changes,
-    op: &[u8],
+    operator: &[u8],
     tokens: &Int,
     height: u64,
     fraction: &LegacyDec,
 ) -> Result<()> {
-    let period = close(store, writes, op, tokens)?;
-    let key = keys::slash_event(&length_prefixed(op)?, height, period.number);
-    let event = ValidatorSlashEvent {
-        validator_period: period.number,
-        fraction: fraction.as_scaled().to_string(),
-    };
-    writes.set(STORE, key, event.encode_to_vec());
-    Ok(())
+    distribution::record_slash(
+        crate::SDK_VERSION,
+        i64::try_from(height)?,
+        fraction,
+        &mut Slash {
+            store,
+            writes,
+            operator,
+            tokens,
+        },
+    )
+    .map_err(|err| match err {
+        distribution::SlashError::InvalidFraction => {
+            anyhow::anyhow!("invalid validator slash fraction")
+        }
+        distribution::SlashError::Keeper(error) => error,
+    })
 }
 
 // Keep proof validation and the event bound identical for reward
@@ -495,33 +541,24 @@ impl Delegator<'_> {
         Ok((end.number, response))
     }
 
-    // A full redemption does not reinitialize a delegation. Release the
-    // reference reserved by close and discard the old starting info.
-    pub(in crate::replay) fn remove(
-        &self,
-        store: &impl Store,
-        changes: &mut Changes,
-        period: u64,
-    ) -> Result<()> {
-        release(store, changes, self.operator, period)?;
+    // Full redemption deletes starting info without retaining the new period.
+    pub(in crate::replay) fn remove(&self, changes: &mut Changes) -> Result<()> {
         changes.remove(STORE, self.key()?);
         Ok(())
     }
 
     pub(in crate::replay) fn initialize(
         &self,
+        store: &impl Store,
         changes: &mut Changes,
         previous_period: u64,
         rate: ExchangeRate<'_>,
         shares: &LegacyDec,
     ) -> Result<()> {
-        let stake = rate.tokens_from_shares_truncated(shares)?;
-        let next = DelegatorStartingInfo {
-            previous_period,
-            stake: stake.as_scaled().to_string(),
-            height: self.height,
-        };
-        changes.set(STORE, self.key()?, next.encode_to_vec());
+        retain(store, changes, self.operator, previous_period)?;
+        let info =
+            distribution::StartingInfo::from_shares(previous_period, self.height, rate, shares)?;
+        changes.set(STORE, self.key()?, info.encode());
         Ok(())
     }
 }
@@ -592,7 +629,7 @@ pub(in crate::replay) fn apply(
     };
     let (period, response) =
         delegator.settle(store, changes, rate, Some(&shares), Trigger::Explicit)?;
-    delegator.initialize(changes, period, rate, &shares)?;
+    delegator.initialize(store, changes, period, rate, &shares)?;
     Ok(Outcome::Paid(response))
 }
 
@@ -711,6 +748,89 @@ mod tests {
         assert_eq!(calculate(LegacyDec::new(5), 50)?, rewards(20));
         assert!(calculate(LegacyDec::new(4), 50).is_err());
         assert_eq!(calculate(LegacyDec::new(10), 40)?, Vec::<DecCoin>::new());
+        Ok(())
+    }
+
+    #[test]
+    fn closing_a_period_reserves_only_the_validator_reference() -> Result<()> {
+        let val = [7; 20];
+        let mut initial = Changes::default();
+        initial.set(
+            STORE,
+            key(keys::CURRENT_REWARDS, &val)?,
+            ValidatorCurrentRewards {
+                period: 2,
+                rewards: Vec::new(),
+            }
+            .encode_to_vec(),
+        );
+        let base = initial.overlay(&Periods);
+        let mut changes = Changes::default();
+        let rate = ExchangeRate {
+            tokens: &Int::from_u64(2),
+            shares: &LegacyDec::new(3),
+        };
+        let period = close(&base, &mut changes, &val, rate.tokens)?;
+        let history = historical(&val, period.number)?;
+        let references = |staged: &Changes| -> Result<u32> {
+            let saved: ValidatorHistoricalRewards =
+                decode(&read(&staged.overlay(&base), STORE, &history)?)?;
+            Ok(saved.reference_count)
+        };
+        assert_eq!(references(&changes)?, 1);
+        let owner = [8; 20];
+        let delegator = Delegator {
+            owner: &owner,
+            operator: &val,
+            height: 23,
+        };
+        delegator.initialize(&base, &mut changes, period.number, rate, &LegacyDec::one())?;
+        assert_eq!(references(&changes)?, 2);
+        let saved: DelegatorStartingInfo =
+            decode(&read(&changes.overlay(&base), STORE, &delegator.key()?)?)?;
+        assert_eq!(saved.height, 23);
+        assert_eq!(saved.previous_period, period.number);
+        assert_eq!(saved.stake, "666666666666666666");
+        Ok(())
+    }
+
+    #[test]
+    fn a_slash_rejects_an_invalid_fraction_before_closing_a_period() -> Result<()> {
+        let val = [7; 20];
+        let mut initial = Changes::default();
+        initial.set(
+            STORE,
+            key(keys::CURRENT_REWARDS, &val)?,
+            ValidatorCurrentRewards {
+                period: 2,
+                rewards: Vec::new(),
+            }
+            .encode_to_vec(),
+        );
+        let base = initial.overlay(&Periods);
+        let mut changes = Changes::default();
+        for invalid in [LegacyDec::new(-1), LegacyDec::new(2)] {
+            assert!(
+                record_slash(&base, &mut changes, &val, &Int::from_u64(2), 23, &invalid).is_err()
+            );
+            assert_eq!(changes.iter().count(), 0);
+        }
+        record_slash(
+            &base,
+            &mut changes,
+            &val,
+            &Int::from_u64(2),
+            23,
+            &LegacyDec::one(),
+        )?;
+        let after = changes.overlay(&base);
+        let history: ValidatorHistoricalRewards =
+            decode(&read(&after, STORE, &historical(&val, 2)?)?)?;
+        assert_eq!(history.reference_count, 2);
+        let slash = keys::slash_event(&length_prefixed(&val)?, 23, 2);
+        let event: ValidatorSlashEvent = decode(&read(&after, STORE, &slash)?)?;
+        assert_eq!(event.validator_period, 2);
+        assert_eq!(event.fraction, "1000000000000000000");
         Ok(())
     }
 

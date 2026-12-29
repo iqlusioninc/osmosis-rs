@@ -97,10 +97,10 @@ impl Position {
             Trigger::BeforeSharesChange,
         )?;
         if remaining.is_zero() {
-            delegator.remove(store, changes, period)?;
+            delegator.remove(changes)?;
         } else {
             // AfterDelegationModified runs before RemoveValidatorTokensAndShares.
-            delegator.initialize(changes, period, rate, &remaining)?;
+            delegator.initialize(store, changes, period, rate, &remaining)?;
         }
         // JailValidator and the token update share one final record in
         // replay. The EndBlock index pass removes the previous rank.
