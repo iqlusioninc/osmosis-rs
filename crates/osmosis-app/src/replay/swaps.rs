@@ -868,6 +868,11 @@ pub(super) fn update_volume(
         } else {
             Prices::concentrated(&pools::concentrated(store, reference)?)?.osmo_spot(denom)?
         };
+        // A missing directional spot skips tracking altogether. A valid
+        // quote that rounds down to zero volume still creates a counter.
+        if price.is_zero() {
+            return Ok(());
+        }
         price.checked_mul_int(volume_in)?.truncate_int()
     };
     let key = format!("\x03|{id}|").into_bytes();
@@ -907,6 +912,43 @@ pub(super) fn update_volume(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_concentrated_quote_skips_the_volume_write() -> Result<()> {
+        struct Reference;
+        impl Store for Reference {
+            fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+                Ok((store == "protorev" && key == b"\x02\x02uosmo|token")
+                    .then(|| 1u64.to_be_bytes().to_vec()))
+            }
+        }
+        let mut pool = pools::Concentrated {
+            id: 1,
+            token0: "uosmo".into(),
+            token1: "token".into(),
+            current_sqrt_price: format!("2{}", "0".repeat(42)),
+            ..Default::default()
+        };
+        let mut changes = Changes::default();
+        let mut trade = |pool: &pools::Concentrated| -> Result<_> {
+            let prices = Prices::concentrated(pool)?;
+            update_volume(
+                &Reference,
+                &mut changes,
+                1,
+                Some(&prices),
+                "token",
+                &Int::from_u64(1),
+            )?;
+            changes.get(&Reference, "poolmanager", b"\x03|1|")
+        };
+        assert!(trade(&pool)?.is_none());
+        // The reverse direction is still valid.
+        std::mem::swap(&mut pool.token0, &mut pool.token1);
+        let volume: Volume = decode(&trade(&pool)?.context("expected volume")?)?;
+        assert_eq!(volume.coins[0].amount, b"4000000000000");
+        Ok(())
+    }
 
     #[test]
     fn first_volume_can_be_empty_before_a_later_trade() -> Result<()> {
