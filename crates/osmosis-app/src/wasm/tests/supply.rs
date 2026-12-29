@@ -138,7 +138,7 @@ fn stargate_charges_the_pending_supply_and_absent_offset_once() -> Result<()> {
     host.storage_meter = Some(TransactionGas::new(2_452));
     assert!(
         host.query(&query)
-            .is_err_and(|err| err.is::<StorageOutOfGas>())
+            .is_err_and(|err| err.is::<TransferOutOfGas>())
     );
     assert_eq!(
         host.storage_meter
@@ -187,7 +187,7 @@ fn local_vm_limit_is_distinct_from_transaction_exhaustion() -> Result<()> {
         .query_with_limit(query, cosmos_sdk_wasmd::GAS_MULTIPLIER * 1_000 - 1)
         .err()
         .context("budget")?;
-    assert!(!err.is::<StorageOutOfGas>());
+    assert!(!err.is::<TransferOutOfGas>());
     assert!(err.to_string().contains("local VM query budget"));
     assert_eq!(
         host.storage_meter.as_ref().context("meter")?.consumed(),

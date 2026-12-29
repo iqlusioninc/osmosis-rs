@@ -23,7 +23,7 @@ use wasmer::{Engine, Module};
 use crate::bank::address;
 use bridge::{Api, Bridge, Finished, Request};
 use host::Host;
-pub(crate) use host::StorageOutOfGas;
+pub(crate) use host::TransferOutOfGas;
 
 const MAX_CODE_BYTES: usize = 8 << 20;
 const MEMORY_LIMIT: Size = Size::mebi(32);

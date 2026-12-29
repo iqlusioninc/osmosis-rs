@@ -11,7 +11,7 @@ use cosmwasm_vm::{BackendApi, BackendError, BackendResult, GasInfo, Querier, Sto
 
 use super::host::Host;
 
-// These are client execution bounds. The VM does not simulate SDK gas.
+// These are local execution limits. The SDK meter charges host calls separately.
 type Job = Box<dyn FnOnce(&mut Host<'_>) + Send>;
 
 pub(super) enum Request {

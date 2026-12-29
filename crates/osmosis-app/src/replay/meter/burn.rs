@@ -29,7 +29,7 @@ impl Meter {
     ) -> Result<TransactionGas> {
         let result = self.before_sudo(store, debits, msg, value, limiter);
         if self.0.first_out_of_gas().is_some() {
-            return Err(crate::wasm::StorageOutOfGas.into());
+            return Err(crate::wasm::TransferOutOfGas.into());
         }
         result?;
         Ok(self.0)
@@ -170,7 +170,7 @@ mod tests {
             meter.burn(&Parent, &debits, &msg, &value, LIMITER)
         };
         assert_eq!(run(121_282)?.consumed(), 121_282);
-        assert!(run(121_281).is_err_and(|e| e.is::<crate::wasm::StorageOutOfGas>()));
+        assert!(run(121_281).is_err_and(|e| e.is::<crate::wasm::TransferOutOfGas>()));
         Ok(())
     }
 }
