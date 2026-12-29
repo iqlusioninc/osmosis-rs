@@ -57,14 +57,85 @@ impl Index {
         let mut index = Self::default();
         for (name, key, value) in changes.iter() {
             if name == STORE && key.first() == Some(&keys::VALIDATORS) {
-                index.replace(store, key, value)?;
+                index.replace(store, changes, key, value)?;
             }
         }
         Ok(index)
     }
 
-    fn replace(&mut self, store: &impl Store, key: &[u8], value: Option<&[u8]>) -> Result<()> {
-        let old: Validator = decode(&read(store, STORE, key)?)?;
+    // A self-bond can insert a new operator. Its zero-token rank never
+    // reached the parent store. Rank only its final stake for the block.
+    fn insert(
+        &mut self,
+        store: &impl Store,
+        changes: &Changes,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<()> {
+        let validator: Validator = decode(value)?;
+        let op = operator(&validator.operator_address)?;
+        let field = length_prefixed(&op)?;
+        ensure!(
+            key == address_key(keys::VALIDATORS, &field),
+            "wrong new validator key"
+        );
+        ensure!(
+            validator.status == BondStatus::Unbonded as i32,
+            "new validator was already active"
+        );
+        ensure!(
+            store
+                .get(STORE, &keys::last_validator_power(&field))?
+                .is_none(),
+            "new operator has last power"
+        );
+        // A new record must come from a complete registration. Check both
+        // indexes even if the operator will stay outside the active set.
+        let cons = length_prefixed(&consensus_key(&validator)?.address())?;
+        let operator_key = address_key(keys::VALIDATORS_BY_CONS_ADDR, &cons);
+        let pubkey_key = address_key(cosmos_sdk_store::slashing::ADDR_PUBKEY, &cons);
+        let pubkey = validator
+            .consensus_pubkey
+            .as_ref()
+            .context("missing validator key")?;
+        ensure!(
+            changes.get(store, STORE, &operator_key)?.as_ref() == Some(&op),
+            "wrong new validator index in staking"
+        );
+        ensure!(
+            changes.get(store, "slashing", &pubkey_key)? == Some(pubkey.encode_to_vec()),
+            "wrong new validator index in slashing"
+        );
+        if validator.jailed {
+            return Ok(());
+        }
+        let power = PowerReduction::default()
+            .potential(&amount(validator.tokens.as_bytes())?)
+            .context("validator power overflow")?;
+        let rank = keys::power_index(power, &field);
+        ensure!(
+            store.get(STORE, &rank)?.is_none(),
+            "new operator already ranked"
+        );
+        self.ranks.set(STORE, rank, op);
+        self.rescan |= power > 0;
+        Ok(())
+    }
+
+    fn replace(
+        &mut self,
+        store: &impl Store,
+        changes: &Changes,
+        key: &[u8],
+        value: Option<&[u8]>,
+    ) -> Result<()> {
+        let Some(prior) = store.get(STORE, key)? else {
+            if let Some(next) = value {
+                self.insert(store, changes, key, next)?;
+            }
+            return Ok(());
+        };
+        let old: Validator = decode(&prior)?;
         let op = operator(&old.operator_address)?;
         let field = length_prefixed(&op)?;
         ensure!(

@@ -19,7 +19,7 @@ use super::{
     rewards::withdraw::WITHDRAW,
     send,
     staking::{
-        delegate::{DELEGATE, unjail::UNJAIL},
+        delegate::{DELEGATE, create, unjail::UNJAIL},
         edit,
     },
     tx,
@@ -45,7 +45,9 @@ pub(super) fn covers(
 ) -> Result<bool> {
     let [msg] = messages else { return Ok(false) };
     let supported = match msg.type_url.as_str() {
-        DELEGATE | WITHDRAW | UNJAIL | edit::EDIT => return Ok(had_key && fee.pool.is_none()),
+        DELEGATE | WITHDRAW | UNJAIL | edit::EDIT | create::CREATE => {
+            return Ok(had_key && fee.pool.is_none());
+        }
         #[cfg(feature = "wasm")]
         super::ibc::TRANSFER => super::ibc::decode_transfer(&msg.value)?.token.is_some(),
         send::MSG_SEND => {
@@ -80,6 +82,7 @@ impl Meter {
     ) -> Result<Delivery> {
         let height = header.height;
         let charged = match tx.messages[0].type_url.as_str() {
+            create::CREATE => self.create_validator(store, &delivery, tx, header),
             edit::EDIT => self.validator_edit(store, tx, header.time, delivery.receipt.code),
             UNJAIL => self.unjail(store, &delivery, tx),
             DELEGATE => self.delegate(store, &delivery.changes, tx, u64::try_from(height)?),

@@ -23,7 +23,7 @@ pub(in crate::replay) enum Outcome {
     Rejected(u32),
 }
 
-fn view(d: &pb::Description) -> Description<'_> {
+pub(super) fn view(d: &pb::Description) -> Description<'_> {
     Description {
         moniker: &d.moniker,
         identity: &d.identity,
@@ -33,7 +33,7 @@ fn view(d: &pb::Description) -> Description<'_> {
     }
 }
 
-fn minimum(raw: Option<Vec<u8>>) -> Result<LegacyDec> {
+pub(super) fn minimum(raw: Option<Vec<u8>>) -> Result<LegacyDec> {
     let params: pb::Params = decode(&raw.context("missing staking parameters")?)?;
     ensure!(
         !params.min_commission_rate.is_empty(),
@@ -168,11 +168,7 @@ pub(in crate::replay) fn evaluate(
     Ok(Outcome::Updated(key, val.encode_to_vec()))
 }
 
-// Optional custom fields are emitted as decimal strings in sign bytes.
-// A description's empty string clears a value, but its JSON key is omitted.
-pub(in crate::replay) fn legacy(raw: &[u8]) -> Result<Value> {
-    let msg: pb::MsgEditValidator = decode(raw)?;
-    let desc = msg.description.unwrap_or_default();
+pub(super) fn legacy_description(desc: pb::Description) -> Value {
     let mut description = json!({});
     for (key, value) in [
         ("moniker", desc.moniker),
@@ -185,6 +181,15 @@ pub(in crate::replay) fn legacy(raw: &[u8]) -> Result<Value> {
             description[key] = Value::String(value);
         }
     }
+    description
+}
+
+// Optional custom fields are emitted as decimal strings in sign bytes.
+// A description's empty string clears a value, but its JSON key is omitted.
+pub(in crate::replay) fn legacy(raw: &[u8]) -> Result<Value> {
+    let msg: pb::MsgEditValidator = decode(raw)?;
+    let desc = msg.description.unwrap_or_default();
+    let description = legacy_description(desc);
     let mut value = json!({"description":description,"validator_address":msg.validator_address});
     if !msg.commission_rate.is_empty() {
         let rate = LegacyDec::unmarshal(msg.commission_rate.as_bytes())?;

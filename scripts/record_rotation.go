@@ -4,6 +4,7 @@
 // Pass "downtime" for the BeginBlock missed-vote and jail cases or
 // "unjail" for the slashing message, its gas and validator selection.
 // Use "edits" for validator descriptions, commissions and self-bond limits.
+// Use "creations" for validator creation, bank and distribution hooks.
 package main
 
 import (
@@ -18,8 +19,10 @@ import (
 	"cosmossdk.io/core/address"
 	"cosmossdk.io/core/comet"
 	sdkerrors "cosmossdk.io/errors"
+	"cosmossdk.io/log"
 	"cosmossdk.io/math"
 	store "cosmossdk.io/store/types"
+	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	"github.com/cosmos/cosmos-sdk/codec"
 	addr "github.com/cosmos/cosmos-sdk/codec/address"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
@@ -28,10 +31,18 @@ import (
 	"github.com/cosmos/cosmos-sdk/runtime"
 	"github.com/cosmos/cosmos-sdk/testutil"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	authkeeper "github.com/cosmos/cosmos-sdk/x/auth/keeper"
+	auth "github.com/cosmos/cosmos-sdk/x/auth/types"
+	bankkeeper "github.com/cosmos/cosmos-sdk/x/bank/keeper"
+	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	distkeeper "github.com/cosmos/cosmos-sdk/x/distribution/keeper"
+	dist "github.com/cosmos/cosmos-sdk/x/distribution/types"
+	paramtypes "github.com/cosmos/cosmos-sdk/x/params/types"
 	slashkeeper "github.com/cosmos/cosmos-sdk/x/slashing/keeper"
 	slashing "github.com/cosmos/cosmos-sdk/x/slashing/types"
 	"github.com/cosmos/cosmos-sdk/x/staking/keeper"
 	staking "github.com/cosmos/cosmos-sdk/x/staking/types"
+	factory "github.com/osmosis-labs/osmosis/v33/x/tokenfactory/keeper"
 )
 
 type accounts struct{ staking.AccountKeeper }
@@ -114,6 +125,10 @@ func main() {
 	cfg.SetBech32PrefixForAccount("osmo", "osmopub")
 	cfg.SetBech32PrefixForValidator("osmovaloper", "osmovaloperpub")
 	cfg.SetBech32PrefixForConsensusNode("osmovalcons", "osmovalconspub")
+	if len(os.Args) == 2 && os.Args[1] == "creations" {
+		creations()
+		return
+	}
 	keys := store.NewKVStoreKeys("staking", "slashing")
 	ctx := testutil.DefaultContextWithKeys(keys, nil, nil).WithBlockHeight(42).WithBlockTime(time.Unix(1750000000, 123456789).UTC())
 	registry := codectypes.NewInterfaceRegistry()
@@ -462,6 +477,121 @@ func edits(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper.Keeper,
 		_, code, _ := sdkerrors.ABCIInfo(err, false)
 		if err != nil && len(changes(result.Parent, snapshot(branch, keys))) != 0 {
 			panic("failed validator edit wrote state")
+		}
+		_, err = k.ApplyAndReturnValidatorSetUpdates(branch)
+		must(err)
+		result.Cases = append(result.Cases, editResult{tc.name, hex.EncodeToString(body), sign, code, meter.GasConsumed(), changes(result.Parent, snapshot(branch, keys))})
+	}
+	output := json.NewEncoder(os.Stdout)
+	output.SetIndent("", "  ")
+	must(output.Encode(result))
+}
+
+// Create the parent with a real self-delegation. Use the v33 bank
+// and token factory transfer hooks so gas includes both hook lookups.
+func creations() {
+	keys := store.NewKVStoreKeys("acc", "bank", "staking", "slashing", "distribution", "tokenfactory", "params")
+	ctx := testutil.DefaultContextWithKeys(keys, nil, nil).WithBlockHeight(41).WithBlockTime(time.Unix(1749999999, 123456789).UTC())
+	ctx = ctx.WithConsensusParams(cmtproto.ConsensusParams{Validator: &cmtproto.ValidatorParams{PubKeyTypes: []string{"ed25519"}}})
+	registry := codectypes.NewInterfaceRegistry()
+	crypto.RegisterInterfaces(registry)
+	auth.RegisterInterfaces(registry)
+	staking.RegisterInterfaces(registry)
+	cdc := codec.NewProtoCodec(registry)
+	amino := codec.NewLegacyAmino()
+	crypto.RegisterCrypto(amino)
+	staking.RegisterLegacyAminoCodec(amino)
+	authority := auth.NewModuleAddress("gov").String()
+	permissions := map[string][]string{
+		staking.BondedPoolName: {auth.Staking, auth.Burner}, staking.NotBondedPoolName: {auth.Staking, auth.Burner},
+		dist.ModuleName: nil,
+	}
+	ak := authkeeper.NewAccountKeeper(cdc, runtime.NewKVStoreService(keys["acc"]), auth.ProtoBaseAccount, permissions, addr.NewBech32Codec("osmo"), "osmo", authority)
+	bk := bankkeeper.NewBaseKeeper(cdc, runtime.NewKVStoreService(keys["bank"]), ak, nil, authority, log.NewNopLogger())
+	// Pass the bank keeper by pointer so staking sees the token factory
+	// hooks registered after construction, as in app/keepers.
+	k := keeper.NewKeeper(cdc, runtime.NewKVStoreService(keys["staking"]), &ak, &bk, authority, addr.NewBech32Codec("osmovaloper"), addr.NewBech32Codec("osmovalcons"))
+	sk := slashkeeper.NewKeeper(cdc, amino, runtime.NewKVStoreService(keys["slashing"]), k, authority)
+	dk := distkeeper.NewKeeper(cdc, runtime.NewKVStoreService(keys["distribution"]), &ak, &bk, k, auth.FeeCollectorName, authority)
+	subspace := paramtypes.NewSubspace(cdc, amino, keys["params"], store.NewTransientStoreKey("transient"), "tokenfactory")
+	tf := factory.NewKeeper(keys["tokenfactory"], subspace, permissions, &ak, &bk, &dk)
+	bk.SetHooks(banktypes.NewMultiBankHooks(tf.Hooks()))
+	k.SetHooks(staking.NewMultiStakingHooks(dk.Hooks(), sk.Hooks()))
+	for _, name := range []string{staking.BondedPoolName, staking.NotBondedPoolName, dist.ModuleName} {
+		ak.GetModuleAccount(ctx, name)
+	}
+	gen := banktypes.DefaultGenesisState()
+	owner := func(n byte) sdk.AccAddress { return bytes.Repeat([]byte{n}, 20) }
+	for _, n := range []byte{1, 2} {
+		op := owner(n)
+		ak.SetAccount(ctx, ak.NewAccountWithAddress(ctx, op))
+		gen.Balances = append(gen.Balances, banktypes.Balance{Address: op.String(), Coins: sdk.NewCoins(sdk.NewInt64Coin("uosmo", 20000000))})
+	}
+	bk.InitGenesis(ctx, gen)
+	must(dk.FeePool.Set(ctx, dist.InitialFeePool()))
+	params := staking.DefaultParams()
+	params.MaxValidators = 1
+	params.BondDenom = "uosmo"
+	params.MinCommissionRate = math.LegacyMustNewDecFromStr("0.04")
+	params.UnbondingTime = 4 * time.Hour
+	must(k.SetParams(ctx, params))
+	server := keeper.NewMsgServerImpl(k)
+	makeMsg := func(operator, key byte, amount int64) *staking.MsgCreateValidator {
+		pk := &ed25519.PubKey{Key: bytes.Repeat([]byte{key}, 32)}
+		rates := staking.NewCommissionRates(math.LegacyMustNewDecFromStr("0.7"), math.LegacyOneDec(), math.LegacyMustNewDecFromStr("0.02"))
+		msg, err := staking.NewMsgCreateValidator(sdk.ValAddress(owner(operator)).String(), pk, sdk.NewInt64Coin("uosmo", amount), staking.NewDescription("validator", "id", "", "contact@example.org", "é"), rates, math.OneInt())
+		must(err)
+		return msg
+	}
+	_, err := server.CreateValidator(ctx, makeMsg(1, 11, 6000001))
+	must(err)
+	_, err = k.ApplyAndReturnValidatorSetUpdates(ctx)
+	must(err)
+	ctx = ctx.WithBlockHeight(42).WithBlockTime(ctx.BlockTime().Add(time.Second))
+	result := struct {
+		Parent records
+		Cases  []editResult
+	}{Parent: snapshot(ctx, keys)}
+	for _, tc := range []struct {
+		name   string
+		amount int64
+	}{
+		{"bonded", 7000002}, {"standby", 5000003}, {"tie", 6000004}, {"sub_power", 999999}, {"entire_balance", 20000000},
+		{"insufficient", 20000001}, {"below_minimum", 5}, {"floor", 7000001}, {"duplicate_owner", 7000001}, {"duplicate_key", 7000001},
+		{"zero", 0}, {"empty", 1}, {"length", 7000001}, {"denom", 2}, {"invalid_rate", 7}, {"change_limit", 7},
+	} {
+		msg := makeMsg(2, 12, tc.amount)
+		switch tc.name {
+		case "below_minimum":
+			msg.MinSelfDelegation = math.NewInt(6)
+		case "floor":
+			msg.Commission.Rate = math.LegacyMustNewDecFromStr("0.039999999999999999")
+		case "duplicate_owner":
+			msg = makeMsg(1, 12, tc.amount)
+		case "duplicate_key":
+			msg = makeMsg(2, 11, tc.amount)
+		case "empty":
+			msg.Description = staking.Description{}
+		case "length":
+			msg.Description.Moniker = string(bytes.Repeat([]byte("é"), 36))
+		case "denom":
+			msg.Value.Denom = "other"
+		case "invalid_rate":
+			msg.Commission.MaxRate = math.LegacyMustNewDecFromStr("0.5")
+		case "change_limit":
+			msg.Commission.MaxChangeRate = math.LegacyMustNewDecFromStr("1.01")
+		}
+		body, err := msg.Marshal()
+		must(err)
+		sign, err := amino.MarshalJSON(msg)
+		must(err)
+		branch, _ := ctx.CacheContext()
+		child, commit := branch.CacheContext()
+		meter := store.NewInfiniteGasMeter()
+		_, err = server.CreateValidator(child.WithGasMeter(meter), msg)
+		_, code, _ := sdkerrors.ABCIInfo(err, false)
+		if err == nil {
+			commit()
 		}
 		_, err = k.ApplyAndReturnValidatorSetUpdates(branch)
 		must(err)
