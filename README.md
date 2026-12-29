@@ -344,11 +344,18 @@ use `--commit --blocks N`. If a later block fails, earlier successful commits
 remain. Use a checkpoint matching the resulting local height when resuming.
 Add `--trace-roots` to print proposed per-store roots to stderr.
 
-Replay handles ordinary heights with an unchanged set of bonded operators
-and accounts for missed votes in the Osmosis signing window. The validator
-order comes from the previous verified header. The slashing test compares
-the bitmaps and counters for a new absence and an expired miss at
-79,255,003 with the next committed state. Downtime penalties remain unsupported.
+Replay counts votes in the Osmosis signing window using the previous
+verified validator set. During the consensus update delay the last
+commit can include a validator already in jail. The staking keeper
+skips those votes. The slashing test compares the bitmaps and counters
+for a new absence and an expired miss at 79,255,003 with the next
+committed state.
+
+With a zero downtime slash fraction, a validator past both thresholds
+enters jail. Replay clears its missed-vote chunks, keeps its signing
+offset and computes its release time. EndBlock updates the power index,
+validator set and staking pools. Replay stops before applying a nonzero
+downtime penalty or scanning more than 1,024 chunks for one validator.
 
 Before transactions, replay checks the first authorization expiry and
 deletes each expired queue entry and its message authorizations. Grants
@@ -447,7 +454,9 @@ validator records. They include a returning validator, two departures
 at one height, a tie and a rotation with no net bank transfer. Run
 `go run /path/to/osmosis-rs/scripts/record_rotation.go` in the Osmosis
 v33.0.0 checkout to reproduce the staking and slashing store changes
-and the staking keeper's calls to the bank.
+and the staking keeper's calls to the bank. Add the argument `downtime`
+to reproduce the six vote-window cases in
+`staking/tests/rotation/downtime.json`.
 
 To refresh the extra
 parent proofs, run `python3 scripts/record_validators.py HTTPS_RPC_URL`
@@ -751,7 +760,7 @@ bytes. Both direct and legacy Amino encoding use cosmos-sdk-signing.
 The application uses the same `Int` and `LegacyDec` types as the bank
 and reward keepers through `cosmos-sdk-math`. The SDK slashing rules use
 the validator's start height to select a missed-vote bit. Unchanged votes
-leave the bitmap and signing record untouched.
+leave the bitmap and signing record untouched unless a jail is due.
 
 At 79,241,363 a validator withdrew self-delegation rewards and commission
 in one transaction. The offline test checks the two ordered responses and
@@ -1251,14 +1260,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,279,001. The 5,422 transactions and block handlers produced
-335,582 writes across 24,000 consecutive blocks. Each commit matched the
+reached 79,280,001. The 5,527 transactions and block handlers produced
+346,902 writes across 25,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,279,001 all 39 reopened store roots matched proofs from a
+through 79,280,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 3000` with
 `https://rpc.lavenderfive.com/osmosis`. The final app hash was
-`D08852E805001A7532CF20171A3570729A49BCBC7192348F21C268DE0022E948`.
+`E7BAFF18452B5158888684632174A5245971BBD77074DB018CC47CC3EDF5975D`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

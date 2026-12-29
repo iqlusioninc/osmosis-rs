@@ -1,4 +1,4 @@
-//! Per-height writes for ordinary v33 blocks with the same bonded operators.
+//! Per-height writes and the authenticated staking set for v33 blocks.
 
 mod downtime;
 
@@ -17,7 +17,11 @@ pub(super) fn timestamp(time: Time) -> Result<String> {
     Ok(cosmos_sdk_types::time::sortable(time.seconds, time.nanos))
 }
 
-pub(super) fn apply(store: &impl OrderedStore, block: &Block, changes: &mut Changes) -> Result<()> {
+pub(super) fn apply(
+    store: &impl OrderedStore,
+    block: &Block,
+    changes: &mut Changes,
+) -> Result<Vec<ctypes::Validator>> {
     let header = &block.header;
     // Distribution records the proposer on every block. The address uses
     // the BytesValue wire encoding.
@@ -50,7 +54,11 @@ fn history_key(height: i64) -> Vec<u8> {
     cosmos_sdk_store::staking::historical_info(crate::SDK_VERSION.store_layout(), height)
 }
 
-pub(super) fn history(store: &impl Store, header: &Header, changes: &mut Changes) -> Result<()> {
+pub(super) fn history(
+    store: &impl Store,
+    header: &Header,
+    changes: &mut Changes,
+) -> Result<Vec<ctypes::Validator>> {
     let params =
         Params::decode(read(store, "staking", cosmos_sdk_store::staking::PARAMS)?.as_slice())?;
     let height = header.height;
@@ -71,7 +79,7 @@ pub(super) fn history(store: &impl Store, header: &Header, changes: &mut Changes
     )?;
     let Some(key) = key else {
         changes.extend(staged);
-        return Ok(());
+        return Ok(Vec::new());
     };
     let prior = read(store, "staking", &history_key(height - 1))?;
     let mut info: HistoricalInfo = decode(&prior)?;
@@ -92,7 +100,7 @@ pub(super) fn history(store: &impl Store, header: &Header, changes: &mut Changes
     // History at H+1 includes the staking records after H. Consensus
     // applies power changes at H+2, and a small stake change may never
     // change power at all.
-    super::staking::power::refresh(store, header, &mut info.validators)?;
+    let active = super::staking::power::refresh(store, header, &mut info.validators)?;
     // The SDK's FinalizeBlock context supplies just these header fields.
     let summary = Header {
         chain_id: header.chain_id.clone(),
@@ -106,7 +114,7 @@ pub(super) fn history(store: &impl Store, header: &Header, changes: &mut Changes
     info.header = summary.to_proto().encode_to_vec();
     staged.set("staking", key, info.encode_to_vec());
     changes.extend(staged);
-    Ok(())
+    Ok(active)
 }
 
 #[cfg(test)]

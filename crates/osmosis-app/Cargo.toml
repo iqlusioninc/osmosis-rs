@@ -25,7 +25,7 @@ cosmos-sdk-coins.workspace = true
 cosmos-sdk-gas.workspace = true
 cosmos-sdk-math.workspace = true
 cosmos-sdk-signing.workspace = true
-cosmos-sdk-slashing.workspace = true
+cosmos-sdk-slashing = { workspace = true, features = ["params"] }
 cosmos-sdk-store.workspace = true
 cosmwasm-std = { workspace = true, optional = true }
 cosmwasm-vm = { workspace = true, optional = true }

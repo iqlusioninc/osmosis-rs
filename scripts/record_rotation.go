@@ -1,6 +1,7 @@
 // Run from the Osmosis v33.0.0 module. Compare the complete staking and
 // slashing stores before and after ApplyAndReturnValidatorSetUpdates.
 // Capture the single transfer from the staking keeper at the bank boundary.
+// Pass "downtime" for the BeginBlock missed-vote and jail cases.
 package main
 
 import (
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"cosmossdk.io/core/address"
+	"cosmossdk.io/core/comet"
 	"cosmossdk.io/math"
 	store "cosmossdk.io/store/types"
 	"github.com/cosmos/cosmos-sdk/codec"
@@ -159,6 +161,10 @@ func main() {
 	}
 	must(k.SetUnbondingValidatorsQueue(ctx, end, 35, queued))
 	must(k.SetLastTotalPower(ctx, math.NewInt(17)))
+	if len(os.Args) == 2 && os.Args[1] == "downtime" {
+		downtimeVotes(ctx, keys, k, sk, pools, validators)
+		return
+	}
 	result := fixture{Parent: snapshot(ctx, keys)}
 	for _, tc := range []struct {
 		name   string
@@ -195,6 +201,78 @@ func main() {
 		_, err := k.ApplyAndReturnValidatorSetUpdates(branch)
 		must(err)
 		result.Cases = append(result.Cases, rotation{tc.name, pending, changes(result.Parent, snapshot(branch, keys)), pools.bonded})
+	}
+	output := json.NewEncoder(os.Stdout)
+	output.SetIndent("", "  ")
+	must(output.Encode(result))
+}
+
+// Compare a complete BeginBlock vote update and staking EndBlock on
+// zero-fraction downtime. The two validators start with misses in two
+// different bitmap chunks. Variants exercise the strict boundaries.
+type downtimeCase struct {
+	Name   string
+	Height int64
+	Votes  string
+	Before records
+	Final  records
+	Bonded int64
+}
+type downtimeFixture struct {
+	Parent records
+	Cases  []downtimeCase
+}
+
+func downtimeVotes(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper.Keeper, sk slashkeeper.Keeper, pools *bank, validators []staking.Validator) {
+	p := slashing.DefaultParams()
+	p.SignedBlocksWindow = 2000
+	p.MinSignedPerWindow = math.LegacyMustNewDecFromStr("0.999")
+	p.SlashFractionDowntime = math.LegacyZeroDec()
+	p.DowntimeJailDuration = 60 * time.Second
+	must(sk.SetParams(ctx, p))
+	for _, v := range validators {
+		must(k.SetValidatorByConsAddr(ctx, v))
+	}
+	result := downtimeFixture{Parent: snapshot(ctx, keys)}
+	for _, tc := range []struct {
+		name    string
+		height  int64
+		initial int64
+		votes   string
+	}{
+		{"minimum_height", 2004, 2, "ms"},
+		{"maximum_missed", 2042, 1, "ms"},
+		{"single_jail", 2042, 2, "ms"},
+		{"double_jail", 2042, 2, "mm"},
+		{"unchanged_vote", 2042, 3, "ss"},
+		{"replace_miss", 2005, 3, "ss"},
+	} {
+		branch, _ := ctx.WithBlockHeight(tc.height).CacheContext()
+		pools.bonded = 0
+		for i := range tc.votes {
+			cons, err := validators[i].GetConsAddr()
+			must(err)
+			info := slashing.NewValidatorSigningInfo(cons, 4, time.Unix(0, 0).UTC(), false, tc.initial)
+			info.IndexOffset = 17
+			must(sk.SetValidatorSigningInfo(branch, cons, info))
+			for _, bit := range []int64{1, 1026, 17}[:tc.initial] {
+				must(sk.SetMissedBlockBitmapValue(branch, cons, bit, true))
+			}
+		}
+		before := snapshot(branch, keys)
+		for i, vote := range tc.votes {
+			cons, err := validators[i].GetConsAddr()
+			must(err)
+			flag := comet.BlockIDFlagCommit
+			if vote == 'm' {
+				flag = comet.BlockIDFlagAbsent
+			}
+			power := validators[i].ConsensusPower(k.PowerReduction(branch))
+			must(sk.HandleValidatorSignatureWithParams(branch, p, cons, power, flag))
+		}
+		_, err := k.ApplyAndReturnValidatorSetUpdates(branch)
+		must(err)
+		result.Cases = append(result.Cases, downtimeCase{tc.name, tc.height, tc.votes, changes(result.Parent, before), changes(before, snapshot(branch, keys)), pools.bonded})
 	}
 	output := json.NewEncoder(os.Stdout)
 	output.SetIndent("", "  ")

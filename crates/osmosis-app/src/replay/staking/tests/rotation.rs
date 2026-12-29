@@ -1,6 +1,8 @@
 //! Compare the net staking and slashing writes and both pool balances with
 //! the v33 keepers in scripts/record_rotation.go.
 
+mod downtime;
+
 use super::*;
 use cosmos_sdk_coins::staking::{BONDED_POOL, NOT_BONDED_POOL};
 use cosmos_sdk_store::bank::balance_key;

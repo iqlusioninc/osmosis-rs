@@ -179,7 +179,7 @@ fn execute_inner(
         &mut changes,
         &mut epoch,
     )?;
-    begin::apply(store, block, &mut changes)?;
+    let active = begin::apply(store, block, &mut changes)?;
     let mut allocation = Changes::default();
     rewards::allocate(
         &changes.overlay(store),
@@ -188,7 +188,8 @@ fn execute_inner(
         previous,
     )?;
     changes.extend(allocation);
-    changes.extend(record_votes(store, block, previous)?);
+    let votes = votes::apply(&changes.overlay(store), block, previous, &active)?;
+    changes.extend(votes);
     #[cfg(feature = "wasm")]
     let mut vm = dir
         .map(|path| crate::wasm::Runtime::new(path, &block.header))

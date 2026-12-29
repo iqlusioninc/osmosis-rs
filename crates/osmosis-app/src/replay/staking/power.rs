@@ -214,6 +214,23 @@ enum HistoryUpdate {
     Remove(PubKey),
 }
 
+// A validator outside the next signed set may still appear in the
+// previous commit. Check both indexes before using its jail flag.
+pub(in crate::replay) fn by_consensus(
+    store: &impl Store,
+    address: &[u8],
+) -> Result<(Vec<u8>, Validator)> {
+    let index = address_key(keys::VALIDATORS_BY_CONS_ADDR, &length_prefixed(address)?);
+    let op = read(store, STORE, &index)?;
+    let key = address_key(keys::VALIDATORS, &length_prefixed(&op)?);
+    let record: Validator = decode(&read(store, STORE, &key)?)?;
+    ensure!(
+        operator(&record.operator_address)? == op && consensus_key(&record)?.address() == address,
+        "inconsistent validator index"
+    );
+    Ok((key, record))
+}
+
 fn replacements(store: &impl Store) -> Result<BTreeMap<Vec<u8>, HistoryUpdate>> {
     let updates: ValidatorUpdates = decode(&read(store, STORE, keys::VALIDATOR_UPDATES)?)?;
     let mut replacements = BTreeMap::new();
@@ -232,21 +249,15 @@ fn replacements(store: &impl Store) -> Result<BTreeMap<Vec<u8>, HistoryUpdate>> 
             );
             continue;
         }
-        let index = address_key(keys::VALIDATORS_BY_CONS_ADDR, &length_prefixed(&address)?);
-        let op = read(store, STORE, &index)?;
-        let key = address_key(keys::VALIDATORS, &length_prefixed(&op)?);
-        let bytes = read(store, STORE, &key)?;
-        let record: Validator = decode(&bytes)?;
+        let (_, record) = by_consensus(store, &address)?;
         let val = consensus(&record)?;
         ensure!(
-            operator(&record.operator_address)? == op
-                && val.pub_key == public
-                && val.voting_power == update.power,
+            val.pub_key == public && val.voting_power == update.power,
             "inconsistent validator update"
         );
         ensure!(
             replacements
-                .insert(address, HistoryUpdate::Active(bytes))
+                .insert(address, HistoryUpdate::Active(record.encode_to_vec()))
                 .is_none(),
             "duplicate validator update"
         );
@@ -258,7 +269,7 @@ pub(in crate::replay) fn refresh(
     store: &impl Store,
     header: &Header,
     history: &mut Vec<Vec<u8>>,
-) -> Result<()> {
+) -> Result<Vec<ctypes::Validator>> {
     let mut updates = if header.validators_hash == header.next_validators_hash {
         BTreeMap::new()
     } else {
@@ -345,5 +356,5 @@ pub(in crate::replay) fn refresh(
         "staking updates do not match the next set"
     );
     *history = records;
-    Ok(())
+    Ok(set)
 }

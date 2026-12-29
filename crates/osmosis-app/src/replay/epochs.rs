@@ -9,7 +9,9 @@ mod incentives;
 mod ranking;
 
 use anyhow::{Context as _, Result, ensure};
-use cosmos_sdk_types::time::{duration_from_proto, unix_nanos, validate_timestamp};
+use cosmos_sdk_types::time::{
+    duration_from_proto, split_unix_nanos, unix_nanos, validate_timestamp,
+};
 use ctypes::Time;
 use osmosis_state::{Changes, OrderedStore};
 use prost::Message;
@@ -57,9 +59,10 @@ impl Info {
             .current
             .checked_add(1)
             .context("epoch number overflow")?;
+        let (seconds, fraction) = split_unix_nanos(deadline);
         self.current_start = Timestamp {
-            seconds: i64::try_from(deadline.div_euclid(1_000_000_000))?,
-            nanos: i32::try_from(deadline.rem_euclid(1_000_000_000))?,
+            seconds: seconds.try_into()?,
+            nanos: fraction,
         };
         nanos(&self.current_start)?;
         self.start_height = height;
