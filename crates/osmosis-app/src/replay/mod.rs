@@ -11,6 +11,7 @@ mod bank_batch;
 mod begin;
 #[cfg(feature = "wasm")]
 mod contracts;
+mod epochs;
 mod fee_shares;
 mod gamm;
 #[cfg(test)]
@@ -137,6 +138,13 @@ fn execute_inner(
         "evidence handling unsupported"
     );
     let mut changes = Changes::default();
+    epochs::advance(
+        store,
+        block.header.time,
+        block.header.height,
+        &mut changes,
+        |id, number, _| anyhow::bail!("unsupported {id} epoch end {number}"),
+    )?;
     begin::apply(store, block, &mut changes)?;
     rewards::allocate(store, &mut changes, block.header.height, previous)?;
     changes.extend(record_votes(store, block, previous)?);
