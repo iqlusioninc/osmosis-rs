@@ -11,7 +11,7 @@ mod smart_tests;
 
 pub(super) use auction::BID;
 
-const MAX_TX_BYTES: usize = 128 * 1024;
+pub(super) const MAX_TX_BYTES: usize = 128 * 1024;
 const MAX_MESSAGES: usize = 8;
 const MAX_BANK_SENDS: usize = 32;
 
