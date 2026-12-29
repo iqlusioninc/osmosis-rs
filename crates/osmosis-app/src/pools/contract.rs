@@ -114,10 +114,13 @@ struct Pool<'a> {
 
 fn json_time(raw: &[u8]) -> Result<String> {
     let t: prost_types::Timestamp = decode(raw)?;
-    ensure!(
-        (-62_135_596_800..=253_402_300_799).contains(&t.seconds),
-        "invalid pool time"
-    );
+    cosmos_sdk_types::time::validate_timestamp(t.seconds, t.nanos).map_err(|err| {
+        if err == cosmos_sdk_types::time::TimestampError::Nanos {
+            anyhow::anyhow!("invalid pool nanoseconds")
+        } else {
+            anyhow::anyhow!("invalid pool time")
+        }
+    })?;
     cosmos_sdk_types::time::format_json_timestamp(t.seconds, t.nanos)
         .context("invalid pool nanoseconds")
 }
@@ -299,6 +302,17 @@ mod tests {
             nanos: -1,
         };
         assert!(json_time(&invalid.encode_to_vec()).is_err());
+        for (seconds, nanos, message) in [
+            (253_402_300_800, -1, "invalid pool time"),
+            (-62_135_596_801, 0, "invalid pool time"),
+            (1, 1_000_000_000, "invalid pool nanoseconds"),
+        ] {
+            let ts = prost_types::Timestamp { seconds, nanos };
+            let error = json_time(&ts.encode_to_vec())
+                .err()
+                .context("accepted invalid pool timestamp")?;
+            assert_eq!(error.to_string(), message);
+        }
         Ok(())
     }
 }

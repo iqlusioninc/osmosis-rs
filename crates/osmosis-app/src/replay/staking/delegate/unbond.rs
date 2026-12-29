@@ -7,7 +7,7 @@ use celestia_proto::cosmos::base::v1beta1::Coin;
 use celestia_proto::cosmos::staking::v1beta1::{
     DvPair, DvPairs, MsgUndelegateResponse, UnbondingDelegation, UnbondingDelegationEntry,
 };
-use cosmos_sdk_types::time::unix_nanos;
+use cosmos_sdk_types::time::{duration_from_proto, unix_nanos};
 use ctypes::{Header, Time};
 
 pub(super) fn completion(time: Time, params: &Params) -> Result<Time> {
@@ -15,12 +15,10 @@ pub(super) fn completion(time: Time, params: &Params) -> Result<Time> {
         .unbonding_time
         .as_ref()
         .context("missing unbonding duration")?;
-    let delay = unix_nanos(duration.seconds, duration.nanos);
-    ensure!(
-        (0..1_000_000_000).contains(&duration.nanos) && delay > 0 && delay <= i128::from(i64::MAX),
-        "unsupported unbonding duration"
-    );
-    let total = unix_nanos(time.seconds, time.nanos) + delay;
+    let delay = duration_from_proto(duration.seconds, duration.nanos)
+        .context("unsupported unbonding duration")?;
+    ensure!(delay > 0, "unsupported unbonding duration");
+    let total = unix_nanos(time.seconds, time.nanos) + i128::from(delay);
     Ok(Time::from_unix(
         i64::try_from(total.div_euclid(1_000_000_000))?,
         i32::try_from(total.rem_euclid(1_000_000_000))?,

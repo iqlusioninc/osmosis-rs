@@ -8,6 +8,33 @@ use osmosis_verify::state::State;
 
 const HEIGHT: i64 = 79_255_752;
 
+#[test]
+fn unbonding_duration_bounds() -> Result<()> {
+    let now = Time::from_unix(1, 999_999_999);
+    let end = |seconds, nanos| {
+        let mut params = Params::default();
+        let delay = params.unbonding_time.get_or_insert_with(Default::default);
+        delay.seconds = seconds;
+        delay.nanos = nanos;
+        unbond::completion(now, &params)
+    };
+    assert_eq!(end(0, 1)?, Time::from_unix(2, 0));
+    assert_eq!(
+        end(9_223_372_036, 854_775_807)?.unix_nanos(),
+        now.unix_nanos() + i128::from(i64::MAX)
+    );
+    for (seconds, nanos) in [
+        (0, 0),
+        (-1, 0),
+        (1, -1),
+        (1, 1_000_000_000),
+        (9_223_372_036, 854_775_808),
+    ] {
+        assert!(end(seconds, nanos).is_err());
+    }
+    Ok(())
+}
+
 fn validator_proofs(rpc: &mut Recording) -> Result<()> {
     let proofs: serde_json::Map<String, serde_json::Value> = serde_json::from_str(include_str!(
         "../../../../../osmosis-verify/tests/fixtures/validators-begin.json"
