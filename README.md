@@ -771,6 +771,14 @@ stops. The recorded proofs border empty reverse-index entries that ICS-23 cannot
 authenticate. Database replay reads the
 actual override and rejects disabled sends.
 
+A direct concentrated-liquidity swap can fail after the taker fee when
+the sender cannot pay the pool or its spread rewards account. At
+79,288,470 the last swap returned code 1. Replay discarded the swap
+writes, kept the ante changes and matched the following signed app hash.
+A failure at the first taker fee debit instead returns bank code 5.
+Confirmation of a failed pool payment by a smart account remains
+unsupported.
+
 With Wasm enabled, a direct swap can use a single v33 smart-account
 extension. Replay checks the on-chain AllOf configuration, verifies the
 delegated signature over the original sign bytes and requires an AnyOf

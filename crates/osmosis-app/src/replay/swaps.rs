@@ -739,6 +739,26 @@ pub(super) fn charge_taker_fee(
     }
 }
 
+// updatePoolForSwap returns InsufficientUserBalanceError by value for
+// either sender debit. Only its pointer implements Unwrap, so the SDK
+// reports the unregistered error (code 1) instead of the bank code.
+#[derive(Debug)]
+pub(super) struct UnpaidConcentratedInput;
+
+impl std::fmt::Display for UnpaidConcentratedInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("insufficient user balance for concentrated swap")
+    }
+}
+
+fn concentrated_input_error(error: anyhow::Error) -> anyhow::Error {
+    if error.is::<balances::InsufficientBalance>() {
+        error.context(UnpaidConcentratedInput)
+    } else {
+        error
+    }
+}
+
 pub(super) fn apply_hop(
     store: &impl OrderedStore,
     changes: &mut Changes,
@@ -774,8 +794,10 @@ pub(super) fn apply_hop(
             let rewards = balances::address(&pool.spread_rewards_address)?;
             let spread = result.spread.ceil()?.truncate_int();
             let principal = net.checked_sub(&spread)?;
-            balances::transfer(store, changes, sender, &address, input, &principal)?;
-            balances::transfer(store, changes, sender, &rewards, input, &spread)?;
+            balances::transfer(store, changes, sender, &address, input, &principal)
+                .map_err(concentrated_input_error)?;
+            balances::transfer(store, changes, sender, &rewards, input, &spread)
+                .map_err(concentrated_input_error)?;
             super::liquidity::apply(store, changes, &mut pool, trader.time, input, result)?;
             changes.set(CL, key, pool.encode_to_vec());
             (CL, address, Prices::concentrated(&pool)?)
@@ -918,6 +940,78 @@ pub(super) fn update_volume(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concentrated_input_deficit_is_a_failed_message_after_the_taker_fee() -> Result<()> {
+        use super::super::{Delivery, tx::Authenticated};
+
+        struct Input;
+        impl Store for Input {
+            fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+        }
+
+        let mut tx = Authenticated {
+            sender: String::new(),
+            address: vec![7; 20],
+            messages: vec![Any {
+                type_url: EXACT_IN.into(),
+                value: Vec::new(),
+            }],
+            gas_wanted: 500_000,
+        };
+        // At 79,288,470 the user had 24,830 left after the taker fee
+        // and the first pool transfer required 69,175.
+        let mut writes = Changes::default();
+        balances::adjust(
+            &Input,
+            &mut writes,
+            &tx.address,
+            "uosmo",
+            &Int::from_u64(24_865),
+        )?;
+        charge_taker_fee(
+            &Input,
+            &mut writes,
+            &tx.address,
+            "uosmo",
+            &Int::from_u64(35),
+        )?;
+        let rejected = |writes: &mut Changes| {
+            balances::transfer(
+                &Input,
+                writes,
+                &[7; 20],
+                &[8; 20],
+                "uosmo",
+                &Int::from_u64(69_175),
+            )
+            .err()
+            .context("expected a debit error")
+        };
+        let raw = rejected(&mut writes)?;
+        assert!(raw.is::<balances::InsufficientBalance>());
+        assert!(Delivery::failed_direct_swap(&tx, Changes::default(), raw).is_err());
+        let err =
+            concentrated_input_error(rejected(&mut writes)?).context("executing swap in pool");
+        assert!(writes.iter().next().is_some());
+        let failure = Delivery::failed_direct_swap(&tx, writes, err)?;
+        assert_eq!(failure.receipt.code, 1);
+        assert_eq!(failure.receipt.gas_wanted, tx.gas_wanted);
+        assert!(failure.receipt.data.is_empty());
+        assert!(failure.changes.iter().next().is_none());
+        assert!(failure.touched.swaps.is_empty());
+        #[cfg(feature = "wasm")]
+        assert!(failure.confirm(|_| Ok(Changes::default())).is_err());
+
+        let bad_read = concentrated_input_error(anyhow::anyhow!("insufficient balance"));
+        assert!(Delivery::failed_direct_swap(&tx, Changes::default(), bad_read).is_err());
+        tx.messages.push(tx.messages[0].clone());
+        let err = concentrated_input_error(rejected(&mut Changes::default())?);
+        assert!(Delivery::failed_direct_swap(&tx, Changes::default(), err).is_err());
+        Ok(())
+    }
 
     #[test]
     fn unavailable_concentrated_quote_skips_the_volume_write() -> Result<()> {
