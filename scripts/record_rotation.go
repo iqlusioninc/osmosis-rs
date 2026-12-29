@@ -3,6 +3,7 @@
 // Capture the single transfer from the staking keeper at the bank boundary.
 // Pass "downtime" for the BeginBlock missed-vote and jail cases or
 // "unjail" for the slashing message, its gas and validator selection.
+// Use "edits" for validator descriptions, commissions and self-bond limits.
 package main
 
 import (
@@ -163,6 +164,10 @@ func main() {
 	}
 	must(k.SetUnbondingValidatorsQueue(ctx, end, 35, queued))
 	must(k.SetLastTotalPower(ctx, math.NewInt(17)))
+	if len(os.Args) == 2 && os.Args[1] == "edits" {
+		edits(ctx, keys, k, validators)
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "unjail" {
 		unjail(ctx, keys, k, sk, pools, validators)
 		return
@@ -376,6 +381,91 @@ func unjail(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper.Keeper
 		_, err = k.ApplyAndReturnValidatorSetUpdates(branch)
 		must(err)
 		result.Cases = append(result.Cases, unjailCase{tc.name, op.String(), encoded, changes(result.Parent, before), code, meter.GasConsumed(), changes(before, snapshot(branch, keys)), pools.bonded})
+	}
+	output := json.NewEncoder(os.Stdout)
+	output.SetIndent("", "  ")
+	must(output.Encode(result))
+}
+
+// A non-empty description can accompany either optional custom field.
+// Record the keeper's own gas separately from validator selection.
+type editResult struct {
+	Name    string
+	Message string
+	Amino   json.RawMessage
+	Code    uint32
+	Gas     uint64
+	Final   records
+}
+
+func edits(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper.Keeper, validators []staking.Validator) {
+	amino := codec.NewLegacyAmino()
+	staking.RegisterLegacyAminoCodec(amino)
+	server := keeper.NewMsgServerImpl(k)
+	params, err := k.GetParams(ctx)
+	must(err)
+	params.MinCommissionRate = math.LegacyMustNewDecFromStr("0.04")
+	must(k.SetParams(ctx, params))
+	for index, v := range validators[:2] {
+		v.Description = staking.NewDescription("operator", "identity", "site", "security", "details")
+		v.Commission = staking.Commission{
+			CommissionRates: staking.CommissionRates{
+				Rate: math.LegacyMustNewDecFromStr("0.10"), MaxRate: math.LegacyMustNewDecFromStr("0.90"),
+				MaxChangeRate: math.LegacyMustNewDecFromStr("0.70"),
+			},
+			UpdateTime: ctx.BlockTime().Add(-24*time.Hour + time.Duration(index)),
+		}
+		must(k.SetValidator(ctx, v))
+	}
+	result := struct {
+		Parent records
+		Cases  []editResult
+	}{Parent: snapshot(ctx, keys)}
+	for _, tc := range []struct{ name, rate, minimum string }{
+		{"description", "", ""}, {"minimum", "", "20"}, {"exact_day", "0.8", "2"}, {"early", "0.15", "2"},
+		{"decrease", "0.04", ""}, {"floor", "0.039999999999999999", ""}, {"change", "0.800000000000000001", ""},
+		{"ceiling", "0.91", ""}, {"invalid", "1.001", ""}, {"no_change", "0.20", "1"},
+		{"insufficient", "0.20", "9000004"}, {"zero", "1.1", "0"}, {"empty", "0.20", "2"},
+		{"length", "0.20", "2"}, {"absent", "0.20", "2"},
+	} {
+		branch, _ := ctx.CacheContext()
+		desc := staking.NewDescription("new", staking.DoNotModifyDesc, "", "é@example.org", staking.DoNotModifyDesc)
+		op := validators[0].OperatorAddress
+		switch tc.name {
+		case "early":
+			op = validators[1].OperatorAddress
+		case "absent":
+			op = sdk.ValAddress(bytes.Repeat([]byte{9}, 20)).String()
+		case "empty":
+			desc = staking.Description{}
+		case "length":
+			desc.Moniker = string(bytes.Repeat([]byte("é"), 36))
+		}
+		msg := &staking.MsgEditValidator{Description: desc, ValidatorAddress: op}
+		if tc.rate != "" {
+			r := math.LegacyMustNewDecFromStr(tc.rate)
+			msg.CommissionRate = &r
+		}
+		if tc.minimum != "" {
+			n, ok := math.NewIntFromString(tc.minimum)
+			if !ok {
+				panic("invalid stake")
+			}
+			msg.MinSelfDelegation = &n
+		}
+		body, err := msg.Marshal()
+		must(err)
+		sign, err := amino.MarshalJSON(msg)
+		must(err)
+		meter := store.NewInfiniteGasMeter()
+		_, err = server.EditValidator(branch.WithGasMeter(meter), msg)
+		_, code, _ := sdkerrors.ABCIInfo(err, false)
+		if err != nil && len(changes(result.Parent, snapshot(branch, keys))) != 0 {
+			panic("failed validator edit wrote state")
+		}
+		_, err = k.ApplyAndReturnValidatorSetUpdates(branch)
+		must(err)
+		result.Cases = append(result.Cases, editResult{tc.name, hex.EncodeToString(body), sign, code, meter.GasConsumed(), changes(result.Parent, snapshot(branch, keys))})
 	}
 	output := json.NewEncoder(os.Stdout)
 	output.SetIndent("", "  ")

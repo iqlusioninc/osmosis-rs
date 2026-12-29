@@ -168,6 +168,9 @@ pub(super) fn sign_bytes(
                     "value":{"amount":coins(&msg.amount)?,"depositor":msg.depositor}
                 })
             }
+            crate::replay::staking::edit::EDIT => {
+                crate::replay::staking::edit::legacy(&entry.value)?
+            }
             delegate::unjail::UNJAIL => {
                 let msg: celestia_proto::cosmos::slashing::v1beta1::MsgUnjail =
                     decode(&entry.value)?;
@@ -545,6 +548,25 @@ mod tests {
         let changed = authenticate(&before, &header, &raw.encode_to_vec(), 1, &mut writes);
         assert!(changed.is_err_and(|e| e.to_string().contains("invalid legacy Amino signature")));
         assert_eq!(writes.iter().count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn validator_edits_keep_the_go_amino_description_and_optional_fields() -> Result<()> {
+        let data: Value =
+            serde_json::from_str(include_str!("../staking/tests/rotation/edits.json"))?;
+        for case in data["Cases"].as_array().context("missing edit cases")? {
+            let body = Body {
+                messages: vec![Any {
+                    type_url: "/cosmos.staking.v1beta1.MsgEditValidator".into(),
+                    value: hex::decode(case["Message"].as_str().context("missing message")?)?,
+                }],
+                ..Default::default()
+            };
+            let bytes = sign_bytes("osmosis-1", 1, 2, &body, &Fee::default())?;
+            let doc: Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(doc["msgs"][0], case["Amino"], "{}", case["Name"]);
+        }
         Ok(())
     }
 

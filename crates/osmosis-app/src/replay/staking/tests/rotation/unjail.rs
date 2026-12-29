@@ -2,7 +2,7 @@
 //! to the same inputs passed through the v33 slashing and staking keepers.
 
 use super::*;
-use crate::replay::{Any, Delivery, Responses, run_messages};
+use crate::replay::{Any, Responses};
 use celestia_proto::cosmos::slashing::v1beta1::MsgUnjail;
 
 const INITIAL: i64 = 100_000_000;
@@ -57,18 +57,6 @@ fn request(op: &str) -> Result<tx::Authenticated> {
     })
 }
 
-fn deliver(store: &impl OrderedStore, tx: &tx::Authenticated) -> Result<Delivery> {
-    run_messages(
-        store,
-        &header(),
-        tx,
-        #[cfg(feature = "wasm")]
-        None,
-        #[cfg(feature = "wasm")]
-        0,
-    )
-}
-
 #[test]
 fn keeper_unjail_result_and_membership() -> Result<()> {
     let (base, cases) = fixture()?;
@@ -90,26 +78,7 @@ fn keeper_unjail_result_and_membership() -> Result<()> {
             assert!(result.receipt.data.is_empty());
             assert!(result.changes.iter().next().is_none());
         }
-        // v33 records the message alone. Settlement also loads the
-        // post-handler circuit breaker (four bytes of JSON).
-        let total = case.gas + 1000 + 3 * (b"smartaccount/IsSmartAccountActive".len() as u64 + 4);
-        let result = crate::replay::meter::Meter::new(total).settle(&parent, &tx, 42, result)?;
-        assert_eq!(result.receipt.code, case.code, "{}", case.name);
-        assert_eq!(
-            result.receipt.gas_used,
-            Some(i64::try_from(total)?),
-            "{}",
-            case.name
-        );
-        let short = crate::replay::meter::Meter::new(case.gas - 1).settle(
-            &parent,
-            &tx,
-            42,
-            deliver(&parent, &tx)?,
-        )?;
-        assert_eq!(short.receipt.code, 11, "{}", case.name);
-        assert!(short.changes.iter().next().is_none());
-        let mut writes = result.changes;
+        let mut writes = metered(&parent, &tx, result, case.gas, &case.name)?;
         finish(&parent, &mut writes).with_context(|| case.name.clone())?;
         assert_eq!(delta(&parent, &writes)?, case.expected, "{}", case.name);
         for (pool, change) in [(BONDED_POOL, case.bonded), (NOT_BONDED_POOL, -case.bonded)] {
