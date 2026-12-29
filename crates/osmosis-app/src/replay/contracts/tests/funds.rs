@@ -2,39 +2,10 @@
 //! balance could no longer cover the funds attached to the execution.
 
 use super::*;
-use crate::replay::recorded::{Recording, check_balances};
+use crate::replay::recorded::{Recording, check_balances, send_policy};
 use crate::replay::{Transition, run_messages};
 use osmosis_verify::chain::{Config, Follower, Time};
 use osmosis_verify::state::State;
-
-// The left neighbor of the missing override is an empty bank index
-// value. Authenticate this one read using the local IAVL trace.
-fn send_policy(source: &Recording, block: &osmosis_verify::chain::Verified) -> Result<Changes> {
-    use iavl::{NodeCache, NodeDb, Tree};
-    use kvdb::{KvBackend as _, MemBackend, WriteBatch};
-    use std::{collections::BTreeMap, sync::Arc};
-
-    let encoded: BTreeMap<String, String> = serde_json::from_str(include_str!(
-        "../../../../../osmosis-verify/tests/fixtures/bank-79267887.json"
-    ))?;
-    let db = Arc::new(MemBackend::new());
-    let mut batch = WriteBatch::new();
-    for (key, value) in encoded {
-        batch.put(hex::decode(key)?, hex::decode(value)?);
-    }
-    db.write(batch)?;
-    let tree = Tree::open(NodeDb::new(db, b"s/k:bank/".to_vec(), NodeCache::new(64)))?;
-    let height = block.height() - 1;
-    let root = cosmos_sdk_query::store_root(source, "bank", height, block.app_hash())?;
-    ensure!(tree.version() == height, "wrong bank parent");
-    ensure!(tree.root_hash() == root, "bank root mismatch");
-    let key = b"\x04uosmo";
-    let proof = tree.get_with_proof(key)?.context("missing bank proof")?;
-    Tree::verify_non_membership(root, &proof, key)?;
-    let mut policy = Changes::default();
-    policy.remove("bank", key.to_vec());
-    Ok(policy)
-}
 
 #[test]
 fn attached_funds_follow_the_fee_debit_and_keep_only_ante_writes() -> Result<()> {
@@ -55,7 +26,12 @@ fn attached_funds_follow_the_fee_debit_and_keep_only_ante_writes() -> Result<()>
         bank::balance(&before, &tx.sender, "uosmo")?,
         Int::from_u64(656_283_280)
     );
-    let policy = send_policy(&rpc, &verified)?;
+    let policy = send_policy(
+        &rpc,
+        &verified,
+        include_str!("../../../../../osmosis-verify/tests/fixtures/bank-79267887.json"),
+        &["uosmo"],
+    )?;
     let pending = ante.overlay(&before);
     let state = policy.overlay(&pending);
     assert_eq!(

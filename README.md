@@ -538,7 +538,11 @@ followed by three transactions from the bidder.
 
 Replay supports empty blocks and up to 64
 single-signer transactions of at most 128 KiB each. Each transaction must
-use secp256k1 signing and up to eight ordered messages. Fees may use
+use secp256k1 signing. The replay limit is eight ordered messages, or
+up to 32 if every message is a plain bank `MsgSend`. The signed batch
+at 79,268,405 pays six recipients in nine sends. Its test checks the
+ordered responses, two sender balances and nine recipient balances.
+Fees may use
 uosmo or a single registered fee token. Replay verifies the registration
 before paying the non-native fee collector in the original denomination.
 Epoch conversion is outside this path.
@@ -1343,17 +1347,22 @@ cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb 
 cmp parent.json crates/osmosis-verify/tests/fixtures/parent-79255001.json
 ```
 
-The payment at 79,267,888 uses the default bank send policy. Its absent
-override has a neighbor with an empty value. The offline test checks
-this one lookup with a native IAVL trace bound to the signed bank root.
-Refresh both recordings using the historical RPC and a trusted local
-database retaining the parent.
+The payments at 79,267,888 and 79,268,405 use the default bank send
+policy. The missing denomination overrides have a neighbor with an
+empty value. Both tests use native IAVL traces bound to signed bank
+roots. At the second height, the `uosmo` trace covers the same gap
+as the factory denomination. Each key is verified separately. Refresh
+the recordings using the historical RPC and a trusted local database
+retaining the parent heights.
 
 ```sh
 python3 scripts/record_attached_funds.py HTTPS_RPC_URL
-cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb \
-  --example record_parent -- osmosis-state --uosmo-send 79267887 > bank-79267887.json
-cmp bank-79267887.json crates/osmosis-verify/tests/fixtures/bank-79267887.json
+python3 scripts/record_bank_batch.py HTTPS_RPC_URL
+for h in 79267887 79268404; do
+  cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb \
+    --example record_parent -- osmosis-state --uosmo-send "$h" > "bank-$h.json"
+  cmp "bank-$h.json" "crates/osmosis-verify/tests/fixtures/bank-$h.json"
+done
 ```
 
 At two other parents, the first queued authorization has an empty
