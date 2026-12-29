@@ -808,6 +808,13 @@ without changing supply. Two tests simulate refunds using the authenticated
 channel balances at 79,258,156 and 79,258,667. Replay still stops on
 ordinary error acknowledgements outside the failed callback case.
 
+A single exact-output route passes the signed maximum to its first pool.
+GAMM checks the net input before moving balances (code 6). Concentrated
+liquidity checks the net input after the pool transfers (code 1). The router
+then charges taker fees and checks the total payment (code 1). A split
+checks only the combined total. Replay discards failed message writes
+and preserves the ante changes.
+
 Direct exact-output swaps can mix native and CosmWasm pools in any path.
 Replay quotes a path backwards using each pool's requested input and rounded
 taker fee, then settles it before quoting the next path. A single route

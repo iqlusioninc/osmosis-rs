@@ -277,6 +277,9 @@ impl Delivery {
         if tx.messages.len() == 1 && error.is::<swaps::ExhaustedTicks>() {
             return Ok(Self::failed(tx, 1));
         }
+        if let Some(reason) = error.downcast_ref::<swaps::MaximumInput>() {
+            return Ok(Self::failed(tx, reason.code()));
+        }
         if let Some(reason) = error.downcast_ref::<swaps::MinimumOutput>()
             && let Some(code) = reason.code()
         {
@@ -490,9 +493,13 @@ fn run_messages(
                             header,
                             &mut touched,
                         );
-                        match dispatcher.exact_out(&tx.sender, path)? {
-                            contracts::SwapResult::Data(data) => Ok(data),
-                            contracts::SwapResult::Rejected => return Ok(Delivery::failed(tx, 5)),
+                        match dispatcher.exact_out(&tx.sender, path) {
+                            Ok(contracts::SwapResult::Data(data)) => Ok(data),
+                            Ok(contracts::SwapResult::Rejected) => {
+                                return Ok(Delivery::failed(tx, 5));
+                            }
+                            Err(error) if error.is::<swaps::MaximumInput>() => Err(error),
+                            Err(error) => return Err(error),
                         }
                     } else if matches!(
                         message.type_url.as_str(),
