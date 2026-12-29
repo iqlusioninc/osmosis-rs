@@ -66,7 +66,7 @@ fn verify_delay(
                         .context("invalid processed height")?,
                 ))
             },
-            |_| Ok(super::WireHeight::new(1, u64::try_from(header.height)?)),
+            |_| super::block_height(header),
         )
         .map_err(|error: DelayError<anyhow::Error>| match error {
             DelayError::Source(error) => error,
@@ -112,15 +112,12 @@ fn verify(
                 header.chain_id == "osmosis-1",
                 "wrong packet destination chain"
             );
-            let current = Height {
-                revision_number: 1,
-                revision_height: u64::try_from(header.height)?,
-            };
+            let current = super::block_height(header)?;
             ensure!(
                 !packet::timeout_elapsed(
                     wire_height(&timeout),
                     packet.timeout_timestamp,
-                    wire_height(&current),
+                    current,
                     u64::try_from(header.time.unix_nanos())?
                 ),
                 "packet timed out"

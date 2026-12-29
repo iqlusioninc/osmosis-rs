@@ -32,6 +32,40 @@ const CLIENT: &str = "/ibc.lightclients.tendermint.v1.ClientState";
 const CONSENSUS: &str = "/ibc.lightclients.tendermint.v1.ConsensusState";
 const STORE: &str = "ibc";
 
+const TENDERMINT: &str = "07-tendermint";
+
+// The keeper accepts aliases with leading zeroes. This replay subset
+// requires the exact ID issued by the local keeper before doing a lookup.
+fn tendermint_id(id: &str) -> Result<()> {
+    use cosmos_sdk_ibc::client::{format_identifier, parse_identifier};
+
+    let (kind, sequence) = parse_identifier(id).map_err(|err| anyhow!("{err}"))?;
+    ensure!(kind == TENDERMINT, "unsupported IBC client");
+    ensure!(
+        format_identifier(kind, sequence) == id,
+        "noncanonical IBC client ID"
+    );
+    Ok(())
+}
+
+fn block_height(header: &Header) -> Result<WireHeight> {
+    let revision = cosmos_sdk_ibc::revision::parse_chain_id(&header.chain_id)
+        .map_err(|error| anyhow!("{error}"))?;
+    Ok(WireHeight::new(revision, u64::try_from(header.height)?))
+}
+
+fn update_height(header: &Header, trusted_revision: u64) -> Result<Height> {
+    let height = block_height(header)?;
+    ensure!(
+        height.revision_number == trusted_revision,
+        "counterparty revision mismatch"
+    );
+    Ok(Height {
+        revision_number: height.revision_number,
+        revision_height: height.revision_height,
+    })
+}
+
 // GetClientStatus checks the stored allowlist before consulting the
 // light client. This adapter supports the 07-tendermint module.
 fn authorize_tendermint(store: &impl Store) -> Result<()> {
@@ -40,7 +74,7 @@ fn authorize_tendermint(store: &impl Store) -> Result<()> {
 
     let params: Params = decode(&read(store, STORE, PARAMS_KEY)?)?;
     ensure!(
-        is_allowed_client(&params.allowed_clients, "07-tendermint"),
+        is_allowed_client(&params.allowed_clients, TENDERMINT),
         "unauthorized IBC client type 07-tendermint"
     );
     Ok(())
@@ -341,14 +375,7 @@ pub(super) fn apply(
         update.message.type_url == HEADER,
         "expected a Tendermint header"
     );
-    let id = update
-        .id
-        .strip_prefix("07-tendermint-")
-        .context("unsupported IBC client")?;
-    ensure!(
-        id.parse::<u64>()?.to_string() == id,
-        "noncanonical IBC client ID"
-    );
+    tendermint_id(&update.id)?;
     let client_key = host::full_client_state_key(&update.id);
     let mut wrapper: Any = decode(&read(store, STORE, &client_key)?)?;
     ensure!(wrapper.type_url == CLIENT, "wrong client state type");
@@ -360,10 +387,7 @@ pub(super) fn apply(
         &host::full_consensus_state_key(&update.id, wire_height(&packet.trusted_height)),
     )?;
     let header = verify(&client, &prior, &packet, host.time)?;
-    let height = Height {
-        revision_number: client.latest.revision_number,
-        revision_height: u64::try_from(header.height)?,
-    };
+    let height = update_height(&header, packet.trusted_height.revision_number)?;
     let state = Consensus {
         time: Timestamp {
             seconds: header.time.seconds,
@@ -426,7 +450,7 @@ pub(super) fn apply(
     };
     changes.set(STORE, state_key, wrapped.encode_to_vec());
     let processed = u64::try_from(host.time.unix_nanos())?;
-    let local_height = WireHeight::new(1, u64::try_from(host.height)?);
+    let local_height = block_height(host)?;
     for (relative, value) in tm_store::consensus_metadata(candidate, local_height, processed) {
         changes.set(STORE, tm_store::client_key(&update.id, &relative), value);
     }
@@ -445,6 +469,39 @@ mod repeated;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_id_policy_is_stricter_than_the_keeper_parser() -> Result<()> {
+        tendermint_id("07-tendermint-0")?;
+        tendermint_id("07-tendermint-18446744073709551615")?;
+        for id in [
+            "09-localhost",
+            "08-wasm-42",
+            "07-tendermint-001",
+            "07-tendermint-18446744073709551616",
+        ] {
+            assert!(tendermint_id(id).is_err(), "{id}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn counterparty_revisions_come_from_the_signed_header() -> Result<()> {
+        let mut header = Header {
+            chain_id: "cosmoshub-4".to_owned(),
+            height: 27,
+            ..Header::default()
+        };
+        let height = update_height(&header, 4)?;
+        assert_eq!(wire_height(&height), WireHeight::new(4, 27));
+        assert!(update_height(&header, 5).is_err());
+        header.chain_id = "chain-01".to_owned();
+        assert!(update_height(&header, 1).is_err());
+        assert_eq!(update_height(&header, 0)?.revision_number, 0);
+        header.chain_id = "chain-18446744073709551616".to_owned();
+        assert!(update_height(&header, 0).is_err());
+        Ok(())
+    }
 
     #[test]
     fn client_duration_bounds() -> Result<()> {

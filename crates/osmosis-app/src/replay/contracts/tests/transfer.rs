@@ -364,7 +364,45 @@ fn check_contract_send(unbounded: bool) -> Result<()> {
     assert_eq!(attribute("ibc_transfer", "amount")?, request_amount);
     assert_eq!(attribute("transfer", "amount")?, format!("4299408{OUTPUT}"));
     assert_eq!(attribute("burn", "amount")?, format!("4299408{OUTPUT}"));
-    let packet: Value = serde_json::from_str(attribute("send_packet", "packet_data")?)?;
+    let packet_event = events
+        .iter()
+        .find(|e| e.ty == "send_packet")
+        .context("missing send_packet")?;
+    assert_eq!(
+        packet_event
+            .attributes
+            .iter()
+            .map(|a| a.key.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "connection_id",
+            "packet_channel_ordering",
+            "packet_connection",
+            "packet_data",
+            "packet_data_hex",
+            "packet_dst_channel",
+            "packet_dst_port",
+            "packet_sequence",
+            "packet_src_channel",
+            "packet_src_port",
+            "packet_timeout_height",
+            "packet_timeout_timestamp",
+        ]
+    );
+    let raw = attribute("send_packet", "packet_data")?;
+    assert_eq!(
+        attribute("send_packet", "packet_data_hex")?,
+        hex::encode(raw)
+    );
+    assert_eq!(
+        attribute("send_packet", "packet_channel_ordering")?,
+        "ORDER_UNORDERED"
+    );
+    assert_eq!(
+        attribute("send_packet", "packet_connection")?,
+        attribute("send_packet", "connection_id")?
+    );
+    let packet: Value = serde_json::from_str(raw)?;
     assert_eq!(packet["amount"], "4299408");
     assert_eq!(data.context("missing reply override")?.as_slice(), [1, 2]);
     let updated = pending.overlay(&recorded.parent);

@@ -6,6 +6,7 @@
 use anyhow::{Context as _, Result, bail, ensure};
 use bech32::{ToBase32 as _, Variant};
 use celestia_proto::ibc::{applications::transfer::v1::MsgTransfer, core::channel::v1::Packet};
+use cosmos_sdk_ibc::events::{self, Operation};
 use cosmos_sdk_wasmd::{events as keeper, submessage::ChildEvents};
 use cosmwasm_std::{Attribute, Event, Response};
 use osmosis_state::Store;
@@ -224,27 +225,30 @@ impl Events {
         }
         let token = msg.token.as_ref().context("missing transfer token")?;
         let height = packet.timeout_height.unwrap_or_default();
-        let timeout = format!("{}-{}", height.revision_number, height.revision_height);
-        self.push(
-            "send_packet",
-            [
-                ("connection_id", connection),
-                ("packet_channel_ordering", "ORDER_UNORDERED"),
-                ("packet_connection", connection),
-                ("packet_data", std::str::from_utf8(&packet.data)?),
-                ("packet_data_hex", &hex::encode(&packet.data)),
-                ("packet_dst_channel", &packet.destination_channel),
-                ("packet_dst_port", &packet.destination_port),
-                ("packet_sequence", &packet.sequence.to_string()),
-                ("packet_src_channel", &packet.source_channel),
-                ("packet_src_port", &packet.source_port),
-                ("packet_timeout_height", timeout.as_str()),
-                (
-                    "packet_timeout_timestamp",
-                    &packet.timeout_timestamp.to_string(),
+        let attributes = crate::IBC_HOST.packet_attributes(
+            Operation::Send,
+            &events::Packet {
+                sequence: packet.sequence,
+                source_port: &packet.source_port,
+                source_channel: &packet.source_channel,
+                destination_port: &packet.destination_port,
+                destination_channel: &packet.destination_channel,
+                data: &packet.data,
+                timeout_height: cosmos_sdk_ibc::Height::new(
+                    height.revision_number,
+                    height.revision_height,
                 ),
-            ],
-        )?;
+                timeout_timestamp: packet.timeout_timestamp,
+                ordering: "ORDER_UNORDERED",
+                connection,
+            },
+        );
+        // ChildEvents applies wasmd's stable sort when the reply is prepared.
+        let attrs = attributes
+            .iter()
+            .map(|(key, value)| Ok((*key, std::str::from_utf8(value.as_bytes())?)))
+            .collect::<Result<Vec<_>>>()?;
+        self.push(Operation::Send.name(), attrs)?;
         // ibc-go v8 resolves the balance on a copy in sendTransfer. The
         // message server emits msg.Token.Amount, even for a full-balance
         // transfer. Bank and send_packet events use the resolved value.
