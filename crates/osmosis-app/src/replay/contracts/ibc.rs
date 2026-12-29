@@ -13,8 +13,7 @@ use osmosis_state::OrderedStore;
 use prost::{Message, Name};
 
 use super::Dispatch;
-use crate::codec::decode;
-use crate::replay::ibc::transfer;
+use crate::replay::ibc::{decode_transfer, transfer};
 use crate::wasm::ContractRejection;
 
 // x/ibc-rate-limit wraps a refused sudo call as ErrRateLimitExceeded.
@@ -41,7 +40,7 @@ pub(super) fn parse(sender: &str, message: &CosmosMsg) -> Result<Option<MsgTrans
     if let Some((url, value)) = super::sdk_envelope(message)
         && url == MsgTransfer::type_url()
     {
-        return Ok(Some(decode(value)?));
+        return Ok(Some(decode_transfer(value)?));
     }
     let msg = match message {
         CosmosMsg::Ibc(IbcMsg::Transfer {

@@ -9,6 +9,9 @@ pub(super) mod relay;
 #[cfg(feature = "wasm")]
 pub(super) mod transfer;
 
+mod transfer_wire;
+pub(super) use transfer_wire::decode_transfer;
+
 use anyhow::{Context as _, Result, anyhow, ensure};
 use celestia_proto::ibc::core::client::v1::Height;
 use cosmos_sdk_ibc::{Height as WireHeight, host, tendermint as tm_store};
