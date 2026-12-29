@@ -17,7 +17,7 @@ use prost::{Message, Name as _};
 use super::{Dispatch, balances, decode, read, send, swaps, tx::amino};
 
 use crate::replay::liquidity::position::withdraw;
-use crate::replay::rewards::community;
+use crate::replay::rewards::{community, withdraw as rewards};
 
 mod payment;
 mod stake;
@@ -109,6 +109,7 @@ enum Authorized {
     Payment(send::Send),
     Delegate(MsgDelegate),
     Withdrawal(withdraw::Withdraw),
+    Commission(Vec<u8>),
     Contribution(community::Fund),
 }
 
@@ -151,6 +152,11 @@ fn authorize(store: &impl OrderedStore, now: Time, signer: &str, bytes: &[u8]) -
                     let owner = balances::address(&msg.depositor)?;
                     check_grant(store, now, &owner, &delegate, url)?;
                     Ok(Authorized::Contribution(msg))
+                }
+                rewards::COMMISSION => {
+                    let owner = rewards::commission_owner(&child.value)?;
+                    check_grant(store, now, &owner, &delegate, url)?;
+                    Ok(Authorized::Commission(owner))
                 }
                 withdraw::WITHDRAW => {
                     let msg: withdraw::Withdraw = decode(&child.value)?;
@@ -200,6 +206,10 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                 Authorized::Payment(msg) => &msg.from,
                 Authorized::Delegate(msg) => &msg.delegator_address,
                 Authorized::Withdrawal(msg) => &msg.sender,
+                Authorized::Commission(operator) => {
+                    crate::replay::restrictions::check_signer(self.header, operator)?;
+                    continue;
+                }
                 Authorized::Contribution(msg) => &msg.depositor,
             };
             crate::replay::restrictions::check_signer(self.header, &balances::address(owner)?)?;
@@ -210,6 +220,16 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             Authorized::Contribution(msg) => {
                 self.fund_community_pool(&msg.depositor, msg)?;
                 Ok(Vec::new())
+            }
+            Authorized::Commission(operator) => {
+                let mut writes = Changes::default();
+                let result = rewards::authorized_commission(
+                    &self.changes.overlay(self.store),
+                    operator,
+                    &mut writes,
+                )?;
+                self.changes.extend(writes);
+                Ok(result)
             }
             Authorized::Withdrawal(msg) => {
                 let mut writes = Changes::default();
@@ -259,3 +279,6 @@ mod send_tests;
 
 #[cfg(test)]
 mod withdraw_tests;
+
+#[cfg(test)]
+mod commission_tests;

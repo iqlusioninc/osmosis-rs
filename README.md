@@ -683,6 +683,12 @@ in one transaction. The offline test checks the two ordered responses and
 the balances at its configured withdrawal address. Commission keeps its
 fractional part in the validator record and pays out only whole uosmo.
 
+A generic authorization for validator commission uses the operator's
+account bytes as the grant owner. The grantee pays fees, and the
+operator's configured withdrawal address receives the payout. At
+79,271,697 these were three different accounts. The signed fixture
+checks the 6,421,722 uosmo payment and the unchanged grant.
+
 Community pool contributions use the distribution module's bank account
 and credit its decimal fee pool. Direct SDK calls, authorized messages
 and Wasm calls share this transition. At height 79,266,405 a contract
@@ -1393,6 +1399,7 @@ python3 scripts/record_failed_ack.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_factory.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_authz.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_authz_send.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_authz_commission.py https://rpc.lavenderfive.com/osmosis
 python3 scripts/record_exact_out.py https://rpc.osmosis.zone
 python3 scripts/record_rewards.py https://rpc.osmosis.zone
 python3 scripts/record_withdraw.py https://rpc.osmosis.zone
