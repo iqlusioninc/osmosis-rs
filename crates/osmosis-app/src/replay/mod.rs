@@ -814,12 +814,20 @@ mod tests {
         let parent = State::new(&rpc, &block);
         let header = &block.block().header;
         let mut ante = Changes::default();
-        let tx = tx::authenticate(&parent, header, &block.block().data.txs[0].0, 1, &mut ante)?;
+        let admitted = tx::authenticate_at(
+            &parent,
+            block.block(),
+            0,
+            &mut ante,
+            #[cfg(feature = "wasm")]
+            None,
+        )?;
         let deliver = |proofs: &Recording, writes: &Changes| {
-            run_messages(
+            run_admitted(
                 &writes.overlay(&State::new(proofs, &block)),
-                header,
-                &tx,
+                &mut BlockContext::new(header),
+                &admitted,
+                &[],
                 #[cfg(feature = "wasm")]
                 None,
                 #[cfg(feature = "wasm")]
@@ -828,6 +836,7 @@ mod tests {
         };
         let delivery = deliver(&rpc, &ante)?;
         assert_eq!(delivery.receipt.code, 19);
+        assert_eq!(delivery.receipt.gas_used, Some(73_186));
         assert_eq!(delivery.changes.iter().count(), 0);
         Transition {
             changes: delivery.changes,
@@ -836,7 +845,7 @@ mod tests {
         .check_results(next.previous_results())?;
         let after = State::new(&rpc, &next);
         check_balances(&after, &ante, 2)?;
-        let account = [&[1][..], &tx.address].concat();
+        let account = [&[1][..], &admitted.tx.address].concat();
         assert_eq!(
             ante.get(&parent, "acc", &account)?,
             after.get("acc", &account)?

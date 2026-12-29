@@ -1,12 +1,13 @@
-//! v33 x/staking MsgDelegate and its distribution hooks. Replay computes
+//! v33 delegations and direct reward withdrawals. Replay computes
 //! the candidate once. This pass charges the SDK's intermediate writes,
 //! including those that disappear from the final cache.
 
-use crate::replay::rewards::withdraw::{release_record, visit_slashes};
+use crate::replay::rewards::withdraw::{period_increase, release_record, visit_slashes};
 use anyhow::{Context as _, Result};
 use celestia_proto::cosmos::{
     distribution::v1beta1::{
-        DelegatorStartingInfo, ValidatorCurrentRewards, ValidatorHistoricalRewards,
+        DelegatorStartingInfo, MsgWithdrawDelegatorReward, ValidatorCurrentRewards,
+        ValidatorHistoricalRewards,
     },
     staking::v1beta1::{MsgDelegate, Validator},
 };
@@ -51,11 +52,11 @@ impl Meter {
         }
 
         let start_key = rewards::starting_info(&op, &account);
-        let old = self.close_period(store, &after, &op)?;
+        let old = self.close_period(store, &after, &op, None)?;
         if held.is_some() {
             self.withdraw(store, &old, &start_key, &op, height)?;
         }
-        let credited = self.pay_rewards(store, writes, &msg, owner)?;
+        let credited = self.pay_rewards(store, writes, Some(&msg), owner)?;
         if held.is_some() {
             self.settle_rewards(store, &after, &old, &start_key, &op)?;
         }
@@ -86,14 +87,72 @@ impl Meter {
         self.set(&keys.primary, &next_del)?;
         self.set(&keys.by_validator.context("missing delegation index")?, &[])?;
 
+        self.initialize_rewards(
+            &after,
+            &old,
+            (&val, &next_val),
+            (&keys.primary, &next_del),
+            &start_key,
+        )
+    }
+
+    pub(super) fn direct_withdrawal(
+        &mut self,
+        store: &impl OrderedStore,
+        writes: &Changes,
+        tx: &tx::Authenticated,
+        height: u64,
+    ) -> Result<()> {
+        let msg: MsgWithdrawDelegatorReward = decode(&tx.messages[0].value)?;
+        let owner = tx.address.as_slice();
+        let validator = operator(&msg.validator_address)?;
+        let op = length_prefixed(&validator)?;
+        let account = length_prefixed(owner)?;
+        let val = address_key(staking::VALIDATORS, &op);
+        let key = staking::delegation(&account, &op);
+        // The keeper returns its rejection immediately at either missing record.
+        let Some(val_bytes) = self.get(store, STAKE, &val)? else {
+            return Ok(());
+        };
+        let Some(del_bytes) = self.get(store, STAKE, &key)? else {
+            return Ok(());
+        };
+        let record: Validator = decode(&val_bytes)?;
+        let zero = amount(record.tokens.as_bytes())?
+            .is_zero()
+            .then_some(validator.as_slice());
+        self.charge(KV.has())?;
+        let after = writes.overlay(store);
+        let start_key = rewards::starting_info(&op, &account);
+        let old = self.close_period(store, &after, &op, zero)?;
+        self.withdraw(store, &old, &start_key, &op, height)?;
+        self.pay_rewards(store, writes, None, owner)?;
+        self.settle_rewards(store, &after, &old, &start_key, &op)?;
+        self.initialize_rewards(
+            &after,
+            &old,
+            (&val, &val_bytes),
+            (&key, &del_bytes),
+            &start_key,
+        )
+    }
+
+    fn initialize_rewards(
+        &mut self,
+        after: &impl Store,
+        old: &Closed,
+        validator: (&[u8], &[u8]),
+        delegation: (&[u8], &[u8]),
+        start_key: &[u8],
+    ) -> Result<()> {
         // AfterDelegationModified acquires a history reference before
         // staking re-reads the updated exchange rate and delegation.
-        self.read(&after, DIST, &old.current_key)?;
+        self.read(after, DIST, &old.current_key)?;
         self.cached(&old.next_key, &old.initial)?;
-        self.set(&old.next_key, &read(&after, DIST, &old.next_key)?)?;
-        self.cached(&val, &next_val)?;
-        self.cached(&keys.primary, &next_del)?;
-        self.set(&start_key, &read(&after, DIST, &start_key)?)?;
+        self.set(&old.next_key, &read(after, DIST, &old.next_key)?)?;
+        self.cached(validator.0, validator.1)?;
+        self.cached(delegation.0, delegation.1)?;
+        self.set(start_key, &read(after, DIST, start_key)?)?;
         Ok(())
     }
 }
@@ -115,9 +174,26 @@ impl Meter {
         before: &impl Store,
         after: &impl Store,
         op: &[u8],
+        zero_token_validator: Option<&[u8]>,
     ) -> Result<Closed> {
         let current_key = address_key(rewards::CURRENT_REWARDS, op);
         let current: ValidatorCurrentRewards = decode(&self.read(before, DIST, &current_key)?)?;
+        let mut released = Changes::default();
+        if let Some(validator) = zero_token_validator {
+            let outstanding = address_key(rewards::OUTSTANDING_REWARDS, op);
+            self.read(before, DIST, &[0])?;
+            self.read(before, DIST, &outstanding)?;
+            period_increase(
+                before,
+                &mut released,
+                validator,
+                &cosmos_sdk_math::Int::zero(),
+                &current,
+            )?;
+            let redirect = released.overlay(before);
+            self.set(&[0], &read(&redirect, DIST, &[0])?)?;
+            self.set(&outstanding, &read(&redirect, DIST, &outstanding)?)?;
+        }
         let prior = current
             .period
             .checked_sub(1)
@@ -125,7 +201,6 @@ impl Meter {
         let old_key = rewards::historical(op, prior);
         let bytes = self.read(before, DIST, &old_key)?;
         self.cached(&old_key, &bytes)?;
-        let mut released = Changes::default();
         if let Some(value) = release_record(&bytes)? {
             self.set(&old_key, &value)?;
             released.set(DIST, old_key, value);
@@ -188,7 +263,11 @@ impl Meter {
             self.read(&prior, DIST, &rewards::historical(op, period))?;
             self.cached(&old.next_key, &old.initial)?;
         }
-        self.read(store, DIST, &address_key(rewards::OUTSTANDING_REWARDS, op))?;
+        self.read(
+            &old.released.overlay(store),
+            DIST,
+            &address_key(rewards::OUTSTANDING_REWARDS, op),
+        )?;
         Ok(())
     }
 
@@ -203,7 +282,7 @@ impl Meter {
         let outstanding = address_key(rewards::OUTSTANDING_REWARDS, op);
         self.set(&outstanding, &read(after, DIST, &outstanding)?)?;
         // Cosmos SDK v0.50 writes the community pool even for zero change.
-        self.read(store, DIST, &[0])?;
+        self.read(&old.released.overlay(store), DIST, &[0])?;
         self.set(&[0], &read(after, DIST, &[0])?)?;
         let info: DelegatorStartingInfo = decode(&self.read(store, DIST, start_key)?)?;
         let prior = rewards::historical(op, info.previous_period);
@@ -222,7 +301,7 @@ impl Meter {
         &mut self,
         store: &impl Store,
         writes: &Changes,
-        msg: &MsgDelegate,
+        msg: Option<&MsgDelegate>,
         owner: &[u8],
     ) -> Result<Option<Vec<u8>>> {
         let module = balances::module(DIST);
@@ -240,7 +319,7 @@ impl Meter {
         self.send_hooks(store)?;
         self.account(store, &module)?;
         self.balance(store, &after, &module)?;
-        let credited = if to == owner {
+        let credited = if let Some(msg) = msg.filter(|_| to == owner) {
             let key = Self::balance_key(owner)?;
             self.get(store, "bank", &key)?;
             let final_amount = after

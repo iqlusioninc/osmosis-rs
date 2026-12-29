@@ -75,26 +75,23 @@ struct Period {
     ratio: Vec<DecCoin>,
 }
 
-// Close the current period before calculating the delegator's share. The
-// new history is retained by the validator and the reinitialized delegation.
-fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) -> Result<Period> {
-    let current_key = key(keys::CURRENT_REWARDS, val)?;
-    let current: ValidatorCurrentRewards = decode(&read(store, STORE, &current_key)?)?;
-    let period = distribution::Period::new(crate::SDK_VERSION, current.period);
-    // Replay stops before reusing a period number, even though the SDK
-    // counters themselves wrap in uint64.
-    ensure!(current.period != 0, "zero current period");
-    ensure!(!tokens.is_negative(), "negative validator tokens");
-    let mut writes = Changes::default();
+// A validator with zero tokens redirects its current rewards before
+// the ordinary withdrawal. Gas accounting needs both intermediate balances.
+pub(in crate::replay) fn period_increase(
+    store: &impl Store,
+    writes: &mut Changes,
+    val: &[u8],
+    tokens: &Int,
+    current: &ValidatorCurrentRewards,
+) -> Result<Vec<DecCoin>> {
     let rewards = from_proto(&current.rewards)?;
-    let increase = match distribution::period_increase(tokens, &rewards)? {
+    Ok(match distribution::period_increase(tokens, &rewards)? {
         distribution::PeriodIncrease::PerToken(increase) => increase,
         distribution::PeriodIncrease::CommunityPool(transfer) => {
-            let state = changes.overlay(store);
-            let mut pool: FeePool = decode(&read(&state, STORE, &[0])?)?;
+            let mut pool: FeePool = decode(&read(store, STORE, &[0])?)?;
             let pending = key(keys::OUTSTANDING_REWARDS, val)?;
             let mut outstanding: ValidatorOutstandingRewards =
-                decode(&read(&state, STORE, &pending)?)?;
+                decode(&read(store, STORE, &pending)?)?;
             let next = transfer
                 .balances(
                     &from_proto(&pool.community_pool)?,
@@ -115,7 +112,21 @@ fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) ->
             }
             Vec::new()
         }
-    };
+    })
+}
+
+// Close the current period before calculating the delegator's share. The
+// new history is retained by the validator and the reinitialized delegation.
+fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) -> Result<Period> {
+    let current_key = key(keys::CURRENT_REWARDS, val)?;
+    let current: ValidatorCurrentRewards = decode(&read(store, STORE, &current_key)?)?;
+    let period = distribution::Period::new(crate::SDK_VERSION, current.period);
+    // Replay stops before reusing a period number, even though the SDK
+    // counters themselves wrap in uint64.
+    ensure!(current.period != 0, "zero current period");
+    ensure!(!tokens.is_negative(), "negative validator tokens");
+    let mut writes = Changes::default();
+    let increase = period_increase(&changes.overlay(store), &mut writes, val, tokens, &current)?;
     let prior = ratio(store, val, period.previous())?;
     let sum = period
         .close(&prior, &increase, |old| {

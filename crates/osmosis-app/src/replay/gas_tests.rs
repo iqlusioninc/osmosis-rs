@@ -17,7 +17,7 @@ fn check(
 ) -> Result<()> {
     let rpc = Recording(serde_json::from_str(fixture)?);
     let mut follower = Follower::new(&rpc, height, &hex::decode(hash)?, Config::default())?;
-    let now = Time::from_unix(1_798_387_200, 0);
+    let now = Time::from_unix(1_798_405_200, 0);
     let block = follower.advance(&rpc, now)?;
     let next = follower.advance(&rpc, now)?;
     let parent = State::new(&rpc, &block);
@@ -58,6 +58,44 @@ fn check(
     assert_eq!(wrong[0].gas_used, used);
     wrong[0].gas_used -= 1;
     assert!(candidate.check_results(&wrong).is_err());
+    if admitted.tx.messages[0].type_url == rewards::withdraw::WITHDRAW {
+        let after = State::new(&rpc, &next);
+        let account = auth::account_key(&admitted.tx.address);
+        assert_eq!(
+            ante.get(&parent, "acc", &account)?,
+            after.get("acc", &account)?
+        );
+        if code == 11 {
+            assert_eq!(candidate.changes.iter().count(), 0);
+            check_balances(&after, &ante, 2)?;
+            // The fee pool write exceeds the gas budget. Neither its
+            // update nor the preceding payout may reach committed state.
+            assert_eq!(
+                parent.get("distribution", &[0])?,
+                after.get("distribution", &[0])?
+            );
+            let distribution = balances::module("distribution");
+            let key = cosmos_sdk_store::bank::balance_key(
+                &cosmos_sdk_store::length_prefixed(&distribution)?,
+                b"uosmo",
+            );
+            assert_eq!(parent.get("bank", &key)?, after.get("bank", &key)?);
+        } else {
+            let mut count = 0;
+            for (name, key, value) in candidate
+                .changes
+                .iter()
+                .filter(|(s, _, _)| *s == "distribution")
+            {
+                assert_eq!(after.get(name, key)?.as_deref(), value);
+                count += 1;
+            }
+            assert!(count >= 6);
+            ante.extend(candidate.changes);
+            check_balances(&after, &ante, 3)?;
+        }
+        return Ok(());
+    }
     if code == 11 {
         assert_eq!(candidate.changes.iter().count(), 0);
         let after = State::new(&rpc, &next);
@@ -338,4 +376,28 @@ fn delegation_gas_with_a_jailed_validator() -> Result<()> {
         assert_eq!(actual, expected);
     }
     Ok(())
+}
+
+#[test]
+fn withdrawal_stops_at_the_community_pool_write() -> Result<()> {
+    check(
+        include_str!("../../../osmosis-verify/tests/fixtures/withdraw-gas-79278006.json"),
+        None,
+        79_278_006,
+        "E7B182CB8934687BA13CFC8E1A9A7FD1436BEBAB2DA84891F3855DD0ADCCCB51",
+        11,
+        254_542,
+    )
+}
+
+#[test]
+fn withdrawal_pays_and_reinitializes_the_delegation() -> Result<()> {
+    check(
+        include_str!("../../../osmosis-verify/tests/fixtures/withdraw-gas-79277050.json"),
+        None,
+        79_277_050,
+        "45C56BA32C4C8579C5AD7B0DECB00CCAD6293DC85DA890D9EBFBFB0960F00BE0",
+        0,
+        274_646,
+    )
 }
