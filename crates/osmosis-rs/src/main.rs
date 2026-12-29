@@ -297,18 +297,12 @@ fn run(cli: Cli) -> Result<()> {
                     None
                 };
                 let source = retained.as_ref().map_or(&local, |old| old.view());
-                #[cfg(feature = "wasm")]
-                let transition = osmosis_app::replay::execute_with_contracts(
+                let transition = osmosis_app::replay::execute_with_validators(
                     source,
                     current.block(),
                     current.previous_validators(),
-                    &database,
-                );
-                #[cfg(not(feature = "wasm"))]
-                let transition = osmosis_app::replay::execute(
-                    source,
-                    current.block(),
-                    current.previous_validators(),
+                    follower.trusted_validators(),
+                    cfg!(feature = "wasm").then_some(database.as_path()),
                 );
                 let transition =
                     transition.with_context(|| format!("executing block {}", current.height()))?;

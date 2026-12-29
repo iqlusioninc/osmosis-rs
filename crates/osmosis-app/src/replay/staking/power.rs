@@ -336,11 +336,68 @@ fn replacements(store: &impl Store) -> Result<BTreeMap<Vec<u8>, HistoryUpdate>> 
     Ok(replacements)
 }
 
+// The last-power index still contains a member jailed during BeginBlock.
+// Only the records changed by the penalty hooks need another decode.
+pub(in crate::replay) fn apply_penalties(
+    history: &mut Vec<Vec<u8>>,
+    changes: &Changes,
+) -> Result<()> {
+    let touched: BTreeMap<_, _> = changes
+        .iter()
+        .filter(|(store, key, _)| *store == STORE && key.first() == Some(&keys::VALIDATORS))
+        .map(|(_, key, value)| (key, value))
+        .collect();
+    if touched.is_empty() {
+        return Ok(());
+    }
+    let mut rows = Vec::with_capacity(history.len());
+    for original in history.iter() {
+        let old: Validator = decode(original)?;
+        let op = length_prefixed(&operator(&old.operator_address)?)?;
+        let key = address_key(keys::VALIDATORS, &op);
+        let public = consensus_key(&old)?;
+        let (power, raw) = if let Some(updated) = touched.get(key.as_slice()) {
+            let raw = updated.context("missing historical validator")?;
+            let new: Validator = decode(raw)?;
+            ensure!(
+                new.status == BondStatus::Bonded as i32 && new.jailed,
+                "invalid historical penalty status"
+            );
+            ensure!(
+                new.operator_address == old.operator_address && consensus_key(&new)? == public,
+                "historical validator identity changed"
+            );
+            let tokens = amount(new.tokens.as_bytes())?;
+            ensure!(
+                tokens <= amount(old.tokens.as_bytes())?,
+                "historical penalty increased tokens"
+            );
+            let power = PowerReduction::default()
+                .potential(&tokens)
+                .context("invalid historical power")?;
+            (power, raw)
+        } else {
+            (consensus(&old)?.voting_power, original.as_slice())
+        };
+        rows.push((power, public.address(), raw));
+    }
+    cosmos_sdk_store::staking::sort_historical_validators(&mut rows, |(power, address, _)| {
+        (*power, address)
+    });
+    *history = rows
+        .into_iter()
+        .map(|(_, _, record)| record.to_vec())
+        .collect();
+    Ok(())
+}
+
 pub(in crate::replay) fn refresh(
     store: &impl Store,
     header: &Header,
     history: &mut Vec<Vec<u8>>,
+    current: Option<&ValidatorSet>,
 ) -> Result<Vec<ctypes::Validator>> {
+    let mut signed = None;
     let mut updates = if header.validators_hash == header.next_validators_hash {
         BTreeMap::new()
     } else {
@@ -350,7 +407,49 @@ pub(in crate::replay) fn refresh(
     let mut next = Vec::with_capacity(history.len());
     for bytes in history.iter() {
         let old: Validator = decode(bytes)?;
-        let previous = consensus(&old)?;
+        let previous = if old.jailed {
+            // A slash changes tokens immediately. Consensus still uses the
+            // power committed before the slash until the update takes effect.
+            ensure!(
+                old.status == BondStatus::Bonded as i32,
+                "unbonded member in historical set"
+            );
+            let key = consensus_key(&old)?;
+            let remaining = PowerReduction::default()
+                .potential(&amount(old.tokens.as_bytes())?)
+                .context("invalid jailed power")?;
+            let power = if let Some(current) = current {
+                if signed.is_none() {
+                    ensure!(
+                        current.hash() == header.validators_hash,
+                        "wrong signed validator set"
+                    );
+                }
+                let powers = signed.get_or_insert_with(|| {
+                    current
+                        .validators
+                        .iter()
+                        .map(|v| (v.address.as_slice(), v))
+                        .collect::<BTreeMap<_, _>>()
+                });
+                let prior = powers
+                    .get(key.address().as_slice())
+                    .context("missing jailed signer")?;
+                ensure!(
+                    prior.pub_key == key && prior.voting_power >= remaining,
+                    "wrong pre-penalty validator"
+                );
+                prior.voting_power
+            } else {
+                // Library callers replaying a zero-fraction jail can recover
+                // power from tokens. The full set hash is checked below.
+                remaining
+            };
+            ensure!(power > 0, "nonpositive historical power");
+            ctypes::Validator::new(key, power)
+        } else {
+            consensus(&old)?
+        };
         // GetLastValidators reads each current operator record. The signed
         // set only commits to keys and power, so ValidatorUpdates alone
         // cannot tell us which token or share balances have changed.

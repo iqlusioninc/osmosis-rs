@@ -237,12 +237,13 @@ func main() {
 // zero-fraction downtime. The two validators start with misses in two
 // different bitmap chunks. Variants exercise the strict boundaries.
 type downtimeCase struct {
-	Name   string
-	Height int64
-	Votes  string
-	Before records
-	Final  records
-	Bonded int64
+	History []string
+	Name    string
+	Height  int64
+	Votes   string
+	Before  records
+	Final   records
+	Bonded  int64
 }
 type downtimeFixture struct {
 	Parent records
@@ -296,9 +297,22 @@ func downtimeVotes(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper
 			power := validators[i].ConsensusPower(k.PowerReduction(branch))
 			must(sk.HandleValidatorSignatureWithParams(branch, p, cons, power, flag))
 		}
-		_, err := k.ApplyAndReturnValidatorSetUpdates(branch)
+		// Staking tracks history after slashing and before EndBlock
+		// updates the last power index. Isolate the history write so
+		// the fixture also retains the original EndBlock comparison.
+		historyCtx, _ := branch.CacheContext()
+		must(k.TrackHistoricalInfo(historyCtx))
+		historical, err := k.GetHistoricalInfo(historyCtx, tc.height)
 		must(err)
-		result.Cases = append(result.Cases, downtimeCase{tc.name, tc.height, tc.votes, changes(result.Parent, before), changes(before, snapshot(branch, keys)), pools.bonded})
+		var records []string
+		for i := range historical.Valset {
+			b, err := historical.Valset[i].Marshal()
+			must(err)
+			records = append(records, hex.EncodeToString(b))
+		}
+		_, err = k.ApplyAndReturnValidatorSetUpdates(branch)
+		must(err)
+		result.Cases = append(result.Cases, downtimeCase{records, tc.name, tc.height, tc.votes, changes(result.Parent, before), changes(before, snapshot(branch, keys)), pools.bonded})
 	}
 	output := json.NewEncoder(os.Stdout)
 	output.SetIndent("", "  ")

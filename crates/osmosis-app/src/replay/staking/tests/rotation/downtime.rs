@@ -14,6 +14,7 @@ struct Downtime {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct Votes {
+    history: Vec<String>,
     name: String,
     height: i64,
     votes: String,
@@ -186,5 +187,67 @@ fn jail_clears_old_chunks_and_stops_at_the_scan_limit() -> Result<()> {
         .err()
         .context("accepted oversized scan")?;
     assert_eq!(error.to_string(), "too many missed vote chunks");
+    Ok(())
+}
+
+// TrackHistoricalInfo observes the newly jailed operator before EndBlock
+// replaces it in the power index. That history must still be readable at H+1.
+#[test]
+fn history_after_vote_penalties_matches_the_go_staking_keeper() -> Result<()> {
+    use crate::replay::begin;
+    use celestia_proto::cosmos::staking::v1beta1::HistoricalInfo;
+    let fixture = sample_votes()?;
+    let signers = ValidatorSet::new(&[member(1, 9), member(2, 8)])?;
+    for case in &fixture.cases {
+        let mut base = before(&fixture, case)?;
+        let mut block = block_at(case.height, &case.votes, &signers, &signers);
+        block.header.validators_hash = signers.hash();
+        let mut earlier = block.header.clone();
+        earlier.height -= 1;
+        let old = base.overlay(&Empty);
+        let previous = HistoricalInfo {
+            header: Some(decode(&earlier.to_proto().encode_to_vec())?),
+            valset: vec![
+                decode(&read(&old, STORE, &operator_key(1)?)?)?,
+                decode(&read(&old, STORE, &operator_key(2)?)?)?,
+            ],
+        };
+        let history_key = |h| keys::historical_info(crate::SDK_VERSION.store_layout(), h);
+        base.set(STORE, history_key(earlier.height), previous.encode_to_vec());
+        let parent = base.overlay(&Empty);
+        let mut writes = Changes::default();
+        let staged = begin::prepare_history(&parent, &block.header, &mut writes, Some(&signers))?;
+        let changes = crate::replay::votes::apply(&parent, &block, &signers, staged.active())?;
+        writes.extend(changes);
+        staged.persist(&mut writes)?;
+        let raw = read(&writes.overlay(&parent), STORE, &history_key(case.height))?;
+        let actual: HistoricalInfo = decode(&raw)?;
+        let rows: Vec<_> = actual
+            .valset
+            .iter()
+            .map(|val| hex::encode(val.encode_to_vec()))
+            .collect();
+        assert_eq!(rows, case.history, "{}", case.name);
+        if case.name == "single_jail" {
+            power::finish_block(&parent, &block.header, &mut writes)?;
+            let after = writes.overlay(&parent);
+            let next = ValidatorSet::new(&[member(2, 8), member(3, 7)])?;
+            let mut following = block.header.clone();
+            following.height += 1;
+            following.next_validators_hash = next.hash();
+            let mut pending = Changes::default();
+            let h = begin::prepare_history(&after, &following, &mut pending, Some(&signers))?;
+            assert_eq!(ValidatorSet::new(h.active())?.hash(), next.hash());
+            h.persist(&mut pending)?;
+            let raw = read(
+                &pending.overlay(&after),
+                STORE,
+                &history_key(following.height),
+            )?;
+            let latest: HistoricalInfo = decode(&raw)?;
+            assert_eq!(latest.valset.len(), 2);
+            assert!(latest.valset.iter().all(|v| !v.jailed));
+        }
+    }
     Ok(())
 }
