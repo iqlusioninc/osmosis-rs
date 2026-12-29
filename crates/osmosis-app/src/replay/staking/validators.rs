@@ -17,14 +17,13 @@ const MAX_IDS: usize = 4096;
 pub(super) fn complete(
     store: &impl OrderedStore,
     now: &[u8],
-    seconds: i64,
+    removals: &mut Removals,
     height: i64,
     writes: &mut Changes,
 ) -> Result<()> {
     let range = keys::MaturityQueue::Validators { height }.range(now);
     let mut remaining = MAX_RECORDS;
     let mut ids = MAX_IDS;
-    let mut removals = Removals::new(height, seconds);
     visit(store, range, writes, |key, raw, writes| {
         let entry = keys::ValidatorQueueKey::parse(&key).context("invalid validator queue key")?;
         if !entry.is_mature(now, height) {
@@ -39,7 +38,7 @@ pub(super) fn complete(
             .context("too many validator completions")?;
         let mut held = ValAddresses::default();
         for address in batch.addresses {
-            if !unbond(store, writes, entry, &address, &mut ids, &mut removals)? {
+            if !unbond(store, writes, entry, &address, &mut ids, removals)? {
                 held.addresses.push(address);
             }
         }
@@ -128,7 +127,7 @@ fn unbond(
 
 // Only commit an address once all its hooks have succeeded. Missing
 // history or an unsupported payout must leave its queue entry intact.
-fn remove(
+pub(super) fn remove(
     store: &impl OrderedStore,
     changes: &mut Changes,
     validator: &Validator,

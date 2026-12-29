@@ -443,3 +443,13 @@ fn inherited_deadline_includes_new_and_appended_redelegations_this_block() -> Re
 }
 
 mod removal;
+
+fn complete(
+    store: &impl OrderedStore,
+    time: Time,
+    height: i64,
+    writes: &mut Changes,
+) -> Result<()> {
+    let mut budget = crate::replay::rewards::removal::Removals::new(height, time.seconds);
+    super::complete(store, time, height, writes, &mut budget)
+}

@@ -53,19 +53,21 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
         if name != STORE || key.first() != Some(&keys::VALIDATORS) {
             continue;
         }
-        let new: Validator = decode(value.context("validator deletion unsupported")?)?;
-        let op = operator(&new.operator_address)?;
+        let old: Validator = decode(&read(store, STORE, key)?)?;
+        let op = operator(&old.operator_address)?;
         let field = length_prefixed(&op)?;
         ensure!(
             key == address_key(keys::VALIDATORS, &field),
             "wrong validator key"
         );
-        let old: Validator = decode(&read(store, STORE, key)?)?;
-        ensure!(
-            old.operator_address == new.operator_address
-                && old.consensus_pubkey == new.consensus_pubkey,
-            "validator identity change"
-        );
+        let new = value.map(decode::<Validator>).transpose()?;
+        if let Some(updated) = &new {
+            ensure!(
+                old.operator_address == updated.operator_address
+                    && old.consensus_pubkey == updated.consensus_pubkey,
+                "validator identity change"
+            );
+        }
         let last_key = keys::last_validator_power(&field);
         if old.jailed
             && matches!(
@@ -75,7 +77,10 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
         {
             // A jailed validator leaves no consensus or power-index entry.
             ensure!(
-                new.jailed && new.status == old.status,
+                match &new {
+                    Some(updated) => updated.jailed && updated.status == old.status,
+                    None => old.status == BondStatus::Unbonded as i32,
+                },
                 "unsupported validator transition"
             );
             ensure!(
@@ -93,6 +98,7 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
             writes.remove(STORE, rank);
             continue;
         }
+        let new = new.context("cannot remove an active validator")?;
         let last: i64 = decode(&read(store, STORE, &last_key)?)?;
         ensure!(
             last == consensus(&old)?.voting_power,

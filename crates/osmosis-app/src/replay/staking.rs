@@ -68,9 +68,10 @@ pub(super) fn complete(
     time: Time,
     height: i64,
     changes: &mut Changes,
+    removals: &mut super::rewards::removal::Removals,
 ) -> Result<()> {
     let formatted = begin::timestamp(time)?;
-    validators::complete(store, formatted.as_bytes(), time.seconds, height, changes)?;
+    validators::complete(store, formatted.as_bytes(), removals, height, changes)?;
     let now = unix_nanos(time.seconds, time.nanos);
     let mut remaining = MAX_RECORDS;
     // A redelegation can inherit a source validator's unbonding
@@ -159,16 +160,28 @@ fn unbond(
         "inconsistent unbonding delegation"
     );
     let denom = bond_denom(store)?;
-    for entry in keys::mature_entries(&mut record.entries, now, |entry| {
-        (
-            entry
-                .completion_time
-                .as_ref()
-                .map_or(i128::MAX, |time| unix_nanos(time.seconds, time.nanos)),
-            entry.unbonding_on_hold_ref_count,
-        )
-    }) {
-        changes.remove(STORE, keys::unbonding_index(entry.unbonding_id));
+    for step in keys::completion_steps(
+        crate::SDK_VERSION.store_layout(),
+        &mut record.entries,
+        now,
+        |entry| {
+            (
+                entry
+                    .completion_time
+                    .as_ref()
+                    .map_or(i128::MAX, |time| unix_nanos(time.seconds, time.nanos)),
+                entry.unbonding_on_hold_ref_count,
+            )
+        },
+        |entry| entry.unbonding_id,
+    ) {
+        let entry = match step {
+            keys::EntryStep::DeleteIndex(id) => {
+                changes.remove(STORE, keys::unbonding_index(id));
+                continue;
+            }
+            keys::EntryStep::Settle(entry) => entry,
+        };
         let value = amount(entry.balance.as_bytes())?;
         if !value.is_zero() {
             tx::track_undelegation(store, changes, &delegator, &denom, &value)?;
@@ -209,17 +222,27 @@ fn redelegate(store: &impl Store, changes: &mut Changes, now: i128, t: &DvvTripl
     );
     // The initial balance is reported by Go. The stake moved at the start.
     bond_denom(store)?;
-    for entry in keys::mature_entries(&mut record.entries, now, |entry| {
-        (
-            entry
-                .completion_time
-                .as_ref()
-                .map_or(i128::MAX, |time| unix_nanos(time.seconds, time.nanos)),
-            entry.unbonding_on_hold_ref_count,
-        )
-    }) {
-        amount(entry.initial_balance.as_bytes())?;
-        changes.remove(STORE, keys::unbonding_index(entry.unbonding_id));
+    for step in keys::completion_steps(
+        crate::SDK_VERSION.store_layout(),
+        &mut record.entries,
+        now,
+        |entry| {
+            (
+                entry
+                    .completion_time
+                    .as_ref()
+                    .map_or(i128::MAX, |time| unix_nanos(time.seconds, time.nanos)),
+                entry.unbonding_on_hold_ref_count,
+            )
+        },
+        |entry| entry.unbonding_id,
+    ) {
+        match step {
+            keys::EntryStep::DeleteIndex(id) => changes.remove(STORE, keys::unbonding_index(id)),
+            keys::EntryStep::Settle(entry) => {
+                amount(entry.initial_balance.as_bytes())?;
+            }
+        }
     }
     save_record(
         changes,
