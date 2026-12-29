@@ -563,13 +563,18 @@ That includes writing the new power index entry.
 Refresh the fixtures with
 `python3 scripts/record_delegate_gas.py HTTPS_RPC_URL`.
 
-A single `MsgWithdrawDelegatorReward` with an existing account key and
-native fee uses the same reward meter. Closing one period and initializing
-the next charges for the intermediate history, payout and community pool.
+One or more `MsgWithdrawDelegatorReward` messages with an existing account
+key and native fee share the transaction meter. Closing one period and
+initializing the next charges for the intermediate history, payout and
+community pool.
 At 79,277,051 the withdrawal used 274,646 gas. At 79,278,007 the community
 pool write brought consumption to 254,542 on a 140,000 limit. The fee and
 sequence changed, while the payout and reward records rolled back.
-Refresh both signed examples with
+The three withdrawals at 79,290,706 exhausted a 750,000 limit on a
+write that brought gas used to 764,725. All three payouts rolled back.
+The two withdrawals at 79,290,823 used 535,586 gas. Each message reads
+the balances and reward records left by the preceding message. The
+post-handler runs once for the transaction. Refresh the four examples with
 `python3 scripts/record_withdraw_gas.py HTTPS_RPC_URL`.
 
 A redelegation from a jailed, unbonded validator to a bonded validator

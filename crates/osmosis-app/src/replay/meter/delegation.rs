@@ -189,15 +189,15 @@ impl Meter {
         )
     }
 
-    pub(super) fn direct_withdrawal(
+    pub(in crate::replay) fn direct_withdrawal(
         &mut self,
         store: &impl OrderedStore,
         writes: &Changes,
-        tx: &tx::Authenticated,
+        owner: &[u8],
+        message: &[u8],
         height: u64,
     ) -> Result<()> {
-        let msg: MsgWithdrawDelegatorReward = decode(&tx.messages[0].value)?;
-        let owner = tx.address.as_slice();
+        let msg: MsgWithdrawDelegatorReward = decode(message)?;
         let validator = operator(&msg.validator_address)?;
         let op = length_prefixed(&validator)?;
         let account = length_prefixed(owner)?;

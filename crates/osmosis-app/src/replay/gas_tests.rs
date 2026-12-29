@@ -17,7 +17,7 @@ fn check(
 ) -> Result<()> {
     let rpc = Recording(serde_json::from_str(fixture)?);
     let mut follower = Follower::new(&rpc, height, &hex::decode(hash)?, Config::default())?;
-    let now = Time::from_unix(1_798_405_200, 0);
+    let now = Time::from_unix(1_798_412_400, 0);
     let block = follower.advance(&rpc, now)?;
     let next = follower.advance(&rpc, now)?;
     let parent = State::new(&rpc, &block);
@@ -417,5 +417,29 @@ fn withdrawal_pays_and_reinitializes_the_delegation() -> Result<()> {
         "45C56BA32C4C8579C5AD7B0DECB00CCAD6293DC85DA890D9EBFBFB0960F00BE0",
         0,
         274_646,
+    )
+}
+
+#[test]
+fn withdrawal_batch_rolls_back_earlier_payouts_on_gas_exhaustion() -> Result<()> {
+    check(
+        include_str!("../../../osmosis-verify/tests/fixtures/withdraw-gas-79290705.json"),
+        None,
+        79_290_705,
+        "F7BFA093AC73C60CEDAA67995BA3647CF6634533E8CB2818241734C5EF7C520A",
+        11,
+        764_725,
+    )
+}
+
+#[test]
+fn withdrawal_batch_reuses_the_meter_and_intermediate_balances() -> Result<()> {
+    check(
+        include_str!("../../../osmosis-verify/tests/fixtures/withdraw-gas-79290822.json"),
+        None,
+        79_290_822,
+        "4056DAAB3D9E17653393829C0D8427BB69E8435D1191F5806681AC6358E9287A",
+        0,
+        535_586,
     )
 }

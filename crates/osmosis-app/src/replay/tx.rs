@@ -654,6 +654,39 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn only_pure_withdrawal_batches_get_the_reward_meter() -> Result<()> {
+        use crate::replay::{meter, rewards::withdraw, send};
+
+        struct Unused;
+        impl Store for Unused {
+            fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+                anyhow::bail!("withdrawal metering does not inspect fee pools")
+            }
+        }
+        let mut fee = FeePayment {
+            pool: None,
+            denom: "uosmo",
+            amount: cosmos_sdk_math::Int::one(),
+        };
+        let message = || Any {
+            type_url: withdraw::WITHDRAW.into(),
+            value: Vec::new(),
+        };
+        let mut messages = [message(), message()];
+        assert!(!meter::covers(&Unused, &fee, &[], true)?);
+        assert!(meter::covers(&Unused, &fee, &messages, true)?);
+        assert!(!meter::covers(&Unused, &fee, &messages, false)?);
+        fee.pool = Some(1);
+        assert!(!meter::covers(&Unused, &fee, &messages, true)?);
+        fee.pool = None;
+        messages[1].type_url = send::MSG_SEND.into();
+        assert!(!meter::covers(&Unused, &fee, &messages, true)?);
+        messages.swap(0, 1);
+        assert!(!meter::covers(&Unused, &fee, &messages, true)?);
+        Ok(())
+    }
+
     #[cfg(feature = "wasm")]
     #[test]
     fn direct_transfer_meter_requires_a_supported_fee_route() -> Result<()> {
