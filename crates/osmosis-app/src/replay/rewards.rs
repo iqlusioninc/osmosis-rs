@@ -15,7 +15,7 @@ use celestia_proto::cosmos::distribution::v1beta1::{
 use celestia_proto::cosmos::staking::v1beta1::Validator;
 use cosmos_sdk_coins::{
     self as coins, DecCoin,
-    distribution::{self, Allocation},
+    distribution::{self, Allocation, BlockAllocation},
 };
 use cosmos_sdk_math::LegacyDec;
 use cosmos_sdk_store::{address_key, distribution as keys, length_prefixed, staking};
@@ -26,7 +26,6 @@ use prost::Message;
 use super::{balances, decode, read};
 
 const STORE: &str = "distribution";
-const REWARD_INTERVAL: i64 = 50;
 const MAX_FEE_DENOMS: usize = 32;
 
 fn from_proto(raw: &[pb::DecCoin]) -> Result<Vec<DecCoin>> {
@@ -160,7 +159,7 @@ pub(super) fn allocate(
     height: i64,
     previous: &ValidatorSet,
 ) -> Result<()> {
-    if height % REWARD_INTERVAL != 0 {
+    if BlockAllocation::for_height(crate::SDK_VERSION, height) == BlockAllocation::Deferred {
         return Ok(());
     }
     // Allocate by previous voting power, including absent votes. The
