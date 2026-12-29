@@ -26,7 +26,7 @@ fn time(t: &prost_types::Timestamp) -> Result<Time> {
         "invalid TWAP nanoseconds"
     );
     ensure!(
-        (-62_135_596_800..=253_402_300_799).contains(&t.seconds),
+        cosmos_sdk_types::time::validate_timestamp(t.seconds, t.nanos).is_ok(),
         "invalid TWAP timestamp"
     );
     Ok(Time::from_unix(t.seconds, t.nanos))

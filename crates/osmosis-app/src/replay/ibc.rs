@@ -15,6 +15,7 @@ pub(super) use transfer_wire::decode_transfer;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use celestia_proto::ibc::core::client::v1::Height;
 use cosmos_sdk_ibc::{Height as WireHeight, host, tendermint as tm_store};
+use cosmos_sdk_types::time::duration_from_proto;
 use ctypes::{Fraction, Header, SignedHeader, Time, ValidatorSet, proto::types as tm};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
@@ -113,15 +114,13 @@ struct ClientHeader {
 }
 
 fn nanos(duration: &Duration) -> Result<i64> {
+    // IBC checks the original fields before reporting conversion overflow.
     ensure!(
         duration.seconds >= 0 && (0..1_000_000_000).contains(&duration.nanos),
         "invalid client duration"
     );
-    let value = duration
-        .seconds
-        .checked_mul(1_000_000_000)
-        .and_then(|x| x.checked_add(i64::from(duration.nanos)))
-        .context("duration overflow")?;
+    let value =
+        duration_from_proto(duration.seconds, duration.nanos).context("duration overflow")?;
     ensure!(value > 0, "nonpositive client duration");
     Ok(value)
 }
@@ -404,6 +403,31 @@ mod repeated;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_duration_bounds() -> Result<()> {
+        let duration = |seconds, nanos| super::nanos(&Duration { seconds, nanos });
+        assert_eq!(duration(0, 1)?, 1);
+        assert_eq!(duration(9_223_372_036, 854_775_807)?, i64::MAX);
+        for (seconds, nanos, message) in [
+            (0, 0, "nonpositive client duration"),
+            (-1, 0, "invalid client duration"),
+            (0, -1, "invalid client duration"),
+            (1, 1_000_000_000, "invalid client duration"),
+            (9_223_372_036, 854_775_808, "duration overflow"),
+            (i64::MAX, 0, "duration overflow"),
+            (i64::MAX, -1, "invalid client duration"),
+        ] {
+            assert_eq!(
+                duration(seconds, nanos)
+                    .err()
+                    .context("accepted invalid client duration")?
+                    .to_string(),
+                message
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn reject_invalid_durations_and_preserve_revision_order() -> Result<()> {

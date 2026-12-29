@@ -79,3 +79,17 @@ fn recorded_windows_match_go_arithmetic_twap_to_now() -> Result<()> {
     assert!(format!("{error:#}").contains("missing proof"));
     Ok(())
 }
+
+#[test]
+fn twap_timestamp_bounds() -> Result<()> {
+    for (seconds, nanos, reason) in [
+        (-62_135_596_801, -1, "invalid TWAP nanoseconds"),
+        (253_402_300_800, 0, "invalid TWAP timestamp"),
+    ] {
+        let error = time(&prost_types::Timestamp { seconds, nanos })
+            .err()
+            .context("accepted invalid TWAP timestamp")?;
+        assert_eq!(error.to_string(), reason);
+    }
+    Ok(())
+}
