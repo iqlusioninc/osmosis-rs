@@ -2,6 +2,7 @@
 
 pub(super) mod amino;
 mod auction;
+mod basic;
 mod vesting;
 pub(super) use vesting::track_undelegation;
 #[cfg(feature = "wasm")]
@@ -151,14 +152,6 @@ impl Fee {
             denom: &coin.denom,
             amount: value,
         }))
-    }
-
-    fn check_payer(&self, signer: &str) -> Result<()> {
-        ensure!(
-            self.payer.is_empty() || self.payer == signer,
-            "separate fee payer unsupported"
-        );
-        Ok(())
     }
 }
 
@@ -485,6 +478,7 @@ fn admit(
         account.public_key = Some(public);
     }
     let fee = fee.context("missing fee")?;
+    fee.validate(&address, raw.signatures.len())?;
     let (sign_bytes, invalid) = match mode.as_slice() {
         DIRECT => (
             cosmos_sdk_signing::Direct {
@@ -518,7 +512,6 @@ fn admit(
         .context(invalid)?;
 
     super::restrictions::check_signer(header, &address)?;
-    fee.check_payer(&account.address)?;
     let payment = fee.payment(store)?;
     // The Wasm keeper counts delivered transactions per height even if the
     // tx has no contract messages.
@@ -721,16 +714,6 @@ mod tests {
                 );
             }
         }
-        Ok(())
-    }
-
-    #[test]
-    fn single_signer_must_pay_its_own_fee() -> Result<()> {
-        let mut fee = Fee::default();
-        fee.check_payer("signer")?;
-        fee.payer = "signer".to_owned();
-        fee.check_payer("signer")?;
-        assert!(fee.check_payer("other").is_err());
         Ok(())
     }
 }

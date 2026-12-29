@@ -698,8 +698,10 @@ use secp256k1 signing. The replay limit is eight ordered messages, or
 up to 32 if every message is a plain bank `MsgSend`. The signed batch
 at 79,268,405 pays six recipients in nine sends. Its test checks the
 ordered responses, two sender balances and nine recipient balances.
-Fees may use
-uosmo or a single registered fee token. Replay verifies the registration
+An explicit fee payer must decode to the signer's account. Replay uses
+the SDK's address comparison for this check and retains the payer's
+original spelling in sign bytes. Fees may use uosmo or a single
+registered fee token. Replay verifies the registration
 before paying the non-native fee collector in the original denomination.
 
 Replay checks the day and week schedules before running the ordinary
