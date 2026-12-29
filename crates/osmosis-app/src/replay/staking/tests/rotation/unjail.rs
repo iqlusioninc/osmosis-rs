@@ -72,7 +72,7 @@ fn deliver(store: &impl OrderedStore, tx: &tx::Authenticated) -> Result<Delivery
 #[test]
 fn keeper_unjail_result_and_membership() -> Result<()> {
     let (base, cases) = fixture()?;
-    assert_eq!(cases.len(), 9);
+    assert_eq!(cases.len(), 11);
     for case in cases {
         let initial = base.overlay(&Empty);
         let input = records(&case.before)?;

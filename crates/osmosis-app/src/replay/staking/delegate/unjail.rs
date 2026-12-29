@@ -27,12 +27,15 @@ pub(in crate::replay) fn apply(
         operator(&msg.validator_addr)? == tx.address,
         "wrong unjail signer"
     );
-    let Some(mut position) = Position::lookup(store, tx.into(), &msg.validator_addr)? else {
+    let Some(mut position) = Position::read_position(store, tx.into(), &msg.validator_addr)? else {
         return Ok(Some(UnjailError::NoValidator(crate::SDK_VERSION)));
     };
     let Some(held) = &position.held else {
         return Ok(Some(UnjailError::NoSelfDelegation(crate::SDK_VERSION)));
     };
+    // Only an existing delegation needs conversion. A zero token
+    // balance with outstanding shares yields a stake below the minimum.
+    ensure!(position.supply.is_positive(), "invalid share supply");
     let stake = position.rate().tokens_from_shares(held)?;
     let minimum = amount(position.validator.min_self_delegation.as_bytes())?;
     if let Err(err) = check_unjail_stake(&stake, &minimum, position.validator.jailed) {
