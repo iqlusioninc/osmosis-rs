@@ -1087,6 +1087,9 @@ the Osmosis bank keeper runs the tokenfactory blocking pass and then
 the tracking pass. Each registered listener gets its own event manager
 and at most 500,000 SDK gas. A blocking rejection rolls back the payment.
 A tracking rejection stops that pass and preserves callback writes.
+The shared Wasmd keeper validates private event attributes and types
+before dispatching any nested messages. A rejected blocking event
+returns the Wasmd invalid-event code.
 Nested listener messages and incomplete listener gas accounting stop
 replay. The child limit alone cannot establish total transaction gas.
 
@@ -1169,11 +1172,20 @@ pin index, then reads, writes and scans under the full contract storage
 prefix. The Stargate supply query reads the pending total and signed
 offset on a separate meter.
 The parent pays for both lookups even when the offset is absent.
+Each metered host operation also reports its SDK gas to the VM so
+the instruction counter stops when the transaction runs out of gas.
 Replay then charges internal VM execution and the raw response
 bytes. External host gas stays out of that final charge. If the
 transaction runs out of gas, replay keeps the ante writes and discards
 the message writes. At 79,270,125 this reproduced code 11 and the
 next header's app hash.
+
+For an outgoing transfer, the bank calls each registered tokenfactory
+listener with the resolved amount, local denomination and escrow or
+module address. Each callback can use up to 500,000 gas or the parent
+meter's remaining allowance, whichever is smaller. Both callbacks charge
+the parent before the limiter runs. At 79,284,465 replay matched the
+signed code 11, all 297,087 gas units and the next app hash.
 
 The rate limiter receives Go's field order and string escaping on
 send, receive and undo. Even a different order for the same fields

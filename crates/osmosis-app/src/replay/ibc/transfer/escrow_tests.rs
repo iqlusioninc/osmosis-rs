@@ -85,7 +85,14 @@ fn channel_escrow_and_global_total_increase_without_supply_writes() -> Result<()
         outgoing.action,
         SendAction::Escrow(address.as_slice().try_into()?)
     );
-    let writes = debit(&state, &owner, DENOM, &outgoing.value, outgoing.action)?;
+    let writes = debit(
+        &state,
+        &owner,
+        DENOM,
+        &outgoing.value,
+        outgoing.action,
+        || Ok(Changes::default()),
+    )?;
     let after = writes.overlay(&state);
     assert_eq!(bank::balance(&after, FROM, DENOM)?, Int::zero());
     assert_eq!(
@@ -109,7 +116,17 @@ fn channel_escrow_and_global_total_increase_without_supply_writes() -> Result<()
         .encode_to_vec()
     );
     assert_eq!(read(&after, "acc", &auth::number_key(123))?, address);
-    assert!(debit(&after, &owner, DENOM, &outgoing.value, outgoing.action).is_err());
+    assert!(
+        debit(
+            &after,
+            &owner,
+            DENOM,
+            &outgoing.value,
+            outgoing.action,
+            || Ok(Changes::default())
+        )
+        .is_err()
+    );
     let mut unbounded = msg.clone();
     unbounded
         .token
@@ -164,6 +181,11 @@ fn escrow_checks_bank_policy_and_hooks_before_moving_funds() -> Result<()> {
             DENOM,
             &plan.value,
             plan.action,
+            || {
+                assert_eq!(store, tokenfactory::STORE, "hook ran on a disabled send");
+                crate::replay::send::check_hook_for(&block.overlay(&Before), DENOM)?;
+                Ok(Changes::default())
+            },
         )
         .err()
         .context("expected rejection")?;

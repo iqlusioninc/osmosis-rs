@@ -1,4 +1,4 @@
-//! Tokenfactory listeners for bank messages dispatched from Wasm.
+//! Tokenfactory listeners for bank sends dispatched from Wasm and ICS-20.
 //!
 //! The two SDK passes both run before the debit. They use a private event
 //! manager and the same transaction cache, including any listener writes.
@@ -6,8 +6,12 @@
 use super::{Dispatch, balances, events, send};
 use crate::replay::meter::Meter;
 use crate::wasm::{ContractRejection, Runtime, SudoGas, TransferOutOfGas};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
+use bech32::{ToBase32, Variant};
+use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
 use cosmos_sdk_coins::bank::SendStep;
+use cosmos_sdk_ibc::transfer::{PORT_ID, SendAction};
+use cosmos_sdk_math::Int;
 use cosmos_sdk_store::{tokenfactory, wasmd};
 use cosmwasm_std::ContractResult;
 use osmosis_state::{Changes, OrderedStore, Store};
@@ -43,9 +47,48 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         let store = self.changes.overlay(self.store);
         let owner = balances::address(&msg.from)?;
         send::pay_with_hooks(&store, &owner, msg, writes, |step, staged| {
-            notify(self.vm, self.index, &store, staged, msg, step)
+            notify(self.vm, self.index, &store, staged, msg, step, None)
         })
     }
+}
+
+// The bank sees the local denomination and the resolved amount. The
+// counterparty address and the packet denomination belong to ICS-20.
+pub(super) fn outbound(
+    vm: &mut Runtime<'_>,
+    index: u32,
+    store: &impl OrderedStore,
+    msg: &MsgTransfer,
+    action: SendAction,
+    value: &Int,
+    mut parent: Option<&mut Meter>,
+) -> Result<Changes> {
+    let token = msg.token.as_ref().context("missing transfer token")?;
+    let to = match action {
+        SendAction::Burn => events::module(PORT_ID)?,
+        SendAction::Escrow(addr) => bech32::encode("osmo", addr.to_base32(), Variant::Bech32)?,
+    };
+    let payment = send::Send {
+        from: msg.sender.clone(),
+        to,
+        coins: vec![super::Coin {
+            denom: token.denom.clone(),
+            amount: value.marshal(),
+        }],
+    };
+    let mut delta = Changes::default();
+    for step in [SendStep::BlockBeforeSend, SendStep::TrackBeforeSend] {
+        notify(
+            vm,
+            index,
+            store,
+            &mut delta,
+            &payment,
+            step,
+            parent.as_deref_mut(),
+        )?;
+    }
+    Ok(delta)
 }
 
 fn notify(
@@ -55,11 +98,16 @@ fn notify(
     staged: &mut Changes,
     msg: &send::Send,
     step: SendStep,
+    mut parent: Option<&mut Meter>,
 ) -> Result<()> {
     for coin in &msg.coins {
         let state = staged.overlay(store);
         let key = tokenfactory::before_send_hook_key(&coin.denom);
-        let Some(raw) = state.get(tokenfactory::STORE, &key)? else {
+        let binding = match parent.as_deref_mut() {
+            Some(meter) => meter.listener(&state, &key)?,
+            None => state.get(tokenfactory::STORE, &key)?,
+        };
+        let Some(raw) = binding else {
             continue;
         };
         if raw.is_empty() {
@@ -67,11 +115,19 @@ fn notify(
         }
         let contract = std::str::from_utf8(&raw)?;
         let addr = balances::address(contract)?;
+        let limit = parent
+            .as_ref()
+            .map_or(LISTENER_GAS, |m| m.listener_limit(LISTENER_GAS));
+        let child = Meter::new(limit);
         if state
             .get(wasmd::STORE, &wasmd::contract_key(&addr))?
             .is_none()
         {
-            // The listener stops this pass on "no such contract".
+            // The listener stops this pass on "no such contract", after
+            // charging its child for the absent contract record.
+            if let Some(meter) = parent {
+                meter.charge_listener(child.missing_contract(&state, &addr)?)?;
+            }
             return Ok(());
         }
         let payment = Payment {
@@ -88,7 +144,7 @@ fn notify(
             _ => bail!("unexpected bank step"),
         };
         let payload = serde_json::to_vec(&request)?;
-        let meter = Meter::new(LISTENER_GAS).sudo_meter(&state, contract)?;
+        let meter = child.sudo_meter(&state, contract)?;
         let mut gas = SudoGas::new(meter);
         let (delta, result) = vm
             .metered_sudo(&state, index, contract, &payload, &mut gas)
@@ -101,6 +157,9 @@ fn notify(
                 }
             })?;
         ensure!(gas.complete, "unmetered tokenfactory listener query");
+        if let Some(meter) = parent.as_deref_mut() {
+            meter.charge_listener(gas.meter.consumed())?;
+        }
         if let ContractResult::Err(reason) = &result
             && !reason.is_empty()
             && (step == SendStep::TrackBeforeSend || reason.contains("no such contract"))
@@ -111,11 +170,20 @@ fn notify(
             return Ok(());
         }
         let response = ContractRejection::response("execution", result)?;
+        if let Err(err) = events::Events::default().call("sudo", contract, &response) {
+            if err.is::<events::InvalidEvent>()
+                && (step == SendStep::TrackBeforeSend
+                    || err.to_string().contains("no such contract"))
+            {
+                staged.extend(delta);
+                return Ok(());
+            }
+            return Err(err);
+        }
         ensure!(
             response.messages.is_empty(),
             "nested tokenfactory listener messages unsupported"
         );
-        events::Events::default().call("sudo", contract, &response)?;
         staged.extend(delta);
     }
     Ok(())

@@ -11,7 +11,8 @@ use cosmwasm_vm::{BackendApi, BackendError, BackendResult, GasInfo, Querier, Sto
 
 use super::host::Host;
 
-// These are local execution limits. The SDK meter charges host calls separately.
+// The SDK settles storage and query costs during each callback. Report
+// them as external gas so the VM stops at the same instruction as wasmvm.
 type Job = Box<dyn FnOnce(&mut Host<'_>) + Send>;
 
 pub(super) enum Request {
@@ -37,21 +38,29 @@ impl Bridge {
     ) -> BackendResult<T> {
         let (reply, receiver) = channel();
         let access: Job = Box::new(move |host| {
+            let before = host.storage_meter.as_ref().map(|gas| gas.consumed());
             let value = host.charge(bytes).and_then(|()| op(host)).map_err(|err| {
                 if host.failed.is_none() {
                     host.failed = Some(err);
                 }
                 BackendError::foreign_panic()
             });
-            let _ = reply.send(value);
+            let gas = match (before, &host.storage_meter) {
+                // A panic leaves the Go callback before it sets gasUsed.
+                (Some(_), _) if value.is_err() => GasInfo::free(),
+                (Some(start), Some(meter)) => GasInfo::with_externally_used(
+                    (meter.consumed() - start).wrapping_mul(MULTIPLIER),
+                ),
+                // Unmetered subcalls still have a local work budget.
+                _ => GasInfo::with_externally_used(1_000 * MULTIPLIER),
+            };
+            let _ = reply.send((value, gas));
         });
-        let value = self
-            .0
+        self.0
             .send(Request::Access(access))
             .ok()
             .and_then(|()| receiver.recv().ok())
-            .unwrap_or_else(|| Err(BackendError::foreign_panic()));
-        (value, GasInfo::with_externally_used(1_000 * MULTIPLIER))
+            .unwrap_or_else(|| (Err(BackendError::foreign_panic()), GasInfo::free()))
     }
 }
 

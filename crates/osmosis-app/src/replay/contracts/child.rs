@@ -60,10 +60,19 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             Action::Reply(Err(error)) => {
                 // VM and host failures cannot be turned into a contract
                 // reply, or treated as an unhandled transaction error.
-                let reason = error
-                    .downcast_ref::<crate::wasm::ContractRejection>()
-                    .and_then(crate::wasm::ContractRejection::reply_text)
-                    .with_context(|| format!("unsupported contract error reply ({error:#})"))?;
+                let reason = if error.is::<super::events::InvalidEvent>() {
+                    use cosmos_sdk_wasmd::{errors, submessage::ReplyError};
+                    ReplyError::Redacted {
+                        codespace: errors::CODESPACE,
+                        code: errors::INVALID_EVENT,
+                    }
+                    .into_text()
+                } else {
+                    error
+                        .downcast_ref::<crate::wasm::ContractRejection>()
+                        .and_then(crate::wasm::ContractRejection::reply_text)
+                        .with_context(|| format!("unsupported contract error reply ({error:#})"))?
+                };
                 Ok(Some(Reply {
                     id: sub.id,
                     payload: sub.payload,

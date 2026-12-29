@@ -53,6 +53,8 @@ pub(super) fn rejection_code(error: &anyhow::Error) -> Option<u32> {
         Some(1)
     } else if error.is::<ibc::RateLimitExceeded>() {
         Some(2)
+    } else if error.is::<events::InvalidEvent>() {
+        Some(cosmos_sdk_wasmd::errors::INVALID_EVENT)
     } else if error.is::<crate::wasm::ContractRejection>() {
         Some(cosmos_sdk_wasmd::errors::EXECUTE_FAILED)
     } else {
