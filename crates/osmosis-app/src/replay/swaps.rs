@@ -270,6 +270,24 @@ pub(super) fn settlement_error(kind: Kind, error: anyhow::Error) -> anyhow::Erro
     error
 }
 
+// A quote by itself cannot decide which failure the transaction sees.
+// Replay the router's earlier fee transfer into the message cache first.
+pub(super) fn input_error(
+    store: &impl Store,
+    changes: &mut Changes,
+    sender: &[u8],
+    input: &str,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    if let Some(pools::GammZeroOutput(fee)) = error.downcast_ref() {
+        if let Err(debit) = charge_taker_fee(store, changes, sender, input, fee) {
+            return debit;
+        }
+        return error.context(BeforeGammSettlement);
+    }
+    settlement_error(Kind::ExactIn, error)
+}
+
 /// The last pool enforces a single route's minimum. A split route
 /// checks its aggregate in x/poolmanager, even for just one path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,7 +301,7 @@ pub(super) enum MinimumOutput {
     UncheckedReturn,
 }
 
-// Typed context for a native final hop that charged its fee but stopped
+// Typed context for a native hop that charged its fee but stopped
 // before GAMM wrote pool balances. The underlying error remains available
 // to callers dispatching nested messages.
 #[derive(Debug)]
@@ -291,7 +309,7 @@ pub(super) struct BeforeGammSettlement;
 
 impl std::fmt::Display for BeforeGammSettlement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("minimum checked after taker fee and before GAMM settlement")
+        f.write_str("swap rejected after taker fee and before GAMM settlement")
     }
 }
 
@@ -613,7 +631,7 @@ impl Trade {
                             &specified,
                             kind,
                         )
-                        .map_err(|err| settlement_error(kind, err))
+                        .map_err(|err| input_error(store, changes, &self.address, input, err))
                         .with_context(|| {
                             format!("quoting input hop {} in pool {}", index + 1, hop.pool_id)
                         })?;

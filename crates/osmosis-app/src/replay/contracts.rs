@@ -567,15 +567,25 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 let mut delta = Changes::default();
                 let (prices, output, fee) = {
                     let state = self.changes.overlay(self.store);
-                    let quote = pools::quote(
+                    let quote = match pools::quote(
                         &state,
                         hop.pool_id,
                         input,
                         &hop.token_out,
                         value,
                         Kind::ExactIn,
-                    )
-                    .map_err(|err| swaps::settlement_error(Kind::ExactIn, err))?;
+                    ) {
+                        Ok(quote) => quote,
+                        Err(error) => {
+                            return Err(swaps::input_error(
+                                self.store,
+                                self.changes,
+                                &account,
+                                input,
+                                error,
+                            ));
+                        }
+                    };
                     let prices = swaps::apply_hop(
                         &state,
                         &mut delta,
