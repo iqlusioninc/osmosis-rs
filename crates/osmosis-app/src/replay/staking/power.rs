@@ -6,9 +6,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::base::v1beta1::IntProto;
 use celestia_proto::cosmos::staking::v1beta1::{Validator, ValidatorUpdates};
-use cosmos_sdk_coins::staking::BondStatus;
-use cosmos_sdk_coins::staking::PowerReduction;
-use cosmos_sdk_math::Int;
+use cosmos_sdk_coins::staking::{BondStatus, LastPower, PowerDelta, PowerReduction};
 use cosmos_sdk_store::{address_key, length_prefixed, staking as keys};
 use ctypes::{Header, PubKey, ValidatorSet, proto::abci::ValidatorUpdate};
 use osmosis_state::{Changes, Store};
@@ -48,7 +46,7 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
     // only the final record against the committed parent, once per operator.
     let mut writes = Changes::default();
     let mut ranked = BTreeMap::new();
-    let mut delta = Int::zero();
+    let mut powers = PowerDelta::default();
     for (name, key, value) in changes.iter() {
         if name != STORE || key.first() != Some(&keys::VALIDATORS) {
             continue;
@@ -99,7 +97,9 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
             continue;
         }
         let new = new.context("cannot remove an active validator")?;
-        let last: i64 = decode(&read(store, STORE, &last_key)?)?;
+        let previous =
+            LastPower::from_store(crate::SDK_VERSION, read(store, STORE, &last_key)?)?.indexed()?;
+        let last = previous.value();
         ensure!(
             last == consensus(&old)?.voting_power,
             "inconsistent last validator power"
@@ -111,21 +111,21 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
         );
         let validator = consensus(&new)?;
         let power = validator.voting_power;
-        if power == last {
-            // Removing and re-inserting the same power rank still writes
-            // the index. No validator update or total-power write follows.
-            writes.set(STORE, old_rank, op);
-            continue;
-        }
         let rank = keys::power_index(power, &field);
-        ensure!(
-            store.get(STORE, &rank)?.is_none(),
-            "duplicate validator in power index"
-        );
-        writes.remove(STORE, old_rank);
+        if power != last {
+            ensure!(
+                store.get(STORE, &rank)?.is_none(),
+                "duplicate validator in power index"
+            );
+            writes.remove(STORE, old_rank);
+        }
+        // Even an unchanged rank is reinserted. The SDK separately
+        // compares the previous record bytes before emitting an update.
         writes.set(STORE, rank.clone(), op);
-        writes.set(STORE, last_key, power.encode_to_vec());
-        delta = delta.checked_add(&Int::from_i64(power - last))?;
+        let Some(encoded) = powers.replace(&previous, power)? else {
+            continue;
+        };
+        writes.set(STORE, last_key, encoded);
         ranked.insert(
             rank,
             ValidatorUpdate {
@@ -134,7 +134,7 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
             },
         );
     }
-    if !ranked.is_empty() {
+    if let Some(delta) = powers.finish() {
         let mut total: IntProto = decode(&read(store, STORE, keys::LAST_TOTAL_POWER)?)?;
         total.int = amount(total.int.as_bytes())?
             .checked_add(&delta)?
