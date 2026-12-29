@@ -24,6 +24,10 @@ mod stake;
 
 pub(in crate::replay) const EXEC: &str = "/cosmos.authz.v1beta1.MsgExec";
 const MAX_ACTIONS: usize = 8;
+// A standalone delegation batch can use the full transaction budget
+// of eight outer messages times eight actions. Do not multiply that
+// allowance across several MsgExecs or raise the bound for mixed calls.
+const MAX_DELEGATIONS: usize = MAX_ACTIONS * super::super::tx::MAX_MESSAGES;
 
 fn check_grant(
     store: &impl Store,
@@ -118,12 +122,30 @@ struct Batch {
     grants: Changes,
 }
 
+#[cfg(test)]
 fn authorize(store: &impl OrderedStore, now: Time, signer: &str, bytes: &[u8]) -> Result<Batch> {
+    authorize_batch(store, now, signer, bytes, 1)
+}
+
+fn authorize_batch(
+    store: &impl OrderedStore,
+    now: Time,
+    signer: &str,
+    bytes: &[u8],
+    outer_messages: usize,
+) -> Result<Batch> {
     let request: MsgExec = decode(bytes)?;
     ensure!(request.grantee == signer, "authz grantee mismatch");
     let delegate = balances::address(signer)?;
+    let count = request.msgs.len();
     ensure!(
-        (1..=MAX_ACTIONS).contains(&request.msgs.len()),
+        (1..=MAX_DELEGATIONS).contains(&count)
+            && (count <= MAX_ACTIONS
+                || (outer_messages == 1
+                    && request
+                        .msgs
+                        .iter()
+                        .all(|msg| msg.type_url == staking::DELEGATE))),
         "invalid delegated message count"
     );
     // Earlier messages can spend or delete the grant used by later
@@ -192,12 +214,18 @@ fn execute(
 }
 
 impl<S: OrderedStore> Dispatch<'_, '_, S> {
-    pub(super) fn exec(&mut self, signer: &str, bytes: &[u8]) -> Result<Vec<u8>> {
-        let Batch { actions, grants } = authorize(
+    pub(super) fn exec(
+        &mut self,
+        signer: &str,
+        bytes: &[u8],
+        outer_messages: usize,
+    ) -> Result<Vec<u8>> {
+        let Batch { actions, grants } = authorize_batch(
             &self.changes.overlay(self.store),
             self.header.time,
             signer,
             bytes,
+            outer_messages,
         )?;
         for action in &actions {
             let owner = match action {
