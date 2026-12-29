@@ -59,21 +59,32 @@ pub fn supply(store: &(impl Store + ?Sized), denom: &str) -> Result<Int> {
     }
 }
 
-/// Osmosis v33 routes the bank gRPC SupplyOf query through
-/// GetSupplyWithOffset. Mint, burn and the native Wasm bank querier
-/// still use the raw supply. The v27 migration moved the offset from
-/// the legacy 0x88 prefix to the decimal collections prefix 88.
+/// Stargate follows the release's bank query. Mint, burn and native
+/// Wasm still read the raw supply directly.
 #[cfg(feature = "wasm")]
 pub(crate) fn supply_of(store: &(impl Store + ?Sized), denom: &str) -> Result<Int> {
-    const SUPPLY_OFFSET: u8 = 88;
-    let total = supply(store, denom)?;
-    let key = layout::denom_key(SUPPLY_OFFSET, denom.as_bytes());
-    let Some(raw) = store.get("bank", &key)? else {
-        return Ok(total);
-    };
-    let offset = Int::unmarshal(&raw)?;
-    ensure!(offset.marshal() == raw, "noncanonical supply offset");
-    Ok(total.checked_add(&offset)?.max(Int::zero()))
+    use cosmos_sdk_coins::bank::SupplyField;
+
+    validate_denom(denom)?;
+    cosmos_sdk_coins::bank::supply_of(
+        crate::SDK_VERSION,
+        denom.as_bytes(),
+        |field, key| {
+            let Some(bytes) = store.get("bank", key)? else {
+                return Ok(None);
+            };
+            let value = match field {
+                SupplyField::Total => amount(&bytes)?,
+                SupplyField::Offset => {
+                    let offset = Int::unmarshal(&bytes)?;
+                    ensure!(offset.marshal() == bytes, "noncanonical supply offset");
+                    offset
+                }
+            };
+            Ok(Some(value))
+        },
+        anyhow::Error::new,
+    )
 }
 
 /// The v33 SDK's BalanceValueCodec also reads pre-migration Coin
