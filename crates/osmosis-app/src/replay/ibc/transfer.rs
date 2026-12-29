@@ -17,6 +17,7 @@ use celestia_proto::{
     },
 };
 use cosmos_sdk_capability as capability;
+use cosmos_sdk_coins::escrow;
 use cosmos_sdk_ibc::transfer::SendAction;
 use cosmos_sdk_ibc::{host, packet, tendermint, transfer};
 use cosmos_sdk_math::Int;
@@ -166,16 +167,9 @@ impl<'a> Outgoing<'a> {
 /// The transfer keeper tracks the sum across all channels by local bank
 /// denomination. An exhausted total has no leaf in ibc-go.
 pub(super) fn total_escrow(store: &impl Store, denom: &str) -> Result<Int> {
-    use celestia_proto::cosmos::base::v1beta1::IntProto;
-
     let key = transfer::total_escrow_for_denom_key(denom);
-    match store.get(PORT, &key)? {
-        Some(raw) if !raw.is_empty() => {
-            let record: IntProto = decode(&raw)?;
-            amount(record.int.as_bytes())
-        }
-        _ => Ok(Int::zero()),
-    }
+    let raw = store.get(PORT, &key)?;
+    Ok(escrow::canonical_total(raw.as_deref())?)
 }
 
 pub(in crate::replay) fn adjust_escrow(
@@ -184,20 +178,13 @@ pub(in crate::replay) fn adjust_escrow(
     denom: &str,
     delta: &Int,
 ) -> Result<()> {
-    use celestia_proto::cosmos::base::v1beta1::IntProto;
-    use prost::Message as _;
-
     let key = transfer::total_escrow_for_denom_key(denom);
     let total = total_escrow(&changes.overlay(store), denom)?;
     let next = total.checked_add(delta)?;
     ensure!(!next.is_negative(), "insufficient total escrow");
-    if next.is_zero() {
-        changes.remove(PORT, key);
-    } else {
-        let record = IntProto {
-            int: next.to_string(),
-        };
-        changes.set(PORT, key, record.encode_to_vec());
+    match escrow::record(&next.to_string())? {
+        Some(record) => changes.set(PORT, key, record),
+        None => changes.remove(PORT, key),
     }
     Ok(())
 }

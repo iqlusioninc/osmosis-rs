@@ -171,3 +171,15 @@ fn escrow_checks_bank_policy_and_hooks_before_moving_funds() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn escrow_updates_preserve_unrecognized_or_noncanonical_records() -> Result<()> {
+    let key = transfer::total_escrow_for_denom_key(DENOM);
+    for raw in [b"\x0a\x011\x10\x01".to_vec(), b"\x0a\x0201".to_vec()] {
+        let mut changes = Changes::default();
+        changes.set(PORT, key.clone(), raw.clone());
+        assert!(adjust_escrow(&Before, &mut changes, DENOM, &Int::from_u64(1)).is_err());
+        assert_eq!(changes.get(&Before, PORT, &key)?, Some(raw));
+    }
+    Ok(())
+}
