@@ -53,6 +53,8 @@ def capture(height, anchor, owner, validator, periods, start):
     for period in periods:
         record.query("distribution", b"\x05" + op + period.to_bytes(8, "little"))
     modules = [b"fee_collector", b"distribution", b"bonded_tokens_pool"]
+    if height == 79_262_160:
+        modules.append(b"not_bonded_tokens_pool")
     for address in [owner] + [hashlib.sha256(m).digest()[:20] for m in modules]:
         record.query("acc", b"\x01" + address)
         record.query("bank", b"\x02\x14" + address + b"uosmo")

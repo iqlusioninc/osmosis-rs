@@ -10,7 +10,9 @@ use celestia_proto::cosmos::{
     },
     staking::v1beta1::{MsgDelegate, Validator},
 };
-use cosmos_sdk_coins::staking::PowerReduction;
+use cosmos_sdk_coins::staking::{
+    BondStatus, DelegationTransfer, PowerReduction, delegation_transfer,
+};
 use cosmos_sdk_store::{address_key, distribution as rewards, length_prefixed, staking};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
@@ -59,17 +61,27 @@ impl Meter {
         }
 
         self.cached(staking::PARAMS, &params)?;
-        self.stake_tokens(store, &after, owner, credited.as_deref())?;
-        // The power-index delete and set are both charged even when the
-        // validator remains at the same rank.
+        let prior: Validator = decode(&validator_bytes)?;
+        let status = BondStatus::from_i32(prior.status);
+        let DelegationTransfer::FromAccount(pool) =
+            delegation_transfer(BondStatus::Unbonded, status, true)
+                .map_err(|err| anyhow::anyhow!(err.message()))?
+        else {
+            anyhow::bail!("expected account-funded delegation")
+        };
+        self.stake_tokens(store, &after, owner, pool, credited.as_deref())?;
+        // The keeper always deletes the old rank. It charges for a new
+        // rank even when unchanged, unless the validator is jailed.
         self.charge(KV.delete())?;
         let next_val = read(&after, STAKE, &val)?;
         self.set(&val, &next_val)?;
         let updated: Validator = decode(&next_val)?;
-        let power = PowerReduction::default()
-            .potential(&amount(updated.tokens.as_bytes())?)
-            .context("validator power overflow")?;
-        self.set(&staking::power_index(power, &op), &validator)?;
+        if !updated.jailed {
+            let power = PowerReduction::default()
+                .potential(&amount(updated.tokens.as_bytes())?)
+                .context("validator power overflow")?;
+            self.set(&staking::power_index(power, &op), &validator)?;
+        }
         let next_del = read(&after, STAKE, &keys.primary)?;
         self.set(&keys.primary, &next_del)?;
         self.set(&keys.by_validator.context("missing delegation index")?, &[])?;
@@ -260,9 +272,10 @@ impl Meter {
         store: &impl Store,
         after: &impl Store,
         owner: &[u8],
+        module: &str,
         credited: Option<&[u8]>,
     ) -> Result<()> {
-        let pool = balances::module("bonded_tokens_pool");
+        let pool = balances::module(module);
         self.account(store, &pool)?;
         self.account(store, &pool)?;
         self.account(store, owner)?;

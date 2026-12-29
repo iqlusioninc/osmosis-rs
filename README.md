@@ -423,7 +423,11 @@ the total to 330,944 gas.
 The signed cases at 79,262,161 and 79,262,320 cover a paid reward
 (386,413 gas) and a failed delegation (300,272 gas on a 300,000 limit).
 The second case also checks both fee balances, the sender account and
-the unchanged staking records. Refresh the fixtures with
+the unchanged staking records. In a separate test, changing the first
+validator to jailed and unbonded routes the deposit to the non-bonded
+pool. The keeper deletes the old power rank and skips insertion. The
+same modified parent in Go and Rust uses 382,982 gas.
+Refresh the fixtures with
 `python3 scripts/record_delegate_gas.py HTTPS_RPC_URL`.
 
 A redelegation from a jailed, unbonded validator to a bonded validator
@@ -444,10 +448,15 @@ redelegation record, the unbonding ID and its indexes, and the completion
 queue. The test derives the two empty validator index entries from
 the primary record and models the incoming lookup as above. A synthetic
 second move checks that equal completion times keep separate entries.
-Sources already unbonding and validator removal remain unsupported.
+For a jailed source already unbonding, the new entry inherits the
+validator's original completion time and height. A test changes the
+source status in the same parent and checks the queue and balances.
+Validator removal and non-jailed validators outside the bonded set
+still stop replay.
 
 Native `MsgUndelegate` can withdraw all or part of a delegator's
-stake from a bonded validator or a jailed, unbonded validator. It settles
+stake from a bonded validator or a jailed validator that is unbonding
+or unbonded. It settles
 rewards, moves any bonded payout into the unbonded pool and schedules
 completion. Validator self-delegation is unsupported. The withdrawal at
 79,260,990 moved 179,796,874 uosmo and reduced the validator's power by

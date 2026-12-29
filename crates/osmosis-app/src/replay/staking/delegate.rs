@@ -3,10 +3,16 @@
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::staking::v1beta1::{
-    BondStatus, Delegation, MsgBeginRedelegate, MsgCancelUnbondingDelegation, MsgDelegate,
-    MsgUndelegate, Params, Validator,
+    Delegation, MsgBeginRedelegate, MsgCancelUnbondingDelegation, MsgDelegate, MsgUndelegate,
+    Params, Validator,
 };
-use cosmos_sdk_coins::{distribution::Trigger, staking::ExchangeRate};
+use cosmos_sdk_coins::{
+    distribution::Trigger,
+    staking::{
+        BONDED_POOL, BondStatus, DelegationTransfer, ExchangeRate, NOT_BONDED_POOL,
+        delegation_transfer,
+    },
+};
 use cosmos_sdk_math::{Int, LegacyDec};
 use cosmos_sdk_store::{address_key, length_prefixed, staking as keys};
 use osmosis_state::{Changes, OrderedStore, Store};
@@ -135,7 +141,7 @@ fn delegate(
 ) -> Result<Vec<u8>> {
     let (value, _) = request(store, sender, &msg.delegator_address, msg.amount.clone())?;
     let stake = Position::load(store, sender, &msg.validator_address)?;
-    stake.bond(store, changes, height, sender, Some(sender.address), &value)?;
+    stake.bond(store, changes, height, sender, Funding::Account, &value)?;
     Ok(Vec::new())
 }
 
@@ -170,7 +176,53 @@ struct Position {
     keys: keys::DelegationKeys,
 }
 
+enum Funding {
+    Account,
+    Pool(BondStatus),
+}
+
+impl Funding {
+    fn apply(
+        self,
+        store: &impl Store,
+        changes: &mut Changes,
+        owner: &[u8],
+        destination: BondStatus,
+        value: &Int,
+    ) -> Result<()> {
+        let transfer = match self {
+            Self::Account => delegation_transfer(BondStatus::Unbonded, destination, true),
+            Self::Pool(source) => delegation_transfer(source, destination, false),
+        }
+        .map_err(|err| anyhow::anyhow!(err.message()))?;
+        let mut send = |from: &[u8], to: &str| {
+            balances::transfer(store, changes, from, &balances::module(to), "uosmo", value)
+        };
+        match transfer {
+            DelegationTransfer::Stay => Ok(()),
+            DelegationTransfer::FromAccount(pool) => send(owner, pool),
+            DelegationTransfer::Bond => send(&balances::module(NOT_BONDED_POOL), BONDED_POOL),
+            DelegationTransfer::Unbond => send(&balances::module(BONDED_POOL), NOT_BONDED_POOL),
+        }
+    }
+}
+
 impl Position {
+    // EndBlock can rerank bonded validators and verify that a jailed
+    // validator stays outside the power index. Other changes require
+    // reconstructing the entire active set.
+    fn status(&self) -> Result<BondStatus> {
+        let status = BondStatus::from_i32(self.validator.status);
+        ensure!(
+            matches!(
+                (status, self.validator.jailed),
+                (BondStatus::Bonded, false) | (BondStatus::Unbonding | BondStatus::Unbonded, true)
+            ),
+            "unsupported staking validator status"
+        );
+        Ok(status)
+    }
+
     fn load(store: &impl Store, sender: Owner<'_>, address: &str) -> Result<Self> {
         Self::lookup(store, sender, address)?.context("missing validator")
     }
@@ -259,13 +311,10 @@ impl Position {
         changes: &mut Changes,
         height: i64,
         sender: Owner<'_>,
-        from: Option<&[u8]>,
+        funding: Funding,
         value: &Int,
     ) -> Result<LegacyDec> {
-        ensure!(
-            self.validator.status == BondStatus::Bonded as i32 && !self.validator.jailed,
-            "expected a bonded validator"
-        );
+        let status = self.status()?;
         let delegator = Delegator {
             owner: sender.address,
             operator: &self.operator,
@@ -279,17 +328,7 @@ impl Position {
             self.held.as_ref(),
             Trigger::BeforeSharesChange,
         )?;
-        // A redelegation within the bonded pool has no bank leg.
-        if let Some(from) = from {
-            balances::transfer(
-                store,
-                changes,
-                from,
-                &balances::module("bonded_tokens_pool"),
-                "uosmo",
-                value,
-            )?;
-        }
+        funding.apply(store, changes, sender.address, status, value)?;
         let bonded = rate.add_tokens_from_delegation(value)?;
         ensure!(bonded.issued.is_positive(), "delegation issues no shares");
         let held = if let Some(old) = &self.held {

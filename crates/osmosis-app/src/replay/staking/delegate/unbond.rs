@@ -158,10 +158,7 @@ pub(in crate::replay) fn undelegate(
     let msg: MsgUndelegate = decode(bytes)?;
     let (value, params) = request(store, sender.into(), &msg.delegator_address, msg.amount)?;
     let source = Position::load(store, sender.into(), &msg.validator_address)?;
-    let bonded = source.validator.status == BondStatus::Bonded as i32 && !source.validator.jailed;
-    let inactive =
-        source.validator.status == BondStatus::Unbonded as i32 && source.validator.jailed;
-    ensure!(bonded || inactive, "unsupported unbonding validator status");
+    let bonded = source.status()? == BondStatus::Bonded;
     let withdrawal = Withdrawal::load(store, sender, &source)?;
     // The limit applies even when the new amount could merge. A cancellation
     // can reduce an existing entry at the limit.
@@ -176,8 +173,8 @@ pub(in crate::replay) fn undelegate(
         balances::transfer(
             store,
             &mut staged,
-            &balances::module("bonded_tokens_pool"),
-            &balances::module("not_bonded_tokens_pool"),
+            &balances::module(BONDED_POOL),
+            &balances::module(NOT_BONDED_POOL),
             &params.bond_denom,
             &payout,
         )?;
@@ -207,6 +204,10 @@ pub(in crate::replay) fn cancel(
     let msg: MsgCancelUnbondingDelegation = decode(bytes)?;
     let (value, _) = request(store, sender.into(), &msg.delegator_address, msg.amount)?;
     let position = Position::load(store, sender.into(), &msg.validator_address)?;
+    ensure!(
+        !position.validator.jailed,
+        "cannot cancel with a jailed validator"
+    );
     let mut withdrawal = Withdrawal::load(store, sender, &position)?;
     let entries = &mut withdrawal.record.entries;
     let amounts = entries
@@ -244,7 +245,7 @@ pub(in crate::replay) fn cancel(
         &mut staged,
         header.height,
         sender.into(),
-        Some(&balances::module("not_bonded_tokens_pool")),
+        Funding::Pool(BondStatus::Unbonding),
         &value,
     )?;
     match change {

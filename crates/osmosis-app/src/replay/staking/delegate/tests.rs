@@ -217,10 +217,15 @@ fn check_redelegation_case(
     };
     assert!(execute(&index).is_err_and(|e| e.to_string().contains("transitive redelegation")));
     index.pending = false;
+    let mut message: MsgBeginRedelegate = decode(&tx.messages[0].value)?;
+    if scheduled {
+        // Use the original amount so that the proof of the new destination
+        // power-index key covers the exact rank that EndBlock will read.
+        check_departing_source(&changes.overlay(&index), header, &tx, &message)?;
+    }
     // A partial removal keeps a delegation and initializes the remaining
     // stake before changing the validator's rate. This is a synthetic amount.
     let mut partial = Changes::default();
-    let mut message: MsgBeginRedelegate = decode(&tx.messages[0].value)?;
     message.amount.as_mut().context("amount")?.amount = "1000000".into();
     redelegate(
         &changes.overlay(&index),
@@ -300,6 +305,82 @@ fn check_redelegation_case(
         header.validators_hash,
         next.block().header.next_validators_hash
     );
+    Ok(())
+}
+
+// Keep the signed case's delegator and target, but place the source in
+// its own unbonding period. The destination stays in the bonded set.
+fn check_departing_source(
+    base: &impl OrderedStore,
+    header: &ctypes::Header,
+    tx: &tx::Authenticated,
+    msg: &MsgBeginRedelegate,
+) -> Result<()> {
+    use celestia_proto::cosmos::staking::v1beta1::{
+        DvvTriplets, MsgBeginRedelegateResponse, Redelegation,
+    };
+    use cosmos_sdk_coins::staking::PowerReduction;
+    let old = Position::load(base, tx.into(), &msg.validator_src_address)?;
+    let mut source = old.validator;
+    let height = header.height - 31;
+    let end = Time::from_unix(header.time.seconds + 60, header.time.nanos);
+    source.status = BondStatus::Unbonding as i32;
+    source.jailed = true;
+    source.unbonding_height = height;
+    source.unbonding_time = Some(end.to_proto());
+    let mut input = Changes::default();
+    input.set(STORE, old.validator_key, source.encode_to_vec());
+    let field = length_prefixed(&old.operator)?;
+    input.remove(STORE, keys::last_validator_power(&field));
+    let rank = keys::power_index(PowerReduction::default().potential(&old.tokens)?, &field);
+    input.remove(STORE, rank.clone());
+    let queue = keys::redelegation_queue(begin::timestamp(end)?.as_bytes());
+    input.remove(STORE, queue.clone());
+    let key = |name: &str| -> Result<Vec<u8>> {
+        let mut key = balances::prefix(&balances::module(name))?;
+        key.extend_from_slice(b"uosmo");
+        Ok(key)
+    };
+    let from = key("not_bonded_tokens_pool")?;
+    let to = key("bonded_tokens_pool")?;
+    let initial = Int::from_u64(100_000_000);
+    input.set("bank", from.clone(), initial.marshal());
+    input.set("bank", to.clone(), initial.marshal());
+    let state = input.overlay(base);
+    let mut writes = Changes::default();
+    let response: MsgBeginRedelegateResponse = decode(&redelegate(
+        &state,
+        header,
+        tx,
+        &msg.encode_to_vec(),
+        &mut writes,
+    )?)?;
+    assert_eq!(response.completion_time, Some(end.to_proto()));
+    let primary = keys::redelegation(
+        &length_prefixed(&tx.address)?,
+        &field,
+        &length_prefixed(&operator(&msg.validator_dst_address)?)?,
+    );
+    let after = writes.overlay(&state);
+    let record: Redelegation = decode(&read(&after, STORE, &primary)?)?;
+    assert_eq!(record.entries.len(), 1);
+    let entry = &record.entries[0];
+    assert_eq!(entry.creation_height, height);
+    assert_eq!(entry.completion_time, response.completion_time);
+    let moved = amount(entry.initial_balance.as_bytes())?;
+    assert!(moved.is_positive());
+    assert_eq!(
+        balances::stored_amount(&read(&after, "bank", &from)?)?,
+        initial.checked_sub(&moved)?
+    );
+    assert_eq!(
+        balances::stored_amount(&read(&after, "bank", &to)?)?,
+        initial.checked_add(&moved)?
+    );
+    let pending: DvvTriplets = decode(&read(&after, STORE, &queue)?)?;
+    assert_eq!(pending.triplets.len(), 1);
+    power::finish(&state, &mut writes)?;
+    assert!(writes.overlay(&state).get(STORE, &rank)?.is_none());
     Ok(())
 }
 
@@ -650,6 +731,24 @@ fn cancel_unbonding_rebonds_only_the_remaining_balance() -> Result<()> {
     assert!(execute(&ante, &tx).is_err());
     cancel.amount.as_mut().context("amount")?.amount = "301".into();
     tx.messages[0].value = cancel.encode_to_vec();
+    // MsgCancelUnbondingDelegation still rejects a jailed target even
+    // though MsgDelegate can now fund it.
+    let validator_key = address_key(keys::VALIDATORS, &op);
+    let mut jailed: Validator = decode(&read(&parent, STORE, &validator_key)?)?;
+    jailed.jailed = true;
+    jailed.status = BondStatus::Unbonding as i32;
+    let mut suspended = Changes::default();
+    suspended.set(STORE, validator_key, jailed.encode_to_vec());
+    let mut rejected = Changes::default();
+    let result = super::cancel(
+        &suspended.overlay(&ante.overlay(&parent)),
+        header,
+        &tx,
+        &tx.messages[0].value,
+        &mut rejected,
+    );
+    assert!(result.is_err_and(|e| e.to_string().contains("jailed validator")));
+    assert_eq!(rejected.iter().count(), 0);
     let partial = execute(&ante, &tx)?;
     let legacy = legacy(&tx.messages[0])?;
     assert_eq!(legacy["type"], "cosmos-sdk/MsgCancelUnbondingDelegation");
