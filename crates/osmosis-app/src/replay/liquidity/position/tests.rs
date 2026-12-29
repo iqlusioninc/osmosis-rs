@@ -125,6 +125,7 @@ fn replay(
     if tx.messages[0].type_url == create::CREATE {
         check_writes(&after, &transition.changes, balances, 23)?;
         rejected_openings(&parent, header.time, &tx)?;
+        one_asset_openings(&parent, header.time, &tx)?;
         return Ok(transition.changes);
     }
     check_writes(&after, &transition.changes, balances, 34)?;
@@ -205,5 +206,65 @@ fn rejected_openings(store: &impl OrderedStore, now: Time, tx: &tx::Authenticate
     reject(&original, &shadow, "accumulator already exists")?;
     shadow.set(STORE, b"\x0815546102".to_vec(), vec![1]);
     reject(&original, &shadow, "position index already exists")?;
+    Ok(())
+}
+
+// Move the fixture's price to each side of the two new ticks. A passive
+// position must not enter active liquidity or touch the unused currency.
+fn one_asset_openings(store: &impl OrderedStore, now: Time, tx: &tx::Authenticated) -> Result<()> {
+    let key = b"\x033499";
+    let mut pool: Concentrated = decode(&read(store, STORE, key)?)?;
+    for (tick, power, denom, unused) in [
+        (-18_000_000, 35, &pool.token0, &pool.token1),
+        (0, 36, &pool.token1, &pool.token0),
+    ] {
+        let mut msg: create::Create = decode(&tx.messages[0].value)?;
+        msg.provided.retain(|coin| coin.denom == *denom);
+        assert_eq!(msg.provided.len(), 1);
+        msg.minimum0 = b"0".to_vec();
+        msg.minimum1 = b"0".to_vec();
+        pool.current_tick = tick;
+        pool.current_sqrt_price = format!("1{}", "0".repeat(power));
+        let mut shadow = Changes::default();
+        shadow.set(STORE, key.to_vec(), pool.encode_to_vec());
+        let parent = shadow.overlay(store);
+        let mut writes = Changes::default();
+        create::apply(&parent, now, tx, &msg.encode_to_vec(), &mut writes)?;
+        let after: Concentrated = decode(&read(&writes.overlay(&parent), STORE, key)?)?;
+        assert_eq!(after.current_tick_liquidity, pool.current_tick_liquidity);
+        assert!(
+            writes
+                .iter()
+                .any(|(m, k, _)| m == STORE && k == format!("\x13{denom}").as_bytes())
+        );
+        assert!(
+            !writes
+                .iter()
+                .any(|(m, k, _)| m == STORE && k == format!("\x13{unused}").as_bytes())
+        );
+        // Each balance write has a corresponding denomination index.
+        let keys: Vec<_> = writes
+            .iter()
+            .filter_map(|(m, key, _)| (m == "bank").then_some(key))
+            .collect();
+        assert_eq!(keys.len(), 4);
+        let mut primary = keys
+            .iter()
+            .filter(|k| k[0] == cosmos_sdk_store::bank::BALANCES);
+        assert_eq!(primary.clone().count(), 2);
+        assert!(primary.all(|k| k.ends_with(denom.as_bytes())));
+
+        if tick == 0 {
+            msg.minimum0 = b"1".to_vec();
+        } else {
+            msg.minimum1 = b"1".to_vec();
+        }
+        let mut rejected = Changes::default();
+        assert!(
+            create::apply(&parent, now, tx, &msg.encode_to_vec(), &mut rejected)
+                .is_err_and(|e| e.to_string().contains("minimum"))
+        );
+        assert_eq!(rejected.iter().count(), 0);
+    }
     Ok(())
 }
