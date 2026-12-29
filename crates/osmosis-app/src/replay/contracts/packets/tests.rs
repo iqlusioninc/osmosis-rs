@@ -98,6 +98,45 @@ impl Case {
     }
 }
 
+// A malformed packet must stop at the transfer keeper before computing
+// a local balance key. Refunds follow their own v8 keeper path.
+#[test]
+fn receive_checks_wire_fields_before_reading_balances() -> Result<()> {
+    struct Unread;
+    impl Store for Unread {
+        fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+            anyhow::bail!("unexpected bank lookup")
+        }
+    }
+    let mut data = Transfer {
+        denom: "p/channel-1/ucoin".into(),
+        amount: "0".into(),
+        sender: " ".into(),
+        receiver: " ".into(),
+        memo: String::new(),
+    };
+    let packet = Packet::default();
+    let error = |data: &Transfer| -> Result<String> {
+        let Err(error) = data.receive_tokens(&Unread, &packet) else {
+            anyhow::bail!("unexpected credit")
+        };
+        Ok(error.to_string())
+    };
+    assert_eq!(error(&data)?, "amount must be strictly positive");
+    data.amount = "1".into();
+    assert_eq!(error(&data)?, "sender address cannot be blank");
+    data.sender = "sender".into();
+    assert_eq!(error(&data)?, "receiver address cannot be blank");
+    data.receiver = "receiver".into();
+    assert!(error(&data)?.starts_with("invalid port ID at position 0: "));
+    data.denom = "transfer/channel-1/factory/alice/".into();
+    assert_eq!(error(&data)?, "base denomination cannot be blank");
+    data.denom = "uosmo".into();
+    data.amount = "010".into();
+    assert_eq!(error(&data)?, "noncanonical token amount");
+    Ok(())
+}
+
 fn cases() -> Result<[Case; 4]> {
     Ok(serde_json::from_str(include_str!(
         "../../../../tests/fixtures/packets-v33.json"
