@@ -20,7 +20,7 @@ use crate::wasm::ContractRejection;
 // x/ibc-rate-limit wraps a refused sudo call as ErrRateLimitExceeded.
 // Its SDK code differs from an ordinary wasmd execution error.
 #[derive(Debug)]
-pub(in crate::replay) struct RateLimitExceeded(ContractRejection);
+pub(super) struct RateLimitExceeded(ContractRejection);
 
 impl std::fmt::Display for RateLimitExceeded {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -30,7 +30,7 @@ impl std::fmt::Display for RateLimitExceeded {
 
 impl std::error::Error for RateLimitExceeded {}
 
-fn rate_limit_error(err: anyhow::Error) -> anyhow::Error {
+pub(super) fn rate_limit_error(err: anyhow::Error) -> anyhow::Error {
     match err.downcast::<ContractRejection>() {
         Ok(rejection) => RateLimitExceeded(rejection).into(),
         Err(other) => other,

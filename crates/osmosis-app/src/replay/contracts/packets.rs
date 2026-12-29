@@ -262,7 +262,7 @@ impl ReceiveAck {
                 );
                 Ok(Self::Success(empty_contract_ack()?))
             }
-            Err(error) if error.is::<crate::wasm::ContractRejection>() => Ok(Self::Rejected),
+            Err(error) if super::rejection_code(&error).is_some() => Ok(Self::Rejected),
             Err(error) => Err(error),
         }
     }
