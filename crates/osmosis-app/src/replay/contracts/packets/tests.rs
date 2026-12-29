@@ -10,6 +10,7 @@ use celestia_proto::cosmos::tx::v1beta1::{TxBody, TxRaw};
 use celestia_proto::ibc::core::channel::v1::{MsgAcknowledgement, MsgRecvPacket};
 use ctypes::{Header, Time};
 use osmosis_state::Neighbors;
+use serde_json::Value;
 
 type Entries = Vec<(String, String, Option<String>)>;
 
@@ -309,20 +310,46 @@ fn acknowledgements_check_both_commitments_before_releasing_a_callback() -> Resu
 }
 
 #[test]
+fn wasm_hook_message_uses_go_numbers_and_original_packet_data() -> Result<()> {
+    let dest = "osmo1sftalsx2jnnpn6az2zm989x68haenu49myd0g2";
+    let memo = r#"{"wasm":{"contract":"DEST","msg":{"z":-0,"x":2,"x":[-0.5,1e21,18446744073709551615,1000000000000000.25]}}}"#.replace("DEST", dest);
+    let mut transfer = Transfer {
+        denom: "uatom".into(),
+        amount: "1".into(),
+        sender: "remote".into(),
+        receiver: dest.into(),
+        memo: memo.clone(),
+    };
+    let call = transfer
+        .prepare("channel-0")?
+        .context("missing Wasm call")?;
+    assert_eq!(call.contract, dest);
+    assert_eq!(
+        call.message,
+        br#"{"x":[-0.5,1e+21,18446744073709552000,1000000000000000.2],"z":-0}"#
+    );
+    assert_eq!(transfer.memo, memo);
+    transfer.receiver = dest.into();
+    transfer.memo = memo.replace("2,", "1e400,");
+    assert!(transfer.prepare("channel-0").is_err());
+    assert_eq!(transfer.receiver, dest);
+    Ok(())
+}
+
+#[test]
 fn axelar_metadata_stays_out_of_the_contract_message() -> Result<()> {
-    let memo: Memo = serde_json::from_str(
+    let call = wasm_call(
         r#"{"wasm":{
         "source_chain":"Ethereum","source_address":"0x01",
         "contract":"target","msg":{"swap_and_action_with_recover":{}}
     }}"#,
     )?;
-    assert_eq!(memo.wasm.contract, "target");
-    assert_eq!(
-        hook_message(memo.wasm.msg)?,
-        br#"{"swap_and_action_with_recover":{}}"#
-    );
-    assert!(serde_json::from_str::<Memo>(r#"{"wasm":{"source_chain":"Ethereum"}}"#).is_err());
-    assert!(hook_message(json!("not an object")).is_err());
+    assert_eq!(call.contract, "target");
+    assert_eq!(call.message, br#"{"swap_and_action_with_recover":{}}"#);
+    assert!(wasm_call(r#"{"wasm":{"source_chain":"Ethereum"}}"#).is_err());
+    assert!(wasm_call(r#"{"wasm":{"contract":"target","msg":"not an object"}}"#).is_err());
+    assert!(wasm_call(r#"{"wasm":{"contract":"target","msg":{}},"forward":{}}"#).is_err());
+    assert!(wasm_call(r#"{"other":{"contract":"target","msg":{}}}"#).is_err());
     Ok(())
 }
 

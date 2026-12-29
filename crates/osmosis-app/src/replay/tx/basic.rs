@@ -8,7 +8,6 @@ impl Fee {
     // each message handler. An explicit payer may spell the same address
     // differently. It must never add a second required signature.
     fn signer_count(&self, signer: &[u8]) -> Result<usize> {
-        use bech32::{ToBase32 as _, Variant};
         use cosmos_sdk_types::address::bech32::Codec;
 
         if self.payer.is_empty() {
@@ -18,13 +17,7 @@ impl Fee {
             crate::SDK_VERSION,
             [Ok::<_, anyhow::Error>(vec![signer.to_vec()])],
             &self.payer,
-            |address| {
-                Ok(bech32::encode(
-                    "osmo",
-                    address.to_base32(),
-                    Variant::Bech32,
-                )?)
-            },
+            |address| Ok(Codec::Auth("osmo").encode(address)?),
             |payer| Ok(Codec::Auth("osmo").decode(payer.as_bytes())?),
         )?;
         Ok(required.len())
