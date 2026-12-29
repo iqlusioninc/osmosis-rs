@@ -431,32 +431,50 @@ impl Replacement<'_> {
                 self.pool.current_tick >= self.before.upper,
             )?,
         )?;
-        let (inside, earned) = prior.rewards(&value, &outside)?;
-        let (scaled, dust) = coins::truncate(&earned, |d, n| (d.to_owned(), n))?;
-        if matches!(kind, Kind::Uptime(i) if self.age < DURATIONS[i]) && !scaled.is_empty() {
-            let own = uptime::active_shares(self.pool, self.before)?;
-            let increment = uptime::redeposit(self.pool, &own, &scaled)?;
-            value = coins::add(&value, &increment)?;
+        let (mut inside, earned) = prior.rewards(&value, &outside)?;
+        let retained = self.after.filter(|next| next.id == self.before.id);
+        if retained.is_some() && matches!(kind, Kind::Spread) {
+            // UpdatePosition debits shares, carrying the full decimal
+            // earnings forward. Only a full withdrawal claims spread.
+            prior.earned = encode(&earned);
         } else {
-            self.pay(store, changes, kind, &scaled)?;
-        }
-        if matches!(kind, Kind::Spread) {
-            redistribute(&mut value, &self.spread_scale, &remaining, &dust)?;
+            let (scaled, dust) = coins::truncate(&earned, |d, n| (d.to_owned(), n))?;
+            if matches!(kind, Kind::Uptime(i) if self.age < DURATIONS[i]) && !scaled.is_empty() {
+                let own = uptime::active_shares(self.pool, self.before)?;
+                let increment = uptime::redeposit(self.pool, &own, &scaled)?;
+                value = coins::add(&value, &increment)?;
+                if retained.is_some() && own.is_positive() {
+                    // The remaining shares cannot earn this forfeiture.
+                    inside = coins::add(&inside, &increment)?;
+                }
+            } else {
+                self.pay(store, changes, kind, &scaled)?;
+            }
+            if matches!(kind, Kind::Spread) {
+                redistribute(&mut value, &self.spread_scale, &remaining, &dust)?;
+            }
+            prior.earned.clear();
         }
 
-        match kind {
-            Kind::Uptime(_) => {
-                prior.shares = b"0".to_vec();
-                prior.initial = encode(&inside);
-                prior.earned.clear();
-                changes.set(STORE, old_key, prior.encode_to_vec());
-            }
-            Kind::Spread => changes.remove(STORE, old_key),
+        if matches!(kind, Kind::Spread) && retained.is_none() {
+            changes.remove(STORE, old_key);
+        } else {
+            prior.shares = retained.map_or_else(|| b"0".to_vec(), |p| p.liquidity.clone());
+            prior.initial = encode(&inside);
+            changes.set(STORE, old_key, prior.encode_to_vec());
         }
 
         global.shares = if let Some(after) = self.after {
-            self.bounds
-                .initialize(store, changes, kind, after, self.pool.current_tick, &value)?;
+            if retained.is_none() {
+                self.bounds.initialize(
+                    store,
+                    changes,
+                    kind,
+                    after,
+                    self.pool.current_tick,
+                    &value,
+                )?;
+            }
             remaining
                 .checked_add(&decimal(&after.liquidity)?)?
                 .marshal()
@@ -489,7 +507,9 @@ impl Replacement<'_> {
     }
 }
 
-pub(super) fn close(
+// After is absent for an exit, has the same ID for a reduction, and
+// has a new ID for MsgAddToPosition's full withdrawal and reopen.
+pub(super) fn withdraw(
     store: &impl OrderedStore,
     changes: &mut Changes,
     pool: &Concentrated,
@@ -552,6 +572,89 @@ mod tests {
                 assert_eq!(outside.is_empty(), lower);
                 assert_eq!(bound.tick.spread.is_empty(), !reached);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn partial_exit_settles_incentives_on_old_shares_and_excludes_its_remainder() -> Result<()> {
+        let pool = Concentrated {
+            id: 1,
+            incentives_address: "osmo1y2x6q7x762e2mpqhe26cr889mkl633mh3p9dg0".into(),
+            current_tick_liquidity: "5000000000000000000".into(),
+            ..Default::default()
+        };
+        let before = Position {
+            id: 5,
+            owner: "osmo13zmr33tfjq2z2hjxj23pruj2es85tcy5tqm4uy".into(),
+            pool: pool.id,
+            lower: -1,
+            upper: 1,
+            liquidity: LegacyDec::new(3).marshal(),
+            ..Default::default()
+        };
+        let after = Position {
+            liquidity: LegacyDec::one().marshal(),
+            ..before.clone()
+        };
+        let boundary = |lower| {
+            let mut tick = Tick::default();
+            tick.uptimes.values = vec![Default::default(); UPTIMES];
+            Boundary {
+                key: Vec::new(),
+                tick,
+                reset: false,
+                lower,
+            }
+        };
+        let kind = Kind::Uptime(2);
+        let key = format!("accum||acc||{}", kind.name(pool.id)).into_bytes();
+        let mut input = Changes::default();
+        let mut bank_key = balances::prefix(&balances::address(&pool.incentives_address)?)?;
+        bank_key.extend_from_slice(b"uosmo");
+        input.set("bank", bank_key, b"6".to_vec());
+        let global = Accumulator {
+            value: encode(&[DecCoin::new("uosmo", LegacyDec::new(2))]),
+            shares: LegacyDec::new(5).marshal(),
+        };
+        input.set(STORE, key.clone(), global.encode_to_vec());
+        let prior = Record {
+            shares: before.liquidity.clone(),
+            options: kind.options(),
+            ..Default::default()
+        };
+        input.set(STORE, kind.key(&before), prior.encode_to_vec());
+        let base = input.overlay(&Empty);
+
+        // The three original shares earned six coins. An early exit
+        // redistributes all six over the two shares held by other owners.
+        for (age, paid, growth) in [(DURATIONS[2] - 1, 0, 5), (DURATIONS[2], 6, 2)] {
+            let mut reduction = Replacement {
+                pool: &pool,
+                before: &before,
+                after: Some(&after),
+                bounds: Bounds {
+                    lower: boundary(true),
+                    upper: boundary(false),
+                },
+                age,
+                uptime_scale: Int::from_u64(1),
+                spread_scale: Int::from_u64(1),
+            };
+            let mut changes = Changes::default();
+            reduction.settle(&base, &mut changes, kind, &[])?;
+            let state = changes.overlay(&base);
+            let global: Accumulator = decode(&read(&state, STORE, &key)?)?;
+            let kept: Record = decode(&read(&state, STORE, &kind.key(&before))?)?;
+            assert_eq!(
+                balances::balance(&state, &before.owner, "uosmo")?,
+                Int::from_u64(paid)
+            );
+            assert_eq!(decimal(&global.shares)?, LegacyDec::new(3));
+            assert_eq!(kept.shares, after.liquidity);
+            assert_eq!(kept.initial, global.value);
+            assert_eq!(parse(&global.value)?[0].amount, LegacyDec::new(growth));
+            assert!(kept.rewards(&parse(&global.value)?, &[])?.1.is_empty());
         }
         Ok(())
     }

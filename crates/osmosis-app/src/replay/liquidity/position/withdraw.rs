@@ -1,4 +1,4 @@
-//! Complete withdrawals from pools that stay initialized. The caller
+//! Position withdrawals from pools that stay initialized. The caller
 //! authenticates either the direct signer or the grantee before dispatch.
 use anyhow::{Result, ensure};
 use ctypes::Time;
@@ -6,7 +6,7 @@ use osmosis_state::{Changes, OrderedStore};
 use prost::Message;
 
 use super::{Range, STORE, accumulators, add_full_range, balances, decimal, load, pool_record};
-use crate::fees::{self, LegacyDec};
+use crate::fees;
 
 pub(in crate::replay) const WITHDRAW: &str =
     "/osmosis.concentratedliquidity.v1beta1.MsgWithdrawPosition";
@@ -55,10 +55,18 @@ pub(in crate::replay) fn apply(
     let (position, prior) = load(store, signer, &owner, msg.id, now)?;
     let shares = decimal(&msg.liquidity)?;
     ensure!(shares.is_positive(), "nonpositive withdrawal");
-    ensure!(
-        shares == decimal(&position.liquidity)?,
-        "expected a full position withdrawal"
-    );
+    let total = decimal(&position.liquidity)?;
+    ensure!(shares <= total, "withdrawal exceeds position shares");
+    let left = total.checked_sub(&shares)?;
+    let retained = if left.is_zero() {
+        super::require_other_position(store, &position)?;
+        None
+    } else {
+        Some(super::Position {
+            liquidity: left.marshal(),
+            ..position.clone()
+        })
+    };
     let (pool_key, mut pool) = pool_record(store, &position)?;
     let range = Range::for_exit(&pool, position.lower, position.upper)?;
     let principal = range.withdraw(&shares)?;
@@ -68,14 +76,22 @@ pub(in crate::replay) fn apply(
         !active || liquidity >= shares,
         "position exceeds active liquidity"
     );
-    accumulators::close(store, changes, &pool, now, &position, None)?;
+    let mut pending = Changes::default();
+    accumulators::withdraw(
+        store,
+        &mut pending,
+        &pool,
+        now,
+        &position,
+        retained.as_ref(),
+    )?;
     let address = balances::address(&pool.address)?;
     for (denom, value) in [&pool.token0, &pool.token1].into_iter().zip(&principal) {
         fees::validate_denom(denom)?;
         if !value.is_zero() {
             super::check_payout(store, denom)?;
         }
-        balances::transfer(store, changes, &address, &owner, denom, value)?;
+        balances::transfer(store, &mut pending, &address, &owner, denom, value)?;
     }
     // v33 only subtracts positive deltas from the token totals. Both
     // deltas are nonpositive on withdrawal. Active liquidity is separate.
@@ -83,11 +99,16 @@ pub(in crate::replay) fn apply(
         pool.current_tick_liquidity = liquidity.checked_sub(&shares)?.as_scaled().to_string();
     }
     pool.last_liquidity_update = now.to_proto().encode_to_vec();
-    changes.set(STORE, pool_key, pool.encode_to_vec());
+    pending.set(STORE, pool_key, pool.encode_to_vec());
     if range.full {
-        add_full_range(store, changes, position.pool, &LegacyDec::zero())?;
+        add_full_range(store, &mut pending, position.pool, &left)?;
     }
-    prior.remove(changes);
+    if let Some(remaining) = retained {
+        prior.insert(&mut pending, &remaining);
+    } else {
+        prior.remove(&mut pending);
+    }
+    changes.extend(pending);
     Ok(Response {
         amount0: principal[0].marshal(),
         amount1: principal[1].marshal(),
@@ -129,10 +150,18 @@ mod tests {
         forged.sender = other.into();
         let wrong = apply(&store, header.time, other, &forged, &mut changes);
         assert!(wrong.is_err_and(|err| err.to_string().contains("does not own")));
+        let mut excessive = msg.clone();
+        excessive.liquidity = b"199645509594559299129470850801411".to_vec();
+        let over = apply(&store, header.time, owner, &excessive, &mut changes);
+        assert!(over.is_err_and(|err| err.to_string().contains("exceeds position shares")));
         let mut partial = msg.clone();
         partial.liquidity = b"1".to_vec();
-        let part = apply(&store, header.time, owner, &partial, &mut changes);
-        assert!(part.is_err_and(|err| err.to_string().contains("full position")));
+        let mut reduced = Changes::default();
+        let part: Response = decode(&apply(&store, header.time, owner, &partial, &mut reduced)?)?;
+        assert_eq!(part.amount0, b"0");
+        assert_eq!(part.amount1, b"0");
+        let kept = super::super::owned(&reduced.overlay(&store), owner, msg.id)?;
+        assert_eq!(kept.liquidity, b"199645509594559299129470850801409");
         let mut lock = Changes::default();
         lock.set(
             STORE,

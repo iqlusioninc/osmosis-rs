@@ -31,6 +31,26 @@ fn check_writes(
 }
 
 #[test]
+fn partial_exit_keeps_the_position_and_carries_spread_rewards() -> Result<()> {
+    let changes = replay(
+        include_str!("../../../../../osmosis-verify/tests/fixtures/position-79290525.json"),
+        79_290_525,
+        "E88D5B3F3B6BD376F23C858A8EE84C58102CD8280A87803D8E3895C434DC98C4",
+        1_798_412_400,
+        5,
+    )?;
+    let (_, _, raw) = changes
+        .iter()
+        .find(|(s, k, _)| *s == STORE && *k == b"\x0815053679")
+        .context("missing retained position")?;
+    let position: Position = decode(raw.context("deleted position")?)?;
+    assert_eq!(position.id, 15_053_679);
+    assert_eq!(position.liquidity, b"13217587959315559943323662");
+    assert!(!changes.iter().any(|(s, k, _)| s == STORE && k == NEXT_ID));
+    Ok(())
+}
+
+#[test]
 fn initial_deposit_restores_a_price_and_records_the_observation() -> Result<()> {
     let changes = replay(
         include_str!("../../../../../osmosis-verify/tests/fixtures/position-79290262.json"),
@@ -148,6 +168,10 @@ fn replay(
     transition.changes.extend(delivery.changes);
     transition.check_results(next.previous_results())?;
     let after = State::new(&rpc, &next);
+    if tx.messages[0].type_url == withdraw::WITHDRAW {
+        check_writes(&after, &transition.changes, balances, 21)?;
+        return Ok(transition.changes);
+    }
     if tx.messages[0].type_url == create::CREATE {
         if !delivery.touched.prices.is_empty() {
             for prices in delivery.touched.prices.into_values() {
