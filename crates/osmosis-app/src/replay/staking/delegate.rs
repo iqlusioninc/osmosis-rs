@@ -23,6 +23,7 @@ use super::{STORE, operator, save_record};
 use crate::replay::rewards::withdraw::Delegator;
 use crate::replay::{amount, balances, decode, read, tx};
 
+pub(in crate::replay) mod create;
 pub(in crate::replay) mod preferences;
 mod redeem;
 #[cfg(test)]

@@ -503,6 +503,18 @@ fn run_messages_after_epoch(
         let value = {
             let parent = changes.overlay(store);
             match message.type_url.as_str() {
+                staking::delegate::create::CREATE => {
+                    if let Some(code) = staking::delegate::create::apply(
+                        &parent,
+                        header,
+                        tx,
+                        &message.value,
+                        &mut writes,
+                    )? {
+                        return Ok(Delivery::failed(tx, code));
+                    }
+                    Vec::new()
+                }
                 staking::edit::EDIT => {
                     match staking::edit::evaluate(
                         |key| parent.get("staking", key),

@@ -2,7 +2,7 @@
 //! the v33 keepers in scripts/record_rotation.go.
 
 mod downtime;
-mod edits;
+mod messages;
 mod unjail;
 
 use super::*;
@@ -65,9 +65,15 @@ fn records(rows: &Rows) -> Result<Changes> {
 }
 
 fn delta(base: &impl Store, writes: &Changes) -> Result<Rows> {
+    store_delta(base, writes, false)
+}
+
+// Creation uses the real bank keeper. Older fixtures capture only
+// aggregate transfers between staking pools.
+fn store_delta(base: &impl Store, writes: &Changes, with_bank: bool) -> Result<Rows> {
     let mut net = Rows::new();
     for (name, key, value) in writes.iter() {
-        if name == "bank" || base.get(name, key)?.as_deref() == value {
+        if (!with_bank && name == "bank") || base.get(name, key)?.as_deref() == value {
             continue;
         }
         net.insert(

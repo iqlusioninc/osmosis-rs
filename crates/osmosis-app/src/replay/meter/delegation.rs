@@ -3,7 +3,7 @@
 //! including those that disappear from the final cache.
 
 use crate::replay::rewards::withdraw::{period_increase, release_record, visit_slashes};
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::{
     distribution::v1beta1::{
         DelegatorStartingInfo, MsgWithdrawDelegatorReward, ValidatorCurrentRewards,
@@ -12,14 +12,18 @@ use celestia_proto::cosmos::{
     staking::v1beta1::{MsgDelegate, Validator},
 };
 use cosmos_sdk_coins::staking::{
-    BondStatus, DelegationTransfer, PowerReduction, delegation_transfer,
+    BondStatus, DelegationTransfer, NOT_BONDED_POOL, PowerReduction, delegation_transfer,
 };
-use cosmos_sdk_store::{address_key, distribution as rewards, length_prefixed, staking};
+use cosmos_sdk_store::{address_key, distribution as rewards, length_prefixed, slashing, staking};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
 use super::{KV, Meter};
-use crate::replay::{amount, balances, decode, read, staking::operator, tx};
+use crate::replay::{
+    Delivery, amount, balances, decode, read,
+    staking::{delegate::create, operator, power},
+    tx,
+};
 
 const STAKE: &str = "staking";
 const DIST: &str = "distribution";
@@ -71,28 +75,117 @@ impl Meter {
             anyhow::bail!("expected account-funded delegation")
         };
         self.stake_tokens(store, &after, owner, pool, credited.as_deref())?;
+        self.bond_writes(&after, &validator, keys, &old, &start_key)
+    }
+
+    pub(super) fn create_validator(
+        &mut self,
+        store: &impl OrderedStore,
+        delivery: &Delivery,
+        tx: &tx::Authenticated,
+        header: &ctypes::Header,
+    ) -> Result<()> {
+        let code = delivery.receipt.code;
+        let start = match create::evaluate(
+            |key| self.get(store, STAKE, key),
+            header.time,
+            tx,
+            &tx.messages[0].value,
+        )? {
+            create::Decision::Reject(expected) => {
+                ensure!(code == expected, "inconsistent creation rejection");
+                return Ok(());
+            }
+            create::Decision::Create(start) => start,
+        };
+        let owner = tx.address.as_slice();
+        let op = length_prefixed(owner)?;
+        let val = address_key(staking::VALIDATORS, &op);
+        let initial = start.initial()?;
+        let before = initial.overlay(store);
+        let encoded = read(&before, STAKE, &val)?;
+        let cons = length_prefixed(&power::consensus_key(&start.validator)?.address())?;
+        self.set(&val, &encoded)?;
+        self.set(&address_key(staking::VALIDATORS_BY_CONS_ADDR, &cons), owner)?;
+        self.set(&staking::power_index(0, &op), owner)?;
+
+        // AfterValidatorCreated reads the temporary record once in
+        // distribution and once in slashing, before any stake is credited.
+        self.cached(&val, &encoded)?;
+        for (key, value) in rewards::initial_validator_rewards(&op) {
+            self.set(&key, &value)?;
+        }
+        self.cached(&val, &encoded)?;
+        let pubkey = address_key(slashing::ADDR_PUBKEY, &cons);
+        self.set(&pubkey, &read(&before, "slashing", &pubkey)?)?;
+
+        let keys = staking::delegation_keys(crate::SDK_VERSION.store_layout(), &op, &op);
+        ensure!(
+            self.get(store, STAKE, &keys.primary)?.is_none(),
+            "existing self-bond"
+        );
+        self.cached(&val, &encoded)?;
+        // A failed bank transfer discards the entire registration, but
+        // distribution has already closed the initial reward period.
+        let mut failed = Changes::default();
+        let writes = if code == 5 {
+            let err = start
+                .bond(&before, header, tx, &mut failed)
+                .err()
+                .context("expected failed self-bond")?;
+            ensure!(
+                err.is::<balances::InsufficientBalance>(),
+                "unexpected bond failure: {err}"
+            );
+            &failed
+        } else {
+            ensure!(code == 0, "unexpected validator creation result");
+            &delivery.changes
+        };
+        let after = writes.overlay(&before);
+        let old = self.close_period(&before, &after, &op, Some(owner))?;
+        self.read(store, STAKE, staking::PARAMS)?;
+        if code == 5 {
+            self.stake_accounts(store, owner, &balances::module(NOT_BONDED_POOL))?;
+            self.get(store, "bank", &Self::balance_key(owner)?)?;
+            return Ok(());
+        }
+        self.stake_tokens(store, &after, owner, NOT_BONDED_POOL, None)?;
+        self.bond_writes(&after, owner, keys, &old, &rewards::starting_info(&op, &op))
+    }
+
+    fn bond_writes(
+        &mut self,
+        after: &impl Store,
+        validator: &[u8],
+        keys: staking::DelegationKeys,
+        old: &Closed,
+        start_key: &[u8],
+    ) -> Result<()> {
+        let op = length_prefixed(validator)?;
+        let val = address_key(staking::VALIDATORS, &op);
         // The keeper always deletes the old rank. It charges for a new
         // rank even when unchanged, unless the validator is jailed.
         self.charge(KV.delete())?;
-        let next_val = read(&after, STAKE, &val)?;
+        let next_val = read(after, STAKE, &val)?;
         self.set(&val, &next_val)?;
         let updated: Validator = decode(&next_val)?;
         if !updated.jailed {
             let power = PowerReduction::default()
                 .potential(&amount(updated.tokens.as_bytes())?)
                 .context("validator power overflow")?;
-            self.set(&staking::power_index(power, &op), &validator)?;
+            self.set(&staking::power_index(power, &op), validator)?;
         }
-        let next_del = read(&after, STAKE, &keys.primary)?;
+        let next_del = read(after, STAKE, &keys.primary)?;
         self.set(&keys.primary, &next_del)?;
         self.set(&keys.by_validator.context("missing delegation index")?, &[])?;
 
         self.initialize_rewards(
-            &after,
-            &old,
+            after,
+            old,
             (&val, &next_val),
             (&keys.primary, &next_del),
-            &start_key,
+            start_key,
         )
     }
 
@@ -346,6 +439,13 @@ impl Meter {
         Ok(credited)
     }
 
+    fn stake_accounts(&mut self, store: &impl Store, owner: &[u8], pool: &[u8]) -> Result<()> {
+        self.account(store, pool)?;
+        self.account(store, pool)?;
+        self.account(store, owner)?;
+        self.send_hooks(store)
+    }
+
     fn stake_tokens(
         &mut self,
         store: &impl Store,
@@ -355,10 +455,7 @@ impl Meter {
         credited: Option<&[u8]>,
     ) -> Result<()> {
         let pool = balances::module(module);
-        self.account(store, &pool)?;
-        self.account(store, &pool)?;
-        self.account(store, owner)?;
-        self.send_hooks(store)?;
+        self.stake_accounts(store, owner, &pool)?;
         if let Some(value) = credited {
             let key = Self::balance_key(owner)?;
             self.cached(&key, value)?;

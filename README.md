@@ -479,6 +479,16 @@ argument regenerates 15 v33 keeper examples in
 `staking/tests/rotation/edits.json`, including the Amino sign bytes, ABCI
 codes, handler gas and the final staking records.
 
+Replay supports an operator's signed `MsgCreateValidator` with an Ed25519
+consensus key and a native self-bond. It initializes staking, distribution
+and slashing records, then ranks the operator using the final stake at
+EndBlock. A failed self-bond rolls back all three stores and retains the
+gas charged before the bank rejection. Gas checks cover a single message
+with an existing signer key and a native fee. The recorder's `creations`
+argument rebuilds the 16 examples in `staking/tests/rotation/creations.json`.
+They compare Amino sign bytes, response codes, gas and the final store
+changes, including pool balances and changes in validator membership.
+
 To refresh the extra
 parent proofs, run `python3 scripts/record_validators.py HTTPS_RPC_URL`
 with an archive that serves the recorded heights.
@@ -1281,14 +1291,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,281,001. The 5,653 transactions and block handlers produced
-357,807 writes across 26,000 consecutive blocks. Each commit matched the
+reached 79,282,001. The 5,737 transactions and block handlers produced
+366,802 writes across 27,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,281,001 all 39 reopened store roots matched proofs from a
+through 79,282,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`E382A57A3BE3E8F84B9755ADE95818326A919E30C4AD8ECA72C6FCE8CFC0E7B8`.
+`7442010AC1277B21AB1FAA89929E523433D7067C49F334AC0F5E9551248C7367`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -1456,7 +1466,7 @@ Each invocation reserves up to 140 billion VM gas and returns unused gas to a sh
 4.48 trillion VM gas budget. Replay also caps host traffic at 64 MiB
 per block. These local limits do not determine the on-chain gas charge.
 
-Creating validators and processing evidence remain outside this subset. An unsupported block
+Processing evidence remains outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
 response bytes and gas wanted with authenticated transaction results.
 Each replay JSON line includes `metered_txs`, the number of transactions

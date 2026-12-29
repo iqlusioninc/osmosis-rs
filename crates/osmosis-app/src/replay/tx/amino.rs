@@ -168,6 +168,7 @@ pub(super) fn sign_bytes(
                     "value":{"amount":coins(&msg.amount)?,"depositor":msg.depositor}
                 })
             }
+            delegate::create::CREATE => delegate::create::legacy(&entry.value)?,
             crate::replay::staking::edit::EDIT => {
                 crate::replay::staking::edit::legacy(&entry.value)?
             }
@@ -553,12 +554,22 @@ mod tests {
 
     #[test]
     fn validator_edits_keep_the_go_amino_description_and_optional_fields() -> Result<()> {
-        let data: Value =
-            serde_json::from_str(include_str!("../staking/tests/rotation/edits.json"))?;
+        let data = include_str!("../staking/tests/rotation/edits.json");
+        compare_staking("/cosmos.staking.v1beta1.MsgEditValidator", data)
+    }
+
+    #[test]
+    fn validator_creation_signs_the_go_public_key_and_self_bond() -> Result<()> {
+        let data = include_str!("../staking/tests/rotation/creations.json");
+        compare_staking("/cosmos.staking.v1beta1.MsgCreateValidator", data)
+    }
+
+    fn compare_staking(kind: &str, data: &str) -> Result<()> {
+        let data: Value = serde_json::from_str(data)?;
         for case in data["Cases"].as_array().context("missing edit cases")? {
             let body = Body {
                 messages: vec![Any {
-                    type_url: "/cosmos.staking.v1beta1.MsgEditValidator".into(),
+                    type_url: kind.into(),
                     value: hex::decode(case["Message"].as_str().context("missing message")?)?,
                 }],
                 ..Default::default()
