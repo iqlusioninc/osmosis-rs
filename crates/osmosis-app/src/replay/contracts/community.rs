@@ -1,22 +1,20 @@
 //! wasmd's native DistributionMsg encoder and SDK funding entry point.
 use super::*;
-use crate::fees::Int;
 use crate::replay::rewards::community::{FUND, Fund};
-use std::collections::BTreeMap;
+use cosmos_sdk_coins::CoinTotals;
 
 // ConvertWasmCoinsToSdkCoins adds and sorts. The raw SDK envelope
 // skips this conversion and validates the submitted order directly.
 pub(super) fn encode(signer: &str, funds: Vec<Funds>) -> Result<CosmosMsg> {
     ensure!(funds.len() <= MAX_FUNDS, "invalid coin count");
-    let mut totals = BTreeMap::new();
+    let mut totals = CoinTotals::default();
     for coin in funds {
         fees::validate_denom(&coin.denom)?;
         if coin.amount.is_zero() {
             continue;
         }
         let value = amount(coin.amount.to_string().as_bytes())?;
-        let entry = totals.entry(coin.denom).or_insert_with(Int::zero);
-        *entry = entry.checked_add(&value)?;
+        totals.add(coin.denom, value)?;
     }
     let msg = Fund {
         depositor: signer.to_owned(),

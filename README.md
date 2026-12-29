@@ -1114,9 +1114,13 @@ are outside this subset.
 For legacy Amino signatures, the inline message must use integers that
 survive Go's JSON number conversion. The test at
 79,255,003 checks a recorded signature and a modified payload. Replay supports replies to
-successful bank sends, ICS-20 sends, exact-input swaps and Wasm self-calls. SDK
-replies include both the original protobuf data and its typed response. A self-call reply
+successful bank sends, ICS-20 sends, exact-input swaps and Wasm executions. SDK
+replies include both the original protobuf data and its typed response. A Wasm reply
 can carry up to 1,024 events, 8,192 attributes and 1 MiB of event text.
+Nested calls share these limits, including calls to another contract.
+The inner handler sees only its child's events. An outer handler sees them
+in execution order followed by events from the inner reply. Both use the shared wasmd event filter and
+stable attribute ordering.
 Follow-up messages from a reply run before the next sibling. The last
 reply with data replaces the earlier result. A dispatch can schedule up
 to 64 messages in total and nest contract calls eight levels deep.
@@ -1153,8 +1157,8 @@ the empty neighboring index values, so the test checks that proof-only
 replay stops and models both incoming index outcomes. Database replay
 reads the actual index from the restored tree.
 
-Nested Wasm reply event collection, per-message gas limits, new contracts and
-account creation outside the intermediary path are unsupported. A transaction can
+Per-message gas limits, new contracts and account creation outside the
+intermediary path are unsupported. A transaction can
 make up to 64 VM calls. EndBlock queries share a separate 32-call limit.
 Smart queries can nest four levels below a root call. Each query
 loads the target's checksum-verified code into a separate read-only VM.

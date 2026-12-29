@@ -19,10 +19,10 @@ pub(super) fn complete(
     height: i64,
     writes: &mut Changes,
 ) -> Result<()> {
-    let end = keys::validator_queue(now, height);
+    let range = keys::MaturityQueue::Validators { height }.range(now);
     let mut remaining = MAX_RECORDS;
     let mut ids = MAX_IDS;
-    visit(store, &end, writes, |key, raw, writes| {
+    visit(store, range, writes, |key, raw, writes| {
         let entry = keys::ValidatorQueueKey::parse(&key).context("invalid validator queue key")?;
         if !entry.is_mature(now, height) {
             // An earlier timestamp can sort before the end despite a

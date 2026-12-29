@@ -146,12 +146,9 @@ fn handled_child_rejection_discards_the_entire_child_branch() -> Result<()> {
             9,
         )
         .with_payload(Binary::from(b"keep me"));
-        // Error-only calls may run while the outer call collects events.
-        // Its reply survives but the failed child's attribute must not.
-        let collecting = mode == ReplyOn::Error;
-        if collecting {
-            dispatch.events.start()?;
-        }
+        // The error handler's reply survives. The failed child's
+        // attributes must disappear even when it also requested success.
+        dispatch.events.start()?;
         sub.reply_on = mode;
         let mut before = Changes::default();
         before.set("wasm", vec![77], vec![1]);
@@ -170,13 +167,9 @@ fn handled_child_rejection_discards_the_entire_child_branch() -> Result<()> {
             SubMsgResult::Err("insufficient output: execute wasm contract failed".into())
         );
         assert_eq!(dispatch.changes.iter().count(), 2);
-        if collecting {
-            let events = dispatch.events.finish();
-            assert_eq!(events.len(), 1);
-            assert_eq!(events[0].ty, "reply");
-        } else {
-            dispatch.events.start()?;
-        }
+        let events = dispatch.events.finish();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].ty, "reply");
     }
     Ok(())
 }
@@ -286,5 +279,112 @@ fn nested_reply_failure_is_redacted_for_the_outer_parent() -> Result<()> {
         SubMsgResult::Err("codespace: wasm, code: 5".into())
     );
     assert_eq!(dispatch.changes.iter().count(), 1);
+    Ok(())
+}
+
+#[test]
+fn nested_success_delivers_only_child_events_and_merges_them_before_its_reply() -> Result<()> {
+    use cosmwasm_std::{Reply, ReplyOn, SubMsgResult};
+
+    for mode in [ReplyOn::Always, ReplyOn::Success] {
+        let header = Header {
+            chain_id: "osmosis-1".into(),
+            height: 79_265_504,
+            time: ctypes::Time::from_unix(1_798_391_000, 0),
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir()?;
+        let mut vm = Runtime::new(dir.path(), &header)?;
+        let parent = Parent(vec![]);
+        let mut initial = contract(dir.path())?;
+        let key = |k| {
+            let mut bytes = wasmd::storage_prefix(&balances::address(ADAPTER)?);
+            bytes.push(k);
+            Ok::<_, anyhow::Error>(bytes)
+        };
+        const OTHER: &str = "osmo1m8wg4vxkefhs374qxmmqpyusgz289wmulex5qdwpfx7jnrxzer5s9cv83q";
+        let mut sub = next(8);
+        sub.reply_on = mode.clone();
+        let CosmosMsg::Wasm(WasmMsg::Execute { contract_addr, .. }) = &mut sub.msg else {
+            bail!("expected child execution");
+        };
+        *contract_addr = OTHER.into();
+        let first = Response::new()
+            .add_attribute("layer", "first")
+            .add_submessage(sub);
+        initial.set(
+            "wasm",
+            key(b'k')?,
+            serde_json::to_vec(&ContractResult::Ok(first))?,
+        );
+        let second: Response = Response::new()
+            .add_attribute("z", "tail")
+            .add_attribute("a", "first")
+            .add_attribute("a", "second");
+        let child = balances::address(OTHER)?;
+        initial.set("wasm", wasmd::contract_key(&child), 17u64.encode_to_vec());
+        let mut child_key = wasmd::storage_prefix(&child);
+        child_key.push(b'k');
+        initial.set(
+            "wasm",
+            child_key,
+            serde_json::to_vec(&ContractResult::Ok(second))?,
+        );
+        let mut top = next(9);
+        top.reply_on = mode;
+        let state = initial.overlay(&parent);
+        let mut changes = Changes::default();
+        let mut touched = swaps::Activity::default();
+        let mut dispatch = Dispatch::new(&state, &mut changes, &mut vm, 0, &header, &mut touched);
+        dispatch.events.start()?;
+        dispatch.events.call("before", ADAPTER, &Response::new())?;
+        // The inner reply is logged by the Wasm fixture. Inspect it
+        // before the outer reply can overwrite the same key.
+        let outer = dispatch
+            .dispatch_child(ADAPTER, top, 0)?
+            .context("missing outer reply")?;
+        let view = dispatch.changes.overlay(&state);
+        let inner: Reply = serde_json::from_slice(&read(&view, "wasm", &key(b'r')?)?)?;
+        assert_eq!(inner.id, 8);
+        assert_eq!(outer.id, 9);
+        let SubMsgResult::Ok(inner) = inner.result else {
+            bail!("inner submessage failed")
+        };
+        let SubMsgResult::Ok(outer) = outer.result else {
+            bail!("outer submessage failed")
+        };
+        assert_eq!(inner.events.len(), 2);
+        assert_eq!(inner.events[0].ty, "execute");
+        assert_eq!(inner.events[0].attributes[0].value, OTHER);
+        assert_eq!(outer.events[0].attributes[0].value, ADAPTER);
+        let sorted: Vec<_> = inner.events[1]
+            .attributes
+            .iter()
+            .map(|a| (a.key.as_str(), a.value.as_str()))
+            .collect();
+        assert_eq!(
+            sorted,
+            vec![
+                ("_contract_address", OTHER),
+                ("a", "first"),
+                ("a", "second"),
+                ("z", "tail")
+            ]
+        );
+        assert_eq!(
+            outer
+                .events
+                .iter()
+                .map(|e| e.ty.as_str())
+                .collect::<Vec<_>>(),
+            ["execute", "wasm", "execute", "wasm", "reply"]
+        );
+        assert_eq!(&outer.events[2..4], inner.events.as_slice());
+        assert_eq!(outer.events[1].attributes[1].value, "first");
+        let parent_events = dispatch.events.finish();
+        assert_eq!(parent_events[0].ty, "before");
+        assert_eq!(&parent_events[1..], outer.events.as_slice());
+        assert_eq!(dispatch.remaining, MAX_MESSAGES - 1);
+    }
     Ok(())
 }

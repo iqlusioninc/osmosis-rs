@@ -32,15 +32,14 @@ pub(crate) fn operator(s: &str) -> Result<Vec<u8>> {
 /// each leaf, seek just past the full key. Both gaps are provable remotely.
 fn visit(
     store: &impl OrderedStore,
-    end: &[u8],
+    range: std::ops::Range<Vec<u8>>,
     changes: &mut Changes,
     mut complete: impl FnMut(Vec<u8>, &[u8], &mut Changes) -> Result<()>,
 ) -> Result<()> {
     // Include a queue row exactly at the cutoff. Pending entries
     // can create a row or replace its value at an existing timestamp.
-    let mut upper = end.to_vec();
-    upper.push(0);
-    let mut seek = vec![end[0]];
+    let mut seek = range.start;
+    let upper = range.end;
     for count in 0..=MAX_TIMES {
         let Some(leaf) = changes
             .overlay(store)
@@ -50,11 +49,11 @@ fn visit(
             break;
         };
         ensure!(leaf.key > seek, "nonincreasing staking queue");
-        if leaf.key.as_slice() > end {
+        if leaf.key >= upper {
             break;
         }
         ensure!(
-            leaf.key.len() == end.len() && count < MAX_TIMES && leaf.value.len() <= MAX_BYTES,
+            leaf.key.len() + 1 == upper.len() && count < MAX_TIMES && leaf.value.len() <= MAX_BYTES,
             "unsupported staking queue key or size"
         );
         seek = leaf.key.clone();
@@ -78,7 +77,7 @@ pub(super) fn complete(
     // deadline that already matured while executing this block.
     visit(
         store,
-        &keys::unbonding_queue(formatted.as_bytes()),
+        keys::MaturityQueue::Unbondings.range(formatted.as_bytes()),
         changes,
         |key, raw, changes| {
             changes.remove(STORE, key);
@@ -96,7 +95,7 @@ pub(super) fn complete(
     )?;
     visit(
         store,
-        &keys::redelegation_queue(formatted.as_bytes()),
+        keys::MaturityQueue::Redelegations.range(formatted.as_bytes()),
         changes,
         |key, raw, changes| {
             changes.remove(STORE, key);

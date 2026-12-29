@@ -333,13 +333,13 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             ReplyOn::Error => Policy::Error,
             ReplyOn::Never => Policy::Never,
         };
-        if policy.on_error()
+        if policy != Policy::Never
             && matches!(
                 &sub.msg,
                 CosmosMsg::Wasm(cosmwasm_std::WasmMsg::Execute { .. })
             )
         {
-            return self.recoverable_execute(contract, sub, depth + 1, policy);
+            return self.execute_with_reply(contract, sub, depth + 1, policy);
         }
         let wants_reply = policy.on_success();
         // A failed child may be handled by the parent. Never turn
@@ -380,24 +380,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                     Vec::new(),
                 ))
             } else {
-                let CosmosMsg::Wasm(cosmwasm_std::WasmMsg::Execute {
-                    contract_addr,
-                    msg,
-                    funds,
-                }) = sub.msg
-                else {
-                    bail!("unsupported non-Wasm reply");
-                };
-                ensure!(
-                    contract_addr == contract,
-                    "reply to a different contract unsupported"
-                );
-                self.events.start()?;
-                let result = self
-                    .execute(contract, contract, funds, &msg, depth + 1)
-                    .map_err(child_error)?;
-                let events = self.events.finish();
-                Some(execute_reply(sub.id, sub.payload, result, events))
+                bail!("unsupported non-Wasm reply");
             }
         } else {
             self.message(contract, sub.msg, depth + 1)
