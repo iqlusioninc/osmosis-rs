@@ -156,6 +156,13 @@ pub(super) fn sign_bytes(
             crate::replay::liquidity::position::ADD => {
                 crate::replay::liquidity::position::legacy(&entry.value)?
             }
+            crate::replay::rewards::community::FUND => {
+                let msg: crate::replay::rewards::community::Fund = decode(&entry.value)?;
+                json!({
+                    "type":"cosmos-sdk/MsgFundCommunityPool",
+                    "value":{"amount":coins(&msg.amount)?,"depositor":msg.depositor}
+                })
+            }
             crate::replay::rewards::withdraw::COMMISSION => {
                 let msg: MsgWithdrawValidatorCommission = decode(&entry.value)?;
                 json!({

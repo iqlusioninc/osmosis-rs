@@ -623,6 +623,13 @@ in one transaction. The offline test checks the two ordered responses and
 the balances at its configured withdrawal address. Commission keeps its
 fractional part in the validator record and pays out only whole uosmo.
 
+Community pool contributions use the distribution module's bank account
+and credit its decimal fee pool. Direct SDK calls, authorized messages
+and Wasm calls share this transition. At height 79,266,405 a contract
+contributed 85,802,137 base units of boneOsmo after paying the trader.
+The signed balance and fee pool proofs are reproducible with
+`python3 scripts/record_community_pool.py HTTPS_RPC_URL`.
+
 Osmosis pays validator rewards every 50 blocks. The shared
 `cosmos-sdk-coins` crate handles power shares, commissions and changes
 in delegation stake after slashing. The staking queues and downtime

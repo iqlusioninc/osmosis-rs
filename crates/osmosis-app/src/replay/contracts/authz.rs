@@ -17,6 +17,7 @@ use prost::{Message, Name as _};
 use super::{Dispatch, balances, decode, read, send, swaps, tx::amino};
 
 use crate::replay::liquidity::position::withdraw;
+use crate::replay::rewards::community;
 
 mod payment;
 mod stake;
@@ -108,6 +109,7 @@ enum Authorized {
     Payment(send::Send),
     Delegate(MsgDelegate),
     Withdrawal(withdraw::Withdraw),
+    Contribution(community::Fund),
 }
 
 struct Batch {
@@ -143,6 +145,12 @@ fn authorize(store: &impl OrderedStore, now: Time, signer: &str, bytes: &[u8]) -
                     let owner = balances::address(&exec.sender)?;
                     check_grant(store, now, &owner, &delegate, url)?;
                     Ok(Authorized::Contract(exec))
+                }
+                community::FUND => {
+                    let msg: community::Fund = decode(&child.value)?;
+                    let owner = balances::address(&msg.depositor)?;
+                    check_grant(store, now, &owner, &delegate, url)?;
+                    Ok(Authorized::Contribution(msg))
                 }
                 withdraw::WITHDRAW => {
                     let msg: withdraw::Withdraw = decode(&child.value)?;
@@ -192,12 +200,17 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                 Authorized::Payment(msg) => &msg.from,
                 Authorized::Delegate(msg) => &msg.delegator_address,
                 Authorized::Withdrawal(msg) => &msg.sender,
+                Authorized::Contribution(msg) => &msg.depositor,
             };
             crate::replay::restrictions::check_signer(self.header, &balances::address(owner)?)?;
         }
         let response = execute(&actions, |action| match action {
             Authorized::Swap(trade) => self.swap(trade, 0),
             Authorized::Contract(exec) => self.execute_authorized(exec),
+            Authorized::Contribution(msg) => {
+                self.fund_community_pool(&msg.depositor, msg)?;
+                Ok(Vec::new())
+            }
             Authorized::Withdrawal(msg) => {
                 let mut writes = Changes::default();
                 let result = withdraw::apply(

@@ -389,6 +389,11 @@ fn run_messages(
                     &message.value,
                     &mut writes,
                 )?,
+                rewards::community::FUND => {
+                    let msg: rewards::community::Fund = decode(&message.value)?;
+                    msg.apply(&parent, &tx.sender, &mut writes)?;
+                    Vec::new()
+                }
                 rewards::withdraw::COMMISSION => {
                     rewards::withdraw::commission(&parent, tx, &message.value, &mut writes)?
                 }
