@@ -657,10 +657,15 @@ If the first taker fee debit fails, confirmation sees the ante state. If
 a native GAMM hop rounds its output to zero or the final GAMM hop
 rejects its minimum output, confirmation sees the earlier hops and the
 last taker fee before the pool settles. The router reports code 8 for
-the rounded output and code 7 for the minimum. These paths discard the
-swap and confirmation writes. Only the tracking and
-ante writes survive. Other failed smart-account transactions and other
-authenticator compositions stop replay.
+the rounded output and code 7 for the minimum.
+
+If a split swap misses its combined minimum output or exceeds its
+maximum input, all paths have already settled. Confirmation sees those
+pending writes before the router failure rolls them back. At 79,272,617
+the combined output fell below the signed minimum. Replay checked
+code 1 and the resulting state. In each of these cases, only tracking
+and ante writes survive. Other failed smart-account transactions and
+other authenticator compositions stop replay.
 
 An owner can also register this AllOf with a direct or legacy Amino
 signature. Replay validates every child, calls the second child's

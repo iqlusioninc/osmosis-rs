@@ -7,6 +7,8 @@ pub(in crate::replay) enum MaximumInput {
     Concentrated,
     Gamm,
     Router,
+    // Every path has settled and paid the taker fee.
+    Split,
 }
 
 impl MaximumInput {
@@ -17,10 +19,10 @@ impl MaximumInput {
 
     pub(in crate::replay) fn code(self) -> u32 {
         match self {
-            // x/gamm registers ErrLimitMaxAmount. The other two errors
+            // x/gamm registers ErrLimitMaxAmount. The other errors
             // are ordinary Go errors without a registered SDK code.
             Self::Gamm => 6,
-            Self::Concentrated | Self::Router => 1,
+            Self::Concentrated | Self::Router | Self::Split => 1,
         }
     }
 }

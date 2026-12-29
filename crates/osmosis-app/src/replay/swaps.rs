@@ -240,7 +240,8 @@ impl Split {
         let limit = amount(&self.limit)?;
         match kind {
             Kind::ExactIn => ensure!(total >= &limit, minimum),
-            Kind::ExactOut => MaximumInput::Router.check(total, &limit)?,
+            // An unsplit route already enforced its maximum per path.
+            Kind::ExactOut => MaximumInput::Split.check(total, &limit)?,
         }
         Ok(())
     }
@@ -393,7 +394,12 @@ impl ContractOutput<'_> {
             total = total.checked_add(&gross)?;
         }
         ensure!(total.is_positive(), "nonpositive total swap input");
-        MaximumInput::Router.check(&total, &self.maximum)?;
+        let check = if self.split {
+            MaximumInput::Split
+        } else {
+            MaximumInput::Router
+        };
+        check.check(&total, &self.maximum)?;
         Ok(Some(total))
     }
 }
@@ -1095,6 +1101,72 @@ mod tests {
     }
 
     #[cfg(feature = "wasm")]
+    fn confirm_failed_split(
+        url: &str,
+        writes: Changes,
+        error: anyhow::Error,
+        expected: usize,
+    ) -> Result<()> {
+        use super::super::{Delivery, tx::Authenticated};
+        let tx = Authenticated {
+            sender: String::new(),
+            address: Vec::new(),
+            messages: vec![Any {
+                type_url: url.into(),
+                value: Vec::new(),
+            }],
+            gas_wanted: 300_000,
+        };
+        let rejected = Delivery::failed_direct_swap(&tx, writes, error)?;
+        let mut calls = 0;
+        let confirmed = rejected.confirm(|messages| {
+            calls += 1;
+            assert_eq!(messages.iter().count(), expected);
+            let mut post = Changes::default();
+            post.set("wasm", vec![3], vec![4]);
+            Ok(post)
+        })?;
+        assert_eq!(calls, 1);
+        assert_eq!(confirmed.receipt.code, 1);
+        assert_eq!(confirmed.receipt.gas_wanted, tx.gas_wanted);
+        assert!(confirmed.receipt.data.is_empty());
+        assert!(confirmed.changes.iter().next().is_none());
+        assert!(confirmed.touched.swaps.is_empty());
+        assert!(confirmed.touched.prices.is_empty());
+        Ok(())
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn a_pool_failure_is_not_confirmation_of_a_settled_split() -> Result<()> {
+        use super::super::{Delivery, tx::Authenticated};
+        for (url, error) in [
+            (SPLIT_IN, anyhow::Error::new(MinimumOutput::Gamm)),
+            (SPLIT_OUT, anyhow::Error::new(MaximumInput::Concentrated)),
+            (SPLIT_OUT, anyhow::Error::new(MaximumInput::Router)),
+        ] {
+            let tx = Authenticated {
+                sender: String::new(),
+                address: Vec::new(),
+                messages: vec![Any {
+                    type_url: url.into(),
+                    value: Vec::new(),
+                }],
+                gas_wanted: 300_000,
+            };
+            let failed = Delivery::failed_direct_swap(&tx, Changes::default(), error)?;
+            let mut called = false;
+            let result = failed.confirm(|_| {
+                called = true;
+                Ok(Changes::default())
+            });
+            assert!(result.is_err());
+            assert!(!called);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "wasm")]
     #[test]
     fn mixed_split_checks_the_total_after_settling_each_path() -> Result<()> {
         let branch = |pool_id, specified| InputPath {
@@ -1140,8 +1212,22 @@ mod tests {
         })?;
         assert_eq!(visited, [3497, 1319, 3497, 3536]);
         assert_eq!(data, b"12".to_vec().encode_to_vec());
-        let failed = trade(13).settle(|_, _, value, _, _| Ok(value.clone()));
-        assert!(failed.is_err_and(|e| e.downcast_ref() == Some(&MinimumOutput::Split)));
+        let mut writes = Changes::default();
+        let failed = trade(13)
+            .settle(|_, leg, value, _, last| {
+                if last {
+                    writes.set(
+                        "poolmanager",
+                        leg.hop.pool_id.to_be_bytes().to_vec(),
+                        value.marshal(),
+                    );
+                }
+                Ok(value.clone())
+            })
+            .err()
+            .context("expected the aggregate output check to fail")?;
+        assert_eq!(failed.downcast_ref(), Some(&MinimumOutput::Split));
+        confirm_failed_split(SPLIT_IN, writes, failed, 2)?;
         Ok(())
     }
 
@@ -1213,7 +1299,13 @@ mod tests {
             Ok(Some(Int::from_u64(16)))
         });
         assert_eq!(visits, 3);
-        assert!(excess.is_err_and(|e| e.to_string().contains("maximum input")));
+        let error = excess
+            .err()
+            .context("expected the aggregate input check to fail")?;
+        assert!(error.to_string().contains("maximum input"));
+        let mut writes = Changes::default();
+        writes.set("bank", vec![1], vec![2]);
+        confirm_failed_split(SPLIT_OUT, writes, error, 1)?;
         let one = Split {
             paths: vec![message.paths[2].clone()],
             ..message

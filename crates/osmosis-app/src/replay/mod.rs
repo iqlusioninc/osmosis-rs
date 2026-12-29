@@ -289,6 +289,23 @@ impl Delivery {
         writes: Changes,
         error: anyhow::Error,
     ) -> Result<Self> {
+        // Poolmanager checks a split limit only after all paths have
+        // settled. The post handler sees those writes even on failure.
+        // Earlier per-pool and per-path checks cannot use this cache.
+        #[cfg(feature = "wasm")]
+        if let [message] = tx.messages.as_slice() {
+            let settled = match message.type_url.as_str() {
+                swaps::SPLIT_IN => error.downcast_ref() == Some(&swaps::MinimumOutput::Split),
+                swaps::SPLIT_OUT => error.downcast_ref() == Some(&swaps::MaximumInput::Split),
+                _ => false,
+            };
+            if settled {
+                return Ok(Self {
+                    failed_cache: Some(writes),
+                    ..Self::failed_swap(tx, error)?
+                });
+            }
+        }
         if let [message] = tx.messages.as_slice()
             && matches!(
                 message.type_url.as_str(),
