@@ -62,7 +62,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         let output = &hop.token_out;
         fees::validate_denom(output)?;
         ensure!(&input.denom != output, "same denomination swap");
-        let (pool, address) = self.check_pool(id)?;
+        let (pool, address, spread) = self.check_pool(id)?;
         fees::validate_denom(&input.denom)?;
         let rate = fees::trading_pair_fee(&self.changes.overlay(self.store), &input.denom, output)?;
         let quote = fees::exact_in(&amount(&input.amount)?, &rate)?;
@@ -102,7 +102,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             let payload = serde_json::to_vec(&json!({
                 "swap_exact_amount_in":{
                     "sender":sender,"token_in":token,"token_out_denom":output,
-                    "token_out_min_amount":minimum.to_string(),"swap_fee":"0.000000000000000000"
+                    "token_out_min_amount":minimum.to_string(),"swap_fee":spread.to_string()
                 }
             }))?;
             ensure!(
@@ -123,7 +123,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                     let query = serde_json::to_vec(&json!({
                         (method):{
                             "token_in":token,"token_out_denom":output,
-                            "swap_fee":"0.000000000000000000"
+                            "swap_fee":spread.to_string()
                         }
                     }))?;
                     let reply = self

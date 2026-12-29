@@ -64,12 +64,12 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             ensure!(input != hop.token_out, "same denomination swap");
             let id = hop.pool_id;
             if pools::protocol_type(&self.changes.overlay(self.store), id)? == 3 {
-                let (pool, address) = self.check_pool(id)?;
+                let (pool, address, spread) = self.check_pool(id)?;
                 let state = self.changes.overlay(self.store);
                 let query = serde_json::to_vec(&json!({
                     "calc_in_amt_given_out":{
                         "token_in_denom":input,"token_out":token(&hop.token_out, &output),
-                        "swap_fee":"0.000000000000000000"
+                        "swap_fee":spread.to_string()
                     }
                 }))?;
                 let result = self
@@ -179,12 +179,15 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         step: &ContractStep,
         max: &Int,
     ) -> Result<bool> {
+        // The keeper queries the fee again in trading order. A
+        // contract can observe writes made by earlier hops.
+        let spread = self.pool_spread(&step.pool.address)?;
         let from = balances::address(sender)?;
         balances::transfer(self.store, self.changes, &from, &step.address, input, max)?;
         let request = serde_json::to_vec(&json!({
             "swap_exact_amount_out":{
                 "sender":sender,"token_in_denom":input,"token_in_max_amount":max.to_string(),
-                "token_out":token(&hop.token_out, &step.output),"swap_fee":"0.000000000000000000"
+                "token_out":token(&hop.token_out, &step.output),"swap_fee":spread.to_string()
             }
         }))?;
         let (before, (writes, result)) = {
