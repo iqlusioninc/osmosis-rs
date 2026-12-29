@@ -2,6 +2,7 @@
 //! swaps. All writes remain in the candidate until its app hash is checked.
 
 mod authz;
+mod child;
 mod events;
 mod exact_in;
 mod exact_out;
@@ -318,6 +319,14 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         depth: usize,
     ) -> Result<Option<cosmwasm_std::Reply>> {
         ensure!(sub.gas_limit.is_none(), "contract gas caps unsupported");
+        if matches!(sub.reply_on, ReplyOn::Always | ReplyOn::Error)
+            && matches!(
+                &sub.msg,
+                CosmosMsg::Wasm(cosmwasm_std::WasmMsg::Execute { .. })
+            )
+        {
+            return self.recoverable_execute(contract, sub, depth + 1);
+        }
         let wants_reply = matches!(sub.reply_on, ReplyOn::Success | ReplyOn::Always);
         // A failed child may be handled by the parent. Never turn
         // it into a transaction receipt until the reply is modeled.

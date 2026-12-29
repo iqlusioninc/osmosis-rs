@@ -46,6 +46,29 @@ impl Events {
         Ok(())
     }
 
+    /// Capture a successful self-call for its reply, or continue the
+    /// parent's event collection in an isolated buffer.
+    pub(super) fn child(&self, reply: bool) -> Result<Self> {
+        ensure!(!reply || !self.active, "nested Wasm replies unsupported");
+        Ok(Self {
+            active: reply || self.active,
+            attributes: self.attributes,
+            bytes: self.bytes,
+            items: Vec::new(),
+        })
+    }
+
+    pub(super) fn accept(&mut self, child: Self) -> Result<()> {
+        ensure!(
+            self.items.len() + child.items.len() <= MAX_EVENTS,
+            "too many reply events"
+        );
+        self.items.extend(child.items);
+        self.attributes = child.attributes;
+        self.bytes = child.bytes;
+        Ok(())
+    }
+
     pub(super) fn finish(&mut self) -> Vec<Event> {
         std::mem::take(self).items
     }
