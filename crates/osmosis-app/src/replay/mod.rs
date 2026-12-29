@@ -331,6 +331,23 @@ impl Delivery {
         writes: Changes,
         error: anyhow::Error,
     ) -> Result<Self> {
+        // The pool's fee and input transfers are message writes. The
+        // failed hop's partial cache is unavailable to a post handler,
+        // so leave smart-account confirmation unsupported here.
+        if let [message] = tx.messages.as_slice()
+            && matches!(
+                message.type_url.as_str(),
+                swaps::EXACT_IN
+                    | swaps::GAMM_EXACT_IN
+                    | swaps::SPLIT_IN
+                    | swaps::EXACT_OUT
+                    | swaps::GAMM_EXACT_OUT
+                    | swaps::SPLIT_OUT
+            )
+            && error.is::<swaps::UnpaidConcentratedInput>()
+        {
+            return Ok(Self::failed(tx, 1));
+        }
         // Poolmanager checks a split limit only after all paths have
         // settled. The post handler sees those writes even on failure.
         // Earlier per-pool and per-path checks cannot use this cache.
