@@ -136,6 +136,12 @@ fn replay(
         format!("\x0d{}", message.id).into_bytes(),
         17u64.to_be_bytes().to_vec(),
     );
+    shadow.set(STORE, b"\x1017".to_vec(), message.id.to_be_bytes().to_vec());
+    shadow.set(
+        "lockup",
+        [b"\x02\xff".as_slice(), &17u64.to_be_bytes()].concat(),
+        vec![8, 17],
+    );
     let locked = super::apply(
         &shadow.overlay(&parent),
         header.time,

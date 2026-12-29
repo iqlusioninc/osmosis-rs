@@ -743,7 +743,12 @@ under a generic grant. The owner receives 1,005,753,739 units of the
 first token plus spread rewards in two denominations. The signed
 receipt and proofs cover the grant, balances, both ticks, all seven
 accumulators, the position and its indexes.
-Partial withdrawals, the final position in a pool, locks, contract hooks
+An exit or addition can remove a retired position lock. Both links are
+deleted only when the period is absent or its nonzero end time precedes
+the block. The proofs at 79,266,365 and 79,266,366 cover position 214,669
+and the links to its former lock 1,680,691. Refresh them with
+`python3 scripts/record_position_lock.py HTTPS_RPC_URL`.
+Partial withdrawals, the final position in a pool, active locks, contract hooks
 and forfeitures that require a community pool transfer stop replay.
 
 Every 700 blocks, local replay queries registered alloy pools for their

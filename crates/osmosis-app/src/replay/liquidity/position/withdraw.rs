@@ -52,7 +52,7 @@ pub(in crate::replay) fn apply(
 ) -> Result<Vec<u8>> {
     ensure!(msg.sender == signer, "withdrawal signer mismatch");
     let owner = balances::address(signer)?;
-    let (position, prior) = load(store, signer, &owner, msg.id)?;
+    let (position, prior) = load(store, signer, &owner, msg.id, now)?;
     let shares = decimal(&msg.liquidity)?;
     ensure!(shares.is_positive(), "nonpositive withdrawal");
     ensure!(
@@ -139,6 +139,10 @@ mod tests {
             b"\x0d15545153".to_vec(),
             17u64.to_be_bytes().to_vec(),
         );
+        lock.set(STORE, b"\x1017".to_vec(), msg.id.to_be_bytes().to_vec());
+        let period = [b"\x02\xff".as_slice(), &17u64.to_be_bytes()].concat();
+        // An existing period lock with no end time is still active.
+        lock.set("lockup", period.clone(), vec![8, 17]);
         let locked = apply(
             &lock.overlay(&store),
             header.time,
@@ -148,6 +152,16 @@ mod tests {
         );
         assert!(locked.is_err_and(|err| err.to_string().contains("locked position")));
         assert_eq!(changes.iter().count(), 0);
+        // The retired lock is absent, but its two position indexes
+        // remain until the successful withdrawal.
+        lock.remove("lockup", period);
+        let unlocked = lock.overlay(&store);
+        let mut exit = Changes::default();
+        let result: Response = decode(&apply(&unlocked, header.time, owner, &msg, &mut exit)?)?;
+        assert_eq!(result.amount0, b"1005753739");
+        for key in [b"\x0d15545153".as_slice(), b"\x1017"] {
+            assert!(exit.get(&unlocked, STORE, key)?.is_none());
+        }
         // Invoke the native route with the same child message as the on-chain
         // grant. The separate signed test verifies the actual delegated path.
         let tx = Authenticated {
