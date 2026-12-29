@@ -553,6 +553,12 @@ ordinary keepers. The first block strictly past a deadline needs the
 corresponding epoch hooks. Replay stops at that boundary until the hook
 is supported. A late block advances the schedule by one period.
 
+EndBlock processes an active TWAP pruning cursor after updating prices.
+For each pool and asset pair it keeps the newest observation before the
+cutoff and every observation at or after it. A block deletes at most 200
+older entries, resuming at the same pool in the next block. Replay stops
+if a contract pool has TWAP history outside the native v33 listeners.
+
 The shared SDK checks delivery against the transaction's timeout height.
 A transaction is still valid at that height. For nonempty transaction
 memos the v33 adapter reads the current x/auth parameters and checks

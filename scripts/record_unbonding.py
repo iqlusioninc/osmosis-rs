@@ -54,6 +54,9 @@ def main():
             if record.query("epochs", start, height)["value"] is not None:
                 raise ValueError("unexpected epoch probe value")
     save("epoch-queues.json")
+    for height in [*PARENTS, HEIGHT]:
+        record.query("twap", b"\x01", height)
+    save("twap-prune.json")
 
     record.HEIGHT, record.HASH = HEIGHT, HASH
     record.record_chain()

@@ -81,6 +81,26 @@ fn pool_fields(store: &impl Store, id: u64) -> Result<Fields> {
     }
 }
 
+/// Denominations of the native pools that publish TWAP data. A contract
+/// pool needs a separate liquidity query when its denoms are required.
+pub(crate) fn native_denoms(store: &impl Store, id: u64) -> Result<Option<Vec<String>>> {
+    let denoms = match pool_fields(store, id)? {
+        Fields::Balancer(pool) => pool
+            .pool_assets
+            .into_iter()
+            .map(|a| a.token.denom)
+            .collect(),
+        Fields::Stableswap(pool) => pool.pool_liquidity.into_iter().map(|c| c.denom).collect(),
+        Fields::Concentrated(pool) => vec![pool.token0, pool.token1],
+        Fields::Cosmwasm {} => return Ok(None),
+    };
+    ensure!(
+        (2..=8).contains(&denoms.len()),
+        "invalid native pool asset count"
+    );
+    Ok(Some(denoms))
+}
+
 fn gamm_record(store: &impl Store, id: u64) -> Result<Option<Fields>> {
     let mut key = [2; 9];
     key[1..].copy_from_slice(&id.to_be_bytes());
