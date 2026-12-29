@@ -33,6 +33,26 @@ fn exits_a_balancer_pool_and_burns_only_the_input_shares() -> Result<()> {
     )
 }
 
+#[test]
+fn exits_stableswap_with_scaled_reserves_and_proves_each_keeper_write() -> Result<()> {
+    check_pool_change(
+        include_str!("../../../../osmosis-verify/tests/fixtures/stable-exit-79284940.json"),
+        79_284_940,
+        "643BDE78F77485CF62EECFCCFCA2983E9A328A72669FBDB5717E3FE46B50A854",
+        "gamm/pool/3060",
+        "20092425155716295",
+        8,
+    )?;
+    check_pool_change(
+        include_str!("../../../../osmosis-verify/tests/fixtures/stable-exit-79284956.json"),
+        79_284_956,
+        "3289773FFBDA0D4B825B870143293FE2E71192CB11D59BC8F80EBC18B087B40E",
+        "gamm/pool/3060",
+        "401848503114326",
+        8,
+    )
+}
+
 fn check_pool_change(
     fixture: &str,
     height: i64,
@@ -44,7 +64,7 @@ fn check_pool_change(
     let rpc = Recording(serde_json::from_str(fixture)?);
     let anchor = hex::decode(hash)?;
     let mut follower = Follower::new(&rpc, height, &anchor, Config::default())?;
-    let now = Time::from_unix(1_798_385_000, 0);
+    let now = Time::from_unix(1_798_500_000, 0);
     let block = follower.advance(&rpc, now)?;
     let next = follower.advance(&rpc, now)?;
     let parent = State::new(&rpc, &block);

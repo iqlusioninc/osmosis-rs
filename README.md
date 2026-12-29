@@ -907,6 +907,11 @@ altogether.
   fields. At 79,256,208 the test checks all four reserves of pool 3700
   and twelve signed price records. The keeper prices each direction
   separately with a fee-free swap of one base unit.
+  A proportional exit uses the same payout and share burn as Balancer.
+  The remaining reserve divided by its scaling factor must be between
+  1 and 10^34 inclusive after integer division. The fixtures from
+  `scripts/record_stable_exit.py` check pool 3060 at heights 79,284,941
+  and 79,284,957 against signed receipts and store proofs.
 - Concentrated liquidity swaps accrue spread per price range and update
   the six uptime accumulators on the first crossing at a new block time.
   At 79,255,665 the split route crossed tick −41,320,000 in pool 1090.
@@ -1334,14 +1339,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,284,001. The 6,230 transactions and block handlers produced
-394,544 writes across 29,000 consecutive blocks. Each commit matched the
+reached 79,285,001. The 6,485 transactions and block handlers produced
+408,753 writes across 30,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,284,001 all 39 reopened store roots matched proofs from a
+through 79,285,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`7D985F7425E3C00D60DA633D19C429B6209DDC345B756687BA15299DAFFBC140`.
+`D4A50CBC9A61B055F4F6816C37953A76A8CC8BEE095D9C0E9FA470ABB324FFF7`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
