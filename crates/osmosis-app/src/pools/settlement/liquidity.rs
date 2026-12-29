@@ -1,6 +1,8 @@
-//! GAMM deposits and proportional exits for fixed-weight Balancer pools.
+//! Balancer deposits and proportional exits from Balancer and Stableswap pools.
 
-use super::{Any, BALANCER, Balancer, Gamm, Int, LegacyDec, MAX_ASSETS, positive};
+use super::{
+    Any, BALANCER, Balancer, Gamm, Int, LegacyDec, MAX_ASSETS, STABLESWAP, Stableswap, positive,
+};
 use crate::codec::{Coin, amount, decode};
 use crate::fees::validate_next;
 use anyhow::{Context as _, Result, ensure};
@@ -35,8 +37,63 @@ pub(crate) fn settle_liquidity(
     let key = [&[2][..], &id.to_be_bytes()].concat();
     let raw = store.get("gamm", &key)?.context("missing GAMM pool")?;
     let mut envelope: Any = decode(&raw)?;
-    ensure!(envelope.type_url == BALANCER, "unsupported pool model");
-    let mut pool: Balancer = decode(&envelope.value)?;
+    let result = match envelope.type_url.as_str() {
+        BALANCER => settle_balancer(decode(&envelope.value)?, id, action, wanted, limits)?,
+        STABLESWAP if action == LiquidityChange::Exit => {
+            exit_stableswap(decode(&envelope.value)?, id, wanted, limits)?
+        }
+        _ => anyhow::bail!("unsupported pool model"),
+    };
+    envelope.value = match &result.pool {
+        Gamm::Balancer(pool) => pool.encode_to_vec(),
+        Gamm::Stableswap(pool) => pool.encode_to_vec(),
+    };
+    changes.set("gamm", key, envelope.encode_to_vec());
+    Ok(result)
+}
+
+fn exit_stableswap(
+    mut pool: Stableswap,
+    id: u64,
+    wanted: &Int,
+    limits: &[Coin],
+) -> Result<Settlement> {
+    ensure!(
+        pool.id == id && pool.total_shares.denom == format!("gamm/pool/{id}"),
+        "GAMM pool mismatch"
+    );
+    ensure!(
+        pool.pool_params.smooth_weight_change.is_none()
+            && (2..=MAX_ASSETS).contains(&pool.pool_liquidity.len()),
+        "unsupported Stableswap pool"
+    );
+    let mut previous = "";
+    for coin in &pool.pool_liquidity {
+        validate_next(previous, &coin.denom)?;
+        previous = &coin.denom;
+    }
+    let coins = withdraw(
+        &mut pool.total_shares,
+        &pool.pool_params.exit_fee,
+        pool.pool_liquidity.iter_mut(),
+        wanted,
+        limits,
+    )?;
+    pool.validate_liquidity(None)?;
+    Ok(Settlement {
+        pool: Gamm::Stableswap(pool),
+        shares: wanted.clone(),
+        coins,
+    })
+}
+
+fn settle_balancer(
+    mut pool: Balancer,
+    id: u64,
+    action: LiquidityChange,
+    wanted: &Int,
+    limits: &[Coin],
+) -> Result<Settlement> {
     ensure!(
         pool.id == id && pool.total_shares.denom == format!("gamm/pool/{id}"),
         "GAMM pool mismatch"
@@ -55,10 +112,17 @@ pub(crate) fn settle_liquidity(
     let (shares, coins) = match action {
         LiquidityChange::Join => deposit(&mut pool, wanted, limits)?,
         LiquidityChange::JoinExactIn => deposit_single(&mut pool, wanted, limits)?,
-        LiquidityChange::Exit => (wanted.clone(), withdraw(&mut pool, wanted, limits)?),
+        LiquidityChange::Exit => (
+            wanted.clone(),
+            withdraw(
+                &mut pool.total_shares,
+                &pool.pool_params.exit_fee,
+                pool.pool_assets.iter_mut().map(|asset| &mut asset.token),
+                wanted,
+                limits,
+            )?,
+        ),
     };
-    envelope.value = pool.encode_to_vec();
-    changes.set("gamm", key, envelope.encode_to_vec());
     Ok(Settlement {
         pool: Gamm::Balancer(pool),
         shares,
@@ -132,10 +196,16 @@ fn deposit(pool: &mut Balancer, wanted: &Int, limits: &[Coin]) -> Result<(Int, V
 
 // cfmm_common.CalcExitPool. Refund the fraction left after the exit
 // fee, then truncate each reserve independently. Burn the full input.
-fn withdraw(pool: &mut Balancer, shares: &Int, minimums: &[Coin]) -> Result<Vec<Coin>> {
-    let total = positive(&pool.total_shares.amount)?;
+fn withdraw<'a>(
+    supply: &mut super::Coin,
+    fee: &str,
+    reserves: impl ExactSizeIterator<Item = &'a mut super::Coin>,
+    shares: &Int,
+    minimums: &[Coin],
+) -> Result<Vec<Coin>> {
+    let total = positive(&supply.amount)?;
     ensure!(shares < &total, "cannot exit all shares");
-    let raw = pool.pool_params.exit_fee.as_bytes();
+    let raw = fee.as_bytes();
     let fee = LegacyDec::unmarshal(raw)?;
     ensure!(
         fee.marshal() == raw && !fee.is_negative() && fee < LegacyDec::one(),
@@ -145,17 +215,17 @@ fn withdraw(pool: &mut Balancer, shares: &Int, minimums: &[Coin]) -> Result<Vec<
         .checked_sub(&fee)?
         .checked_mul_int(shares)?
         .checked_quo_int(&total)?;
-    let mut outputs = Vec::with_capacity(pool.pool_assets.len());
-    for asset in &mut pool.pool_assets {
-        let balance = positive(&asset.token.amount)?;
+    let mut outputs = Vec::with_capacity(reserves.len());
+    for asset in reserves {
+        let balance = positive(&asset.amount)?;
         let payout = ratio.checked_mul_int(&balance)?.truncate_int();
         if payout.is_zero() {
             continue;
         }
         ensure!(payout < balance, "exit would empty a reserve");
-        asset.token.amount = balance.checked_sub(&payout)?.to_string();
+        asset.amount = balance.checked_sub(&payout)?.to_string();
         outputs.push(Coin {
-            denom: asset.token.denom.clone(),
+            denom: asset.denom.clone(),
             amount: payout.marshal(),
         });
     }
@@ -176,7 +246,7 @@ fn withdraw(pool: &mut Balancer, shares: &Int, minimums: &[Coin]) -> Result<Vec<
             "exit below minimum"
         );
     }
-    pool.total_shares.amount = total.checked_sub(shares)?.to_string();
+    supply.amount = total.checked_sub(shares)?.to_string();
     Ok(outputs)
 }
 
@@ -195,7 +265,13 @@ mod tests {
             asset.token.amount = reserve.into();
             pool.pool_assets.push(asset);
         }
-        let outputs = withdraw(&mut pool, &Int::from_u64(10), &[])?;
+        let outputs = withdraw(
+            &mut pool.total_shares,
+            &pool.pool_params.exit_fee,
+            pool.pool_assets.iter_mut().map(|asset| &mut asset.token),
+            &Int::from_u64(10),
+            &[],
+        )?;
         assert_eq!(pool.total_shares.amount, "90");
         assert_eq!(outputs.len(), 1);
         assert_eq!(outputs[0].denom, "ubar");
@@ -203,5 +279,117 @@ mod tests {
         assert_eq!(pool.pool_assets[0].token.amount, "3");
         assert_eq!(pool.pool_assets[1].token.amount, "93");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod stable_tests {
+    use super::*;
+
+    fn pool() -> Stableswap {
+        Stableswap {
+            id: 7,
+            pool_params: crate::pools::Params {
+                swap_fee: "0".into(),
+                exit_fee: "0".into(),
+                smooth_weight_change: None,
+            },
+            total_shares: crate::pools::Coin {
+                denom: "gamm/pool/7".into(),
+                amount: "100".into(),
+            },
+            pool_liquidity: [("uaaa", "20"), ("ubar", "21")]
+                .into_iter()
+                .map(|(denom, amount)| crate::pools::Coin {
+                    denom: denom.into(),
+                    amount: amount.into(),
+                })
+                .collect(),
+            scaling_factors: vec![10, 11],
+            ..Default::default()
+        }
+    }
+
+    struct Stored(Stableswap);
+    impl Store for Stored {
+        fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            assert_eq!(store, "gamm");
+            assert_eq!(key, [2, 0, 0, 0, 0, 0, 0, 0, 7]);
+            Ok(Some(
+                Any {
+                    type_url: STABLESWAP.into(),
+                    value: self.0.encode_to_vec(),
+                }
+                .encode_to_vec(),
+            ))
+        }
+    }
+
+    #[test]
+    fn stable_exit_truncates_each_payout_before_checking_scaled_reserves() -> Result<()> {
+        let mut changes = Changes::default();
+        let result = settle_liquidity(
+            &Stored(pool()),
+            &mut changes,
+            7,
+            LiquidityChange::Exit,
+            &Int::from_u64(50),
+            &[],
+        )?;
+        assert_eq!(result.coins.len(), 2);
+        assert_eq!(result.coins[0].amount, b"10");
+        assert_eq!(result.coins[1].amount, b"10");
+        assert_eq!(result.shares, Int::from_u64(50));
+        let Gamm::Stableswap(updated) = result.pool else {
+            anyhow::bail!("lost Stableswap model")
+        };
+        assert_eq!(updated.pool_liquidity[0].amount, "10");
+        assert_eq!(updated.pool_liquidity[1].amount, "11");
+        assert_eq!(updated.total_shares.amount, "50");
+        let key = [2, 0, 0, 0, 0, 0, 0, 0, 7];
+        assert_eq!(changes.iter().count(), 1);
+        let (store, actual_key, value) = changes.iter().next().context("missing pool change")?;
+        assert_eq!(store, "gamm");
+        assert_eq!(actual_key, key);
+        let stored: Any = decode(value.context("unexpected pool deletion")?)?;
+        assert_eq!(stored.type_url, STABLESWAP);
+        assert_eq!(stored.value, updated.encode_to_vec());
+        Ok(())
+    }
+
+    #[test]
+    fn stable_exit_validates_identity_and_post_exit_bounds_before_staging() {
+        let mut cases = Vec::new();
+        let mut wrong_pool = pool();
+        wrong_pool.id = 8;
+        cases.push(wrong_pool);
+        let mut wrong_denom = pool();
+        wrong_denom.total_shares.denom = "gamm/pool/8".into();
+        cases.push(wrong_denom);
+        let mut unsorted = pool();
+        unsorted.pool_liquidity.swap(0, 1);
+        unsorted.scaling_factors.reverse();
+        cases.push(unsorted);
+        for factors in [vec![0, 11], vec![10, 12], vec![10]] {
+            let mut malformed = pool();
+            malformed.scaling_factors = factors;
+            cases.push(malformed);
+        }
+        let mut too_large = pool();
+        too_large.pool_liquidity[1].amount = format!("3{}", "0".repeat(35));
+        cases.push(too_large);
+        for bad in cases {
+            let mut changes = Changes::default();
+            let result = settle_liquidity(
+                &Stored(bad),
+                &mut changes,
+                7,
+                LiquidityChange::Exit,
+                &Int::from_u64(50),
+                &[],
+            );
+            assert!(result.is_err());
+            assert_eq!(changes.iter().count(), 0);
+        }
     }
 }

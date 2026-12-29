@@ -129,9 +129,9 @@ fn settle<'a>(
 }
 
 impl Stableswap {
-    // Go validates the sorted balances after adding the full input and
-    // before paying out the output. It compares integer quotients.
-    fn validate_input(&self, input: &str, trade: &GammQuote) -> Result<()> {
+    // Swaps check after adding the input and before paying the output.
+    // Exits check the remaining balances after each payout is rounded.
+    fn validate_liquidity(&self, deposit: Option<(&str, &Int)>) -> Result<()> {
         ensure!(
             (2..=MAX_ASSETS).contains(&self.pool_liquidity.len()),
             "invalid Stableswap asset count"
@@ -144,8 +144,10 @@ impl Stableswap {
         for (coin, &factor) in self.pool_liquidity.iter().zip(&self.scaling_factors) {
             ensure!(i64::try_from(factor)? > 0, "invalid scaling factor");
             let mut amount = positive(&coin.amount)?;
-            if coin.denom == input {
-                amount = amount.checked_add(&trade.input.net)?;
+            if let Some((input, added)) = deposit
+                && coin.denom == input
+            {
+                amount = amount.checked_add(added)?;
             }
             let scaled = amount.checked_quo(&Int::from_u64(factor))?;
             ensure!(
@@ -195,7 +197,7 @@ pub(crate) fn update_gamm(
                     && pool.pool_params.smooth_weight_change.is_none(),
                 "unsupported Stableswap fields"
             );
-            pool.validate_input(input, trade)?;
+            pool.validate_liquidity(Some((input, &trade.input.net)))?;
             settle(pool.pool_liquidity.iter_mut(), input, output, trade)?;
             envelope.value = pool.encode_to_vec();
             Gamm::Stableswap(pool)
