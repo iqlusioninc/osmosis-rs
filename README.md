@@ -412,7 +412,13 @@ Each height reads the current staking record of every bonded operator.
 A stake change can alter tokens and shares even when voting power stays
 the same. A regression over the signed 79,260,989 parent checks both
 fields at the next height after two small synthetic withdrawals.
-Validator membership changes remain unsupported. To refresh the extra
+When the parent has a validator rotation, history follows its committed
+updates. A removed key must belong to the prior set and have no last-power
+entry. A joining key must resolve to a bonded operator with matching power.
+Replay checks both validator hashes before publishing the history. Creating
+a new rotation during end-block execution remains unsupported.
+
+To refresh the extra
 parent proofs, run `python3 scripts/record_validators.py HTTPS_RPC_URL`
 with an archive that serves the recorded heights.
 
