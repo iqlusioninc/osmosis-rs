@@ -21,12 +21,12 @@ use cosmos_sdk_capability as capability;
 use cosmos_sdk_coins::escrow;
 use cosmos_sdk_ibc::transfer::SendAction;
 use cosmos_sdk_ibc::{host, packet, tendermint, transfer};
+use cosmos_sdk_json::decode::{Kind, Value};
 use cosmos_sdk_math::Int;
 use cosmos_sdk_store::wasmd;
 use ctypes::Time;
 use osmosis_state::{Changes, Store};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::Serialize;
 
 use super::{
     Any, CLIENT, Client, Consensus, STORE, decode, nanos, packet_commitment, read, wire_height,
@@ -37,51 +37,47 @@ pub(super) const PORT: &str = transfer::PORT_ID;
 pub(super) const HOOKS: &str = "hooks-for-ibc";
 const MAX_CAPABILITIES: u64 = 1_024;
 
-#[derive(Deserialize)]
 struct Callback {
     ibc_callback: String,
-    #[serde(flatten)]
-    remote: Remote,
-}
-
-// Only one remote protocol may remain after removing the local callback.
-// Keep payload bytes as an array, which is what the Go memo map contains.
-#[derive(Deserialize, Serialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum Remote {
-    Forward {
-        forward: serde_json::Map<String, Value>,
-    },
-    Orbiter {
-        orbiter: serde_json::Map<String, Value>,
-    },
-    Axelar {
-        destination_chain: String,
-        destination_address: String,
-        fee: AxelarFee,
-        payload: Vec<u8>,
-        #[serde(rename = "type")]
-        kind: u8,
-    },
-    Empty {},
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct AxelarFee {
-    amount: String,
-    recipient: String,
+    remote: Value,
 }
 
 impl Callback {
     fn remote_memo(self) -> Result<String> {
-        match &self.remote {
-            Remote::Empty {} => return Ok(String::new()),
-            Remote::Axelar { kind, .. } => ensure!(*kind == 2, "unsupported Axelar transfer type"),
-            Remote::Forward { .. } | Remote::Orbiter { .. } => {}
+        if matches!(&self.remote.kind, Kind::Object(fields) if fields.is_empty()) {
+            return Ok(String::new());
         }
-        cosmos_sdk_json::normalize(&serde_json::to_vec(&self.remote)?).map_err(anyhow::Error::msg)
+        cosmos_sdk_json::marshal_sorted(&self.remote).map_err(anyhow::Error::msg)
     }
+}
+
+// Require the five typed Axelar fields and the two fee fields. The
+// payload stays a JSON array in the map that Go sends to the next hop.
+fn axelar(fields: &[(String, Value)]) -> bool {
+    fn field<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Kind> {
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| &value.kind)
+    }
+    if fields.len() != 5 {
+        return false;
+    }
+    let Some(Kind::Object(fee)) = field(fields, "fee") else {
+        return false;
+    };
+    let Some(Kind::Array(payload)) = field(fields, "payload") else {
+        return false;
+    };
+    fee.len() == 2
+        && matches!(field(fee, "amount"), Some(Kind::String(_)))
+        && matches!(field(fee, "recipient"), Some(Kind::String(_)))
+        && matches!(field(fields, "destination_chain"), Some(Kind::String(_)))
+        && matches!(field(fields, "destination_address"), Some(Kind::String(_)))
+        && matches!(field(fields, "type"), Some(Kind::Number(n)) if n == "2")
+        && payload
+            .iter()
+            .all(|byte| matches!(&byte.kind, Kind::Number(n) if n.parse::<u8>().is_ok()))
 }
 
 // The rate limiter sees the original memo. Only the packet written by
@@ -382,12 +378,30 @@ fn local_callback(receiver: &str, memo: &str) -> Result<Option<Callback>> {
     if !memo.trim_start().starts_with('{') {
         return Ok(None);
     }
-    let fields: std::collections::BTreeMap<String, serde::de::IgnoredAny> =
-        serde_json::from_str(memo)?;
-    if !fields.contains_key("ibc_callback") {
+    let mut remote = cosmos_sdk_json::decode::parse(memo.as_bytes()).map_err(anyhow::Error::msg)?;
+    let Kind::Object(fields) = &mut remote.kind else {
         return Ok(None);
+    };
+    let Some(local) = fields.iter().position(|(key, _)| key == "ibc_callback") else {
+        return Ok(None);
+    };
+    let (_, mut callback) = fields.swap_remove(local);
+    let Kind::String(owner) = &mut callback.kind else {
+        bail!("expected callback contract address");
+    };
+    // Keep replay limited to one known remote protocol. An additional
+    // callback or a mixed route cannot pass these shape checks.
+    match fields.as_slice() {
+        [] => {}
+        [(name, value)]
+            if matches!(name.as_str(), "forward" | "orbiter")
+                && matches!(value.kind, Kind::Object(_)) => {}
+        _ => ensure!(axelar(fields), "unsupported remote callback instructions"),
     }
-    Ok(Some(serde_json::from_str(memo)?))
+    Ok(Some(Callback {
+        ibc_callback: std::mem::take(owner),
+        remote,
+    }))
 }
 
 fn sender_and_memo(
@@ -594,20 +608,42 @@ mod tests {
     }
 
     #[test]
+    fn callback_memo_follows_go_numbers_and_preserves_inner_keys() -> Result<()> {
+        let memo = r#"{"forward":{"z":1,"\u007a":-0.0,"ibc_callback":"next","a":[1000000000000000.25,9007199254740993,1e-7,1e21,"<"]},"ibc_callback":"owner"}"#;
+        let hook = local_callback("dest", memo)?.context("missing callback")?;
+        assert_eq!(
+            hook.remote_memo()?,
+            r#"{"forward":{"a":[1000000000000000.2,9007199254740992,1e-7,1e+21,"\u003c"],"ibc_callback":"next","z":-0}}"#
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn callback_memo_handles_nested_remote_instructions() -> Result<()> {
+        let body = format!("{}0{}", "[".repeat(180), "]".repeat(180));
+        let memo = format!(r#"{{"ibc_callback":"owner","orbiter":{{"data":{body}}}}}"#);
+        let hook = local_callback("dest", &memo)?.context("missing callback")?;
+        assert_eq!(
+            hook.remote_memo()?,
+            format!(r#"{{"orbiter":{{"data":{body}}}}}"#)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn remote_memo_removes_only_the_callback_and_orders_forward_fields() -> Result<()> {
-        let local: Callback = serde_json::from_str(r#"{"ibc_callback":"owner"}"#)?;
+        let local =
+            local_callback("dest", r#"{"ibc_callback":"owner"}"#)?.context("local callback")?;
         assert_eq!(local.remote_memo()?, "");
-        let combined: Callback = serde_json::from_str(
+        let combined = local_callback("dest",
             r#"{"ibc_callback":"owner","forward":{"timeout":86400000000000,"receiver":"r","channel":"channel-132","port":"transfer","retries":2}}"#,
-        )?;
+        )?.context("combined callback")?;
         assert_eq!(
             combined.remote_memo()?,
             r#"{"forward":{"channel":"channel-132","port":"transfer","receiver":"r","retries":2,"timeout":86400000000000}}"#
         );
-        assert!(
-            serde_json::from_str::<Callback>(r#"{"ibc_callback":"owner","forward":null}"#).is_err()
-        );
-        assert!(serde_json::from_str::<Callback>(r#"{"ibc_callback":"owner","other":1}"#).is_err());
+        assert!(local_callback("dest", r#"{"ibc_callback":"owner","forward":null}"#).is_err());
+        assert!(local_callback("dest", r#"{"ibc_callback":"owner","other":1}"#).is_err());
         Ok(())
     }
 
@@ -732,6 +768,10 @@ mod tests {
     fn callback_rejects_mixed_protocols_and_invalid_payloads() {
         for memo in [
             r#"{"ibc_callback":"a","forward":{},"orbiter":{}}"#,
+            r#"{"ibc_callback":"a","forward":{"x":1e400,"x":1}}"#,
+            r#"{"ibc_callback":"a","destination_chain":"base","destination_address":"b","payload":[3.5],"fee":{"amount":"1","recipient":"c"},"type":2}"#,
+            r#"{"ibc_callback":"a","destination_chain":"base","destination_address":"b","payload":[3],"fee":{"amount":"1","amount":"c"},"type":2}"#,
+            r#"{"ibc_callback":"a","destination_chain":"base","destination_address":"b","payload":[],"fee":{"amount":"1","recipient":"c","extra":null},"type":2}"#,
             r#"{"ibc_callback":"a","destination_chain":"base","forward":{}}"#,
             r#"{"ibc_callback":"a","destination_chain":"base","destination_address":"b","payload":[256],"fee":{"amount":"1","recipient":"c"},"type":2}"#,
             r#"{"ibc_callback":"a","destination_chain":"base","destination_address":"b","payload":[3],"fee":{"amount":"1","recipient":"c"},"type":1}"#,
