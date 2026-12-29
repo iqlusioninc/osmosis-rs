@@ -6,7 +6,7 @@
 use anyhow::{Context as _, Result, bail, ensure};
 use bech32::{ToBase32 as _, Variant};
 use celestia_proto::ibc::{applications::transfer::v1::MsgTransfer, core::channel::v1::Packet};
-use cosmos_sdk_wasmd::events as keeper;
+use cosmos_sdk_wasmd::{events as keeper, submessage::ChildEvents};
 use cosmwasm_std::{Attribute, Event, Response};
 use osmosis_state::Store;
 
@@ -27,6 +27,7 @@ const MAX_BYTES: usize = 1 << 20;
 pub(super) struct Events {
     active: bool,
     items: Vec<Event>,
+    count: usize,
     attributes: usize,
     bytes: usize,
 }
@@ -40,37 +41,56 @@ pub(super) fn module(name: &str) -> Result<String> {
 }
 
 impl Events {
+    #[cfg(test)]
     pub(super) fn start(&mut self) -> Result<()> {
-        ensure!(!self.active, "nested Wasm replies unsupported");
+        ensure!(!self.active, "reply event capture already started");
         self.active = true;
         Ok(())
     }
 
-    /// Capture a successful self-call for its reply, or continue the
-    /// parent's event collection in an isolated buffer.
-    pub(super) fn child(&self, reply: bool) -> Result<Self> {
-        ensure!(!reply || !self.active, "nested Wasm replies unsupported");
-        Ok(Self {
+    /// A child starts a fresh event list, sharing the space remaining
+    /// in any outer capture. A failed child drops all three counters.
+    pub(super) fn child(&self, reply: bool) -> Self {
+        Self {
             active: reply || self.active,
+            count: self.count,
             attributes: self.attributes,
             bytes: self.bytes,
             items: Vec::new(),
-        })
+        }
     }
 
-    pub(super) fn accept(&mut self, child: Self) -> Result<()> {
-        ensure!(
-            self.items.len() + child.items.len() <= MAX_EVENTS,
-            "too many reply events"
-        );
-        self.items.extend(child.items);
+    fn prepare(self) -> ChildEvents<Event> {
+        ChildEvents::new(
+            self.items,
+            true,
+            |event| (&event.ty, &mut event.attributes),
+            |attr| &attr.key,
+        )
+    }
+
+    /// Publish successful child events before the parent's reply.
+    /// Only nested replies need a second copy of the event list.
+    pub(super) fn commit(&mut self, child: Self, reply: bool) -> Vec<Event> {
+        if !self.active {
+            return child.prepare().into_reply();
+        }
+        self.count = child.count;
         self.attributes = child.attributes;
         self.bytes = child.bytes;
-        Ok(())
+        let events = child.prepare();
+        let result = if reply {
+            events.reply().to_vec()
+        } else {
+            Vec::new()
+        };
+        self.items.extend(events.into_committed());
+        result
     }
 
+    #[cfg(test)]
     pub(super) fn finish(&mut self) -> Vec<Event> {
-        std::mem::take(self).items
+        std::mem::take(self).prepare().into_reply()
     }
 
     fn push<'a>(
@@ -81,7 +101,7 @@ impl Events {
         if !self.active {
             return Ok(());
         }
-        ensure!(self.items.len() < MAX_EVENTS, "too many reply events");
+        ensure!(self.count < MAX_EVENTS, "too many reply events");
         self.charge(ty.len())?;
         let mut event = Event::new(ty);
         for (key, value) in attrs {
@@ -99,7 +119,7 @@ impl Events {
                 value: value.to_owned(),
             });
         }
-        event.attributes.sort_by(|a, b| a.key.cmp(&b.key));
+        self.count += 1;
         self.items.push(event);
         Ok(())
     }
@@ -322,5 +342,34 @@ impl Events {
             _ => bail!("unsupported pool reply"),
         };
         self.swap(hop.pool_id, sender, &input, &output)
+    }
+}
+
+#[cfg(test)]
+mod capture_limits {
+    use super::*;
+
+    #[test]
+    fn nested_calls_share_the_parent_budget_and_failures_release_it() -> Result<()> {
+        let mut parent = Events {
+            active: true,
+            count: MAX_EVENTS - 1,
+            attributes: MAX_ATTRIBUTES - 1,
+            bytes: MAX_BYTES - 3,
+            ..Events::default()
+        };
+        for reply in [false, true] {
+            let mut child = parent.child(reply);
+            assert!(child.push("x", [("a", "bc")]).is_err());
+            let mut child = parent.child(reply);
+            assert!(child.push("x", [("a", "b"), ("", "")]).is_err());
+        }
+        let mut child = parent.child(true);
+        child.push("x", [("a", "b")])?;
+        let reply = parent.commit(child, true);
+        assert_eq!(reply.len(), 1);
+        assert!(parent.child(false).push("", []).is_err());
+        assert_eq!(parent.finish(), reply);
+        Ok(())
     }
 }

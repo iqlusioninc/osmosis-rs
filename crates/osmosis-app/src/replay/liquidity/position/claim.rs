@@ -1,16 +1,14 @@
 //! Spread rewards and uptime incentives share a signer, a bounded list
 //! of positions and an atomic cache. Each claim observes the previous one.
 
-use std::collections::BTreeMap;
-
 use anyhow::{Result, ensure};
 use ctypes::Time;
 use osmosis_state::{Changes, OrderedStore};
 use prost::Message;
 
 use super::{accumulators, balances, decode, owned, tx};
-use crate::fees::Int;
 use crate::replay::{Any, Coin};
+use cosmos_sdk_coins::CoinTotals;
 
 pub(in crate::replay) const SPREAD: &str =
     "/osmosis.concentratedliquidity.v1beta1.MsgCollectSpreadRewards";
@@ -58,25 +56,14 @@ pub(in crate::replay) fn legacy(entry: &Any) -> Result<serde_json::Value> {
     }))
 }
 
-#[derive(Default)]
-struct Totals(BTreeMap<String, Int>);
-
-impl Totals {
-    fn add(&mut self, denom: String, amount: &Int) -> Result<()> {
-        let total = self.0.entry(denom).or_insert_with(Int::zero);
-        *total = total.checked_add(amount)?;
-        Ok(())
-    }
-
-    fn coins(self) -> Vec<Coin> {
-        self.0
-            .into_iter()
-            .map(|(denom, amount)| Coin {
-                denom,
-                amount: amount.marshal(),
-            })
-            .collect()
-    }
+fn coins(totals: CoinTotals) -> Vec<Coin> {
+    totals
+        .into_iter()
+        .map(|(denom, amount)| Coin {
+            denom,
+            amount: amount.marshal(),
+        })
+        .collect()
 }
 
 pub(in crate::replay) fn apply(
@@ -88,8 +75,8 @@ pub(in crate::replay) fn apply(
 ) -> Result<Vec<u8>> {
     let msg = message(entry)?;
     ensure!(msg.sender == signer.sender, "reward claim signer mismatch");
-    let mut collected = Totals::default();
-    let mut forfeited = Totals::default();
+    let mut collected = CoinTotals::default();
+    let mut forfeited = CoinTotals::default();
     let mut pending = Changes::default();
     for id in msg.position_ids {
         let state = pending.overlay(store);
@@ -115,7 +102,7 @@ pub(in crate::replay) fn apply(
                     writes.set(super::STORE, key, pool.encode_to_vec());
                 }
                 for (denom, amount) in result.forfeited {
-                    forfeited.add(denom, &amount)?;
+                    forfeited.add(denom, amount)?;
                 }
                 (pool.incentives_address, result.collected)
             }
@@ -125,14 +112,14 @@ pub(in crate::replay) fn apply(
         for (denom, amount) in rewards {
             super::check_payout(&state, &denom)?;
             balances::transfer(&state, &mut writes, &from, &signer.address, &denom, &amount)?;
-            collected.add(denom, &amount)?;
+            collected.add(denom, amount)?;
         }
         pending.extend(writes);
     }
     changes.extend(pending);
     Ok(Response {
-        collected: collected.coins(),
-        forfeited: forfeited.coins(),
+        collected: coins(collected),
+        forfeited: coins(forfeited),
     }
     .encode_to_vec())
 }
