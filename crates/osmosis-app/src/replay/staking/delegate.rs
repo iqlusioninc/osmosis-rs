@@ -172,10 +172,17 @@ struct Position {
 
 impl Position {
     fn load(store: &impl Store, sender: Owner<'_>, address: &str) -> Result<Self> {
+        Self::lookup(store, sender, address)?.context("missing validator")
+    }
+
+    fn lookup(store: &impl Store, sender: Owner<'_>, address: &str) -> Result<Option<Self>> {
         let op = operator(address)?;
         let field = length_prefixed(&op)?;
         let validator_key = address_key(keys::VALIDATORS, &field);
-        let validator: Validator = decode(&read(store, STORE, &validator_key)?)?;
+        let Some(raw) = store.get(STORE, &validator_key)? else {
+            return Ok(None);
+        };
+        let validator: Validator = decode(&raw)?;
         ensure!(
             validator.operator_address == address,
             "validator address mismatch"
@@ -202,7 +209,7 @@ impl Position {
                 Ok(LegacyDec::unmarshal(old.shares.as_bytes())?)
             })
             .transpose()?;
-        Ok(Self {
+        Ok(Some(Self {
             operator: op,
             validator,
             validator_key,
@@ -210,7 +217,7 @@ impl Position {
             supply,
             held,
             keys,
-        })
+        }))
     }
 
     fn rate(&self) -> ExchangeRate<'_> {
@@ -231,9 +238,8 @@ impl Position {
         self.validator.delegator_shares = rate.shares.as_scaled().to_string();
         changes.set(STORE, self.validator_key, self.validator.encode_to_vec());
         if held.is_zero() {
-            changes.remove(STORE, self.keys.primary);
-            if let Some(index) = self.keys.by_validator {
-                changes.remove(STORE, index);
+            for key in self.keys.into_keys() {
+                changes.remove(STORE, key);
             }
             return;
         }
@@ -242,9 +248,8 @@ impl Position {
             delegator_address: owner.to_owned(),
             shares: held.as_scaled().to_string(),
         };
-        changes.set(STORE, self.keys.primary, delegation.encode_to_vec());
-        if let Some(index) = self.keys.by_validator {
-            changes.set(STORE, index, Vec::new());
+        for (key, value) in self.keys.into_writes(delegation.encode_to_vec()) {
+            changes.set(STORE, key, value);
         }
     }
 

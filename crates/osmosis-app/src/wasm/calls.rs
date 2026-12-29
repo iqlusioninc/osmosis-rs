@@ -51,14 +51,21 @@ impl std::fmt::Display for ContractRejection {
 impl std::error::Error for ContractRejection {}
 
 impl ContractRejection {
-    /// Deterministic execution errors reach the parent unredacted.
-    /// wasmd wraps failures from the reply entry point separately.
-    pub(crate) fn execute_text(&self) -> Option<String> {
-        use cosmos_sdk_wasmd::errors;
-        if self.entry != "execution" {
-            return None;
-        }
-        errors::log(errors::EXECUTE_FAILED, &self.reason)
+    /// A direct execute error retains its deterministic marker. The
+    /// dispatcher wraps a failure from the reply entry point first.
+    pub(crate) fn reply_text(&self) -> Option<String> {
+        use cosmos_sdk_wasmd::{errors, submessage::ReplyError};
+        let error = match self.entry {
+            "execution" => {
+                ReplyError::Deterministic(errors::log(errors::EXECUTE_FAILED, &self.reason)?)
+            }
+            "reply" => ReplyError::Redacted {
+                codespace: errors::CODESPACE,
+                code: errors::EXECUTE_FAILED,
+            },
+            _ => return None,
+        };
+        Some(error.into_text())
     }
 
     pub(crate) fn response(

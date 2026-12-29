@@ -319,19 +319,26 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         depth: usize,
     ) -> Result<Option<cosmwasm_std::Reply>> {
         ensure!(sub.gas_limit.is_none(), "contract gas caps unsupported");
-        if matches!(sub.reply_on, ReplyOn::Always | ReplyOn::Error)
+        use cosmos_sdk_wasmd::submessage::ReplyOn as Policy;
+        let policy = match sub.reply_on {
+            ReplyOn::Always => Policy::Always,
+            ReplyOn::Success => Policy::Success,
+            ReplyOn::Error => Policy::Error,
+            ReplyOn::Never => Policy::Never,
+        };
+        if policy.on_error()
             && matches!(
                 &sub.msg,
                 CosmosMsg::Wasm(cosmwasm_std::WasmMsg::Execute { .. })
             )
         {
-            return self.recoverable_execute(contract, sub, depth + 1);
+            return self.recoverable_execute(contract, sub, depth + 1, policy);
         }
-        let wants_reply = matches!(sub.reply_on, ReplyOn::Success | ReplyOn::Always);
+        let wants_reply = policy.on_success();
         // A failed child may be handled by the parent. Never turn
         // it into a transaction receipt until the reply is modeled.
         let child_error = |error: anyhow::Error| {
-            if matches!(sub.reply_on, ReplyOn::Always | ReplyOn::Error) {
+            if policy.on_error() {
                 anyhow::anyhow!("contract error replies unsupported ({error:#})")
             } else {
                 error

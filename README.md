@@ -1088,7 +1088,8 @@ to 64 messages in total and nest contract calls eight levels deep.
 
 For Wasm execution submessages with an error reply, a failed child loses
 its writes, swap records and events. The parent receives the deterministic
-execution error with the original ID and payload. The message budget
+execution error with the original ID and payload. A failed reply wrapped
+by the dispatcher exposes only its codespace and code. The message budget
 still counts the failed calls. At 79,265,504 the incoming hook's swap
 missed its minimum. Its reply sent the funds to the recovery address.
 Replay matched the successful receipt and the application hash after 33
