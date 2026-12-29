@@ -793,8 +793,9 @@ price errors can terminate a direct contract call or an authorized
 execution, including after successful messages in the same transaction. If the parent requested an error callback,
 replay stops. VM errors also stop replay.
 
-For direct and authorized contract calls, a nonempty execution or reply
-error returned by the contract becomes the shared wasmd execution error.
+For direct and authorized contract calls, an unhandled nonempty execution
+or reply error returned by the contract becomes the shared wasmd execution
+error.
 Replay discards the message writes, keeps ante changes and leaves gas
 usage unspecified. An empty response or a local execution error stops
 replay. A failed smart-account transaction still requires a supported
@@ -1084,6 +1085,15 @@ can carry up to 1,024 events, 8,192 attributes and 1 MiB of event text.
 Follow-up messages from a reply run before the next sibling. The last
 reply with data replaces the earlier result. A dispatch can schedule up
 to 64 messages in total and nest contract calls eight levels deep.
+
+For Wasm execution submessages with an error reply, a failed child loses
+its writes, swap records and events. The parent receives the deterministic
+execution error with the original ID and payload. The message budget
+still counts the failed calls. At 79,265,504 the incoming hook's swap
+missed its minimum. Its reply sent the funds to the recovery address.
+Replay matched the successful receipt and the application hash after 33
+writes. Unsupported errors and host failures still stop replay.
+
 The three swaps and Axelar transfer at 79,257,821 use successive
 self-calls and replies. Replay executed the stored contract and matched
 the receipt and all 70 writes against the next signed header.

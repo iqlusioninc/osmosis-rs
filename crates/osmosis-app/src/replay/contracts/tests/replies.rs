@@ -25,7 +25,11 @@ fn contract(dir: &std::path::Path) -> Result<Changes> {
         "(memory (export",
         r#"(import "env" "db_write" (func $write (param i32 i32)))
         (func (export "execute") (param i32 i32 i32) (result i32)
-            (call $read (i32.const 16)))
+            ;; Read the current response before optionally storing the next
+            ;; one. Plain {} calls continue to return the same response.
+            (call $read (i32.const 16))
+            (if (i32.gt_u (i32.load offset=8 (local.get 2)) (i32.const 2))
+                (then (call $write (i32.const 16) (local.get 2)))))
         (func (export "reply") (param i32 i32) (result i32)
             (i32.store8 (i32.const 64) (i32.const 114))
             (call $write (i32.const 16) (local.get 1))
@@ -95,5 +99,127 @@ fn serial_reply_chain_preserves_order_data_and_the_message_budget() -> Result<()
     dispatch.remaining = 1;
     let exhausted = dispatch.respond(ADAPTER, Changes::default(), response, 0);
     assert!(exhausted.is_err_and(|e| e.to_string().contains("too many contract messages")));
+    Ok(())
+}
+
+// A child changes its own storage, then sends a second call which returns
+// a contract error. The parent should see the original store and the Go
+// deterministic error string. Both calls still cost dispatch budget.
+#[test]
+fn handled_child_rejection_discards_the_entire_child_branch() -> Result<()> {
+    use cosmwasm_std::{Reply, ReplyOn, SubMsgResult};
+    for mode in [ReplyOn::Always, ReplyOn::Error] {
+        let header = Header {
+            chain_id: "osmosis-1".into(),
+            height: 79_265_504,
+            time: ctypes::Time::from_unix(1_798_391_000, 0),
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir()?;
+        let mut vm = Runtime::new(dir.path(), &header)?;
+        let parent = Parent(vec![]);
+        let mut initial = contract(dir.path())?;
+        let mut key = wasmd::storage_prefix(&balances::address(ADAPTER)?);
+        key.push(b'k');
+        let mut logged = wasmd::storage_prefix(&balances::address(ADAPTER)?);
+        logged.push(b'r');
+        let outer: Response =
+            Response::new()
+                .add_attribute("side", "child")
+                .add_message(WasmMsg::Execute {
+                    contract_addr: ADAPTER.into(),
+                    msg: Binary::from(b"{}"),
+                    funds: vec![],
+                });
+        let original = serde_json::to_vec(&ContractResult::Ok(outer))?;
+        initial.set("wasm", key.clone(), original.clone());
+        let state = initial.overlay(&parent);
+        let mut changes = Changes::default();
+        let mut touched = swaps::Activity::default();
+        let mut dispatch = Dispatch::new(&state, &mut changes, &mut vm, 0, &header, &mut touched);
+        let mut sub = SubMsg::reply_on_error(
+            WasmMsg::Execute {
+                contract_addr: ADAPTER.into(),
+                msg: Binary::from(br#"{"error":"insufficient output"}"#),
+                funds: vec![],
+            },
+            9,
+        )
+        .with_payload(Binary::from(b"keep me"));
+        // Error-only calls may run while the outer call collects events.
+        // Its reply survives but the failed child's attribute must not.
+        let collecting = mode == ReplyOn::Error;
+        if collecting {
+            dispatch.events.start()?;
+        }
+        sub.reply_on = mode;
+        let mut before = Changes::default();
+        before.set("wasm", vec![77], vec![1]);
+        let result = dispatch.respond(ADAPTER, before, Response::new().add_submessage(sub), 0)?;
+        assert_eq!(result.as_deref(), Some(&b"last"[..]));
+        assert_eq!(dispatch.remaining, MAX_MESSAGES - 2);
+        let after = dispatch.changes.overlay(&state);
+        assert_eq!(read(&after, "wasm", &key)?, original);
+        assert_eq!(read(&after, "wasm", &[77])?, vec![1]);
+        let reply: Reply = serde_json::from_slice(&read(&after, "wasm", &logged)?)?;
+        assert_eq!(reply.id, 9);
+        assert_eq!(reply.payload.as_slice(), b"keep me");
+        assert_eq!(reply.gas_used, 0);
+        assert_eq!(
+            reply.result,
+            SubMsgResult::Err("insufficient output: execute wasm contract failed".into())
+        );
+        assert_eq!(dispatch.changes.iter().count(), 2);
+        if collecting {
+            let events = dispatch.events.finish();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].ty, "reply");
+        } else {
+            dispatch.events.start()?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn error_only_success_commits_and_host_errors_do_not_trigger_a_reply() -> Result<()> {
+    use cosmwasm_std::ReplyOn;
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 79_265_504,
+        time: ctypes::Time::from_unix(1_798_391_000, 0),
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir()?;
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let parent = Parent(vec![]);
+    let initial = contract(dir.path())?;
+    let state = initial.overlay(&parent);
+    let mut changes = Changes::default();
+    let mut touched = swaps::Activity::default();
+    let mut dispatch = Dispatch::new(&state, &mut changes, &mut vm, 0, &header, &mut touched);
+    let sub = |message: &'static [u8]| {
+        let mut sub = SubMsg::new(WasmMsg::Execute {
+            contract_addr: ADAPTER.into(),
+            msg: Binary::from(message),
+            funds: vec![],
+        });
+        sub.id = 9;
+        sub.reply_on = ReplyOn::Error;
+        sub
+    };
+    let invalid = dispatch.dispatch_child(ADAPTER, sub(b"invalid"), 0);
+    assert!(invalid.is_err_and(|e| e.to_string().contains("invalid contract JSON")));
+    assert_eq!(dispatch.changes.iter().count(), 0);
+    let updated = br#"{"error":"later"}"#;
+    let next = dispatch.dispatch_child(ADAPTER, sub(updated), 0)?;
+    assert!(next.is_none());
+    let mut key = wasmd::storage_prefix(&balances::address(ADAPTER)?);
+    key.push(b'k');
+    assert_eq!(
+        read(&dispatch.changes.overlay(&state), "wasm", &key)?,
+        updated
+    );
+    assert_eq!(dispatch.changes.iter().count(), 1);
     Ok(())
 }
