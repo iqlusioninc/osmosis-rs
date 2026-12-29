@@ -31,12 +31,17 @@ struct Withdrawal {
 }
 
 impl Withdrawal {
-    fn load(store: &impl Store, sender: &tx::Authenticated, position: &Position) -> Result<Self> {
+    fn load(
+        store: &impl Store,
+        sender: &tx::Authenticated,
+        position: &Position,
+        limit: Option<u32>,
+    ) -> Result<Self> {
         let owner = length_prefixed(&sender.address)?;
         let op = length_prefixed(&position.operator)?;
         let keys = keys::unbonding_keys(&owner, &op);
         let validator = &position.validator.operator_address;
-        let record = if let Some(bytes) = store.get(STORE, &keys.primary)? {
+        let previous = if let Some(bytes) = store.get(STORE, &keys.primary)? {
             ensure!(bytes.len() <= MAX_BYTES, "unbonding record too large");
             let existing: UnbondingDelegation = decode(&bytes)?;
             ensure!(
@@ -44,14 +49,29 @@ impl Withdrawal {
                     && existing.validator_address == *validator,
                 "unbonding address mismatch"
             );
-            existing
+            Some(existing)
         } else {
-            UnbondingDelegation {
-                delegator_address: sender.sender.clone(),
-                validator_address: validator.clone(),
-                entries: Vec::new(),
-            }
+            None
         };
+        // Apply the keeper limit even to merging withdrawals. A cancellation
+        // may reduce an existing record at the limit.
+        if let Some(max_entries) = limit {
+            let count = previous.as_ref().map(|record| record.entries.len());
+            ensure!(
+                !keys::has_max_unbonding_entries(crate::SDK_VERSION, count, || Ok::<
+                    _,
+                    anyhow::Error,
+                >(
+                    max_entries
+                ))?,
+                "too many unbondings"
+            );
+        }
+        let record = previous.unwrap_or_else(|| UnbondingDelegation {
+            delegator_address: sender.sender.clone(),
+            validator_address: validator.clone(),
+            entries: Vec::new(),
+        });
         Ok(Self { keys, record })
     }
 
@@ -157,13 +177,7 @@ pub(in crate::replay) fn undelegate(
     let (value, params) = request(store, sender.into(), &msg.delegator_address, msg.amount)?;
     let source = Position::load(store, sender.into(), &msg.validator_address)?;
     let bonded = source.status()? == BondStatus::Bonded;
-    let withdrawal = Withdrawal::load(store, sender, &source)?;
-    // The limit applies even when the new amount could merge. A cancellation
-    // can reduce an existing entry at the limit.
-    ensure!(
-        withdrawal.record.entries.len() < usize::try_from(params.max_entries)?,
-        "too many unbondings"
-    );
+    let withdrawal = Withdrawal::load(store, sender, &source, Some(params.max_entries))?;
     let end = completion(header.time, &params)?;
     let mut staged = Changes::default();
     let payout = source.redeem(store, &mut staged, header.height, sender, &value)?;
@@ -206,7 +220,7 @@ pub(in crate::replay) fn cancel(
         !position.validator.jailed,
         "cannot cancel with a jailed validator"
     );
-    let mut withdrawal = Withdrawal::load(store, sender, &position)?;
+    let mut withdrawal = Withdrawal::load(store, sender, &position, None)?;
     let entries = &mut withdrawal.record.entries;
     let amounts = entries
         .iter()
