@@ -31,7 +31,7 @@ pub(super) struct Events {
     bytes: usize,
 }
 
-fn module(name: &str) -> Result<String> {
+pub(super) fn module(name: &str) -> Result<String> {
     Ok(bech32::encode(
         "osmo",
         bank::module(name).to_base32(),

@@ -3,6 +3,7 @@
 
 mod authz;
 mod child;
+mod community;
 mod events;
 mod exact_in;
 mod exact_out;
@@ -315,10 +316,16 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
     fn dispatch_child(
         &mut self,
         contract: &str,
-        sub: cosmwasm_std::SubMsg,
+        mut sub: cosmwasm_std::SubMsg,
         depth: usize,
     ) -> Result<Option<cosmwasm_std::Reply>> {
         ensure!(sub.gas_limit.is_none(), "contract gas caps unsupported");
+        if let CosmosMsg::Distribution(cosmwasm_std::DistributionMsg::FundCommunityPool {
+            amount,
+        }) = sub.msg
+        {
+            sub.msg = community::encode(contract, amount)?;
+        }
         use cosmos_sdk_wasmd::submessage::ReplyOn as Policy;
         let policy = match sub.reply_on {
             ReplyOn::Always => Policy::Always,
@@ -448,6 +455,11 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         bytes: &[u8],
         depth: usize,
     ) -> Result<Vec<u8>> {
+        if url == super::rewards::community::FUND {
+            let msg = decode(bytes)?;
+            self.fund_community_pool(sender, &msg)?;
+            return Ok(Vec::new());
+        }
         if url == send::MSG_SEND {
             // wasmd's SDK handler requires the emitting contract to be the
             // only signer. Do not trust the from_address inside the envelope.

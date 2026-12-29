@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod commission_tests;
+pub(super) mod community;
 pub(super) mod withdraw;
 
 use anyhow::{Context as _, Result, ensure};

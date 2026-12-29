@@ -86,18 +86,22 @@ pub(super) fn apply(
 
 impl Send {
     pub(super) fn payment(&self) -> Result<Vec<(&str, cosmos_sdk_math::Int)>> {
-        ensure!(!self.coins.is_empty(), "empty bank send");
-        let mut payment = Vec::new();
-        let mut previous = "";
-        for coin in &self.coins {
-            crate::fees::validate_next(previous, &coin.denom)?;
-            let value = amount(&coin.amount)?;
-            ensure!(value.is_positive(), "nonpositive send amount");
-            payment.push((coin.denom.as_str(), value));
-            previous = &coin.denom;
-        }
-        Ok(payment)
+        payment(&self.coins)
     }
+}
+
+pub(super) fn payment(coins: &[Coin]) -> Result<Vec<(&str, cosmos_sdk_math::Int)>> {
+    ensure!(!coins.is_empty(), "empty bank send");
+    let mut payment = Vec::new();
+    let mut previous = "";
+    for coin in coins {
+        crate::fees::validate_next(previous, &coin.denom)?;
+        let value = amount(&coin.amount)?;
+        ensure!(value.is_positive(), "nonpositive send amount");
+        payment.push((coin.denom.as_str(), value));
+        previous = &coin.denom;
+    }
+    Ok(payment)
 }
 
 /// Apply the bank policy once the caller has established the sender's authority.
