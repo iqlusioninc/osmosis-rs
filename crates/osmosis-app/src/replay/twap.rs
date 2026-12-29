@@ -170,8 +170,24 @@ impl Pair {
             (1..=96).contains(&raw.len()) && raw.bytes().all(|d| d.is_ascii_digit()),
             "invalid CL price"
         );
+        // v33 Pool.SpotPrice truncates to SDK precision before the
+        // keeper checks [10^-12, 10^38]. TWAP replaces only the failed
+        // direction with zero, retaining the other spot and its accrual.
         let (first, second) = spots(&raw.parse()?)?;
-        Self::new(pool.id, &pool.token0, &pool.token1, first, second, false)
+        let min = BigUint::from(1_000_000u64);
+        let max = &*DEC * 10u128.pow(38);
+        let bounded = |price: LegacyDec| {
+            let scaled = price.as_scaled().magnitude();
+            if scaled < &min || scaled > &max {
+                LegacyDec::zero()
+            } else {
+                price
+            }
+        };
+        let first = bounded(first);
+        let second = bounded(second);
+        let error = first.is_zero() || second.is_zero();
+        Self::new(pool.id, &pool.token0, &pool.token1, first, second, error)
     }
 
     fn osmo_spot(&self, denom: &str) -> Result<LegacyDec> {
@@ -287,6 +303,48 @@ mod stableswap;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concentrated_bounds_apply_per_direction_after_sdk_truncation() -> Result<()> {
+        let pair = |sqrt: BigUint| {
+            Pair::concentrated(&Concentrated {
+                id: 1,
+                token0: "a".into(),
+                token1: "b".into(),
+                current_sqrt_price: sqrt.to_string(),
+                ..Default::default()
+            })
+        };
+        let million = 1_000_000u64;
+        let floor = &*BIG / million;
+        let at = pair(floor.clone())?;
+        assert!(!at.price_error);
+        assert_eq!(at.price1.marshal(), b"1000000");
+        // Squaring rounds at 36 places before truncating to 18.
+        assert!(!pair(&floor - 1u8)?.price_error);
+        let below = pair(floor - million)?;
+        assert!(below.price_error);
+        assert!(below.price1.is_zero());
+        assert!(below.price0.is_positive());
+        let inverse = pair(&*BIG * (million + 1))?;
+        assert!(inverse.price_error);
+        assert!(inverse.price0.is_zero());
+        assert!(inverse.price1.is_positive());
+        let ceiling = &*BIG * 10u64.pow(19);
+        let at = pair(ceiling.clone())?;
+        assert!(at.price_error);
+        assert!(at.price0.is_zero());
+        assert_eq!(
+            at.price1.marshal(),
+            format!("1{}", "0".repeat(56)).as_bytes()
+        );
+        // One BigDec unit above the sqrt boundary survives the truncation.
+        let above = pair(ceiling + 1u8)?;
+        assert!(above.price_error);
+        assert!(above.price0.is_zero());
+        assert!(above.price1.is_zero());
+        Ok(())
+    }
 
     #[test]
     fn osmomath_logarithm_and_spot_price() -> Result<()> {

@@ -1112,14 +1112,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,269,001. The 3,205 transactions and block handlers produced
-208,229 writes across 14,000 consecutive blocks. Each commit matched the
+reached 79,270,001. The 3,362 transactions and block handlers produced
+219,190 writes across 15,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,269,001 all 39 reopened store roots matched proofs from a
-second archive. The last check used `--rpc-interval-ms 3300` with
+through 79,270,001 all 39 reopened store roots matched proofs from a
+second archive. The last check used `--rpc-interval-ms 3000` with
 `https://rpc.lavenderfive.com/osmosis`. The final app hash was
-`360AE9511EEC39F33FCBCA0FF022E756F664C9633A88285730C65F19D9DC0E7F`.
+`FB970B0AF51F7A7AB6F5942EE80E061FDA6414E9C9DB132D4DB4E8098C236069`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -1135,7 +1135,11 @@ for profitable first probes, compares profits in uosmo and checks the fee
 exemption before using the protocol module account. It mints the principal,
 executes the selected route and burns the principal again. User and
 protocol swaps share the same settlement code. TWAP uses each pool's
-final price at the end of the block.
+final price at the end of the block. For concentrated pools the v33 keeper
+checks each direction separately after truncating the price to 18 places.
+At 79,269,773 pools 2229 and 2230 each had one price below the minimum.
+TWAP records zero for that direction, advances the error time and retains
+the reverse price. Volume tracking skips an unavailable quote.
 
 At 79,255,169 a contract receives a voucher, swaps it in CosmWasm pool
 1878 and concentrated pool 1948, then sends the result back over IBC.
