@@ -19,17 +19,17 @@ const MAX_OPERATIONS: usize = 32_768;
 const MAX_HOST_BYTES: usize = 32 << 20;
 const MAX_CURSORS: usize = 1024;
 
-// The storage charge alone can exceed the transaction budget. Keep
+// A transfer can run out of SDK gas before, during or after sudo. Keep
 // this separate from VM traps, missing proofs and local replay limits.
 #[derive(Debug)]
-pub(crate) struct StorageOutOfGas;
+pub(crate) struct TransferOutOfGas;
 
-impl std::fmt::Display for StorageOutOfGas {
+impl std::fmt::Display for TransferOutOfGas {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SDK gas exhausted in contract storage")
+        f.write_str("SDK gas exhausted during a transfer")
     }
 }
-impl std::error::Error for StorageOutOfGas {}
+impl std::error::Error for TransferOutOfGas {}
 
 fn charge_storage(gas: &mut TransactionGas, charge: StoreCharge) -> Result<()> {
     storage_result(gas.consume_store(charge))
@@ -38,7 +38,7 @@ fn charge_storage(gas: &mut TransactionGas, charge: StoreCharge) -> Result<()> {
 fn storage_result(result: Result<(), ChargeError>) -> Result<()> {
     match result {
         Ok(()) => Ok(()),
-        Err(ChargeError::OutOfGas { .. }) => Err(StorageOutOfGas.into()),
+        Err(ChargeError::OutOfGas { .. }) => Err(TransferOutOfGas.into()),
         Err(ChargeError::Overflow) => bail!("contract storage charge overflow"),
     }
 }

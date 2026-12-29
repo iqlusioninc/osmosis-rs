@@ -46,7 +46,7 @@ impl std::fmt::Display for UnpaidAttachedFunds {
 /// converts a rejection to its own error acknowledgement. A direct
 /// execution instead returns the originating module's code.
 pub(super) fn rejection_code(error: &anyhow::Error) -> Option<u32> {
-    if error.is::<crate::wasm::StorageOutOfGas>() {
+    if error.is::<crate::wasm::TransferOutOfGas>() {
         Some(11)
     } else if error.is::<super::ibc::alias::OutboundDisabled>() {
         Some(1)

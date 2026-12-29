@@ -1030,12 +1030,15 @@ handler, the voucher burn including the temporary module balance,
 discounted contract setup and reads and writes under the full contract
 storage prefix. The Stargate supply query reads the pending total
 and signed offset on a separate meter. The parent pays for both
-lookups even when the offset is absent. These charges give a lower
-bound. When they exceed the transaction limit, replay keeps the ante
-writes and discards the message writes. At 79,270,125 this reproduced
-code 11 and the next header's app hash. VM instructions and other
-queries are outside the bound, so replay leaves the exact gas used
-unchecked on this path.
+lookups even when the offset is absent. Replay then charges internal
+VM execution and the raw response bytes. External host gas stays out
+of that final charge. If the transaction runs out of gas, replay keeps
+the ante writes and discards the message writes. At 79,270,125 this
+reproduced code 11 and the next header's app hash.
+
+This is a lower bound. It assumes discounted setup and omits other
+query types, iterator costs and later transfer processing. Replay
+leaves the exact gas used unchecked on this path.
 
 Local replay rebuilds the transfer capability index on first use. It
 visits up to 262,144 owner records and decodes up to 64 MiB in total,

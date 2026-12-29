@@ -758,7 +758,7 @@ fn contract_storage_counts_prefixed_keys_and_stops_at_the_first_overrun() -> Res
         host.get(b"k")
             .err()
             .context("expected read failure")?
-            .is::<StorageOutOfGas>()
+            .is::<TransferOutOfGas>()
     );
 
     let mut host = Host::new(&state, &addr, true);
@@ -767,7 +767,7 @@ fn contract_storage_counts_prefixed_keys_and_stops_at_the_first_overrun() -> Res
         host.set(b"k", Some(vec![1]))
             .err()
             .context("expected write failure")?
-            .is::<StorageOutOfGas>()
+            .is::<TransferOutOfGas>()
     );
     assert_eq!(host.changes.iter().count(), 0);
     Ok(())

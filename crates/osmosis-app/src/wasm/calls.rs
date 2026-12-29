@@ -7,7 +7,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use cosmos_sdk_wasmd::ModuleCache;
+use cosmos_sdk_wasmd::{ModuleCache, runtime};
 use cosmwasm_std::{
     Addr, BlockInfo, ContractInfo, ContractResult, Env, MessageInfo, Response, Timestamp,
     TransactionInfo,
@@ -161,6 +161,30 @@ enum Access {
     Write(Option<TransactionGas>),
 }
 
+// The keeper charges VM instructions and deserialization after host
+// calls. External gas is already charged by the storage and query adapters.
+fn settle(
+    meter: &mut TransactionGas,
+    vm_limit: u64,
+    internal: u64,
+    response_bytes: u64,
+) -> Result<()> {
+    let total = runtime::response_gas(vm_limit, internal, response_bytes);
+    let usage = runtime::charge(total.unwrap_or(internal), meter.remaining());
+    match meter.consume(usage.sdk_gas, runtime::CONTRACT) {
+        Ok(()) if !usage.at_limit => (),
+        Ok(()) | Err(cosmos_sdk_gas::ChargeError::OutOfGas { .. }) => {
+            return Err(super::TransferOutOfGas.into());
+        }
+        Err(cosmos_sdk_gas::ChargeError::Overflow) => bail!("Wasm runtime gas overflow"),
+    }
+    ensure!(
+        total.is_some(),
+        "insufficient VM gas to decode the response"
+    );
+    Ok(())
+}
+
 impl<'a> Runtime<'a> {
     pub(crate) fn new(dir: &'a Path, header: &Header) -> Result<Self> {
         Ok(Self::at_block(
@@ -199,7 +223,7 @@ impl<'a> Runtime<'a> {
         contract: &str,
         access: Access,
         index: Option<u32>,
-        call: impl FnOnce(&mut ContractInstance) -> Result<T> + Send,
+        call: impl FnOnce(&mut ContractInstance) -> Result<(T, u64)> + Send,
     ) -> Result<(Changes, T)> {
         let limit = self.budget.reserve(index)?;
         let addr = address(contract)?;
@@ -213,6 +237,15 @@ impl<'a> Runtime<'a> {
             Access::Write(meter) => (true, 0, meter),
         };
         let mut host = Host::new(store, &addr, writable);
+        // Reserve local VM capacity independently. Only the direct
+        // voucher-return adapter supplies a transaction meter.
+        let vm_limit = meter
+            .as_ref()
+            .map(|gas| {
+                runtime::budget(super::bridge::HOST.version, gas.limit(), gas.consumed())
+                    .map_err(|e| anyhow!("Wasm gas conversion: {e:?}"))
+            })
+            .transpose()?;
         host.storage_meter = meter;
         host.time = Some(self.block.time);
         host.height = Some(self.block.height);
@@ -224,23 +257,36 @@ impl<'a> Runtime<'a> {
         host.smart = Some(&mut nested);
         // A VM error stops replay. A contract-level rejection is still a
         // completed call and must pay for the work it actually performed.
-        let (result, left) = run(&mut host, compiled.as_ref().clone(), limit, |instance| {
+        let (result, report) = run(&mut host, compiled.as_ref().clone(), limit, |instance| {
             let result = call(instance);
-            Ok((result, instance.get_gas_left()))
+            Ok((result, instance.create_gas_report()))
         })
         .with_context(|| format!("calling {contract}"))?;
         // The call and all nested queries have released this module.
         drop(compiled);
-        let changes = host.changes;
-        let failed = host.failed;
-        self.budget.refund(limit, left)?;
-        if let Some(error) = failed {
-            return Err(error).with_context(|| format!("calling {contract}"));
-        }
-        Ok((
+        let Host {
+            failed,
             changes,
-            result.with_context(|| format!("calling {contract}"))?,
-        ))
+            mut storage_meter,
+            ..
+        } = host;
+        self.budget.refund(limit, report.remaining)?;
+        let outcome = (|| {
+            if let Some(error) = failed {
+                if error.is::<super::TransferOutOfGas>()
+                    && let (Some(meter), Some(budget)) = (&mut storage_meter, vm_limit)
+                {
+                    settle(meter, budget, report.used_internally, 0)?;
+                }
+                return Err(error);
+            }
+            let (value, bytes) = result?;
+            if let (Some(meter), Some(budget)) = (&mut storage_meter, vm_limit) {
+                settle(meter, budget, report.used_internally, bytes)?;
+            }
+            Ok((changes, value))
+        })();
+        outcome.with_context(|| format!("calling {contract}"))
     }
 
     // EndBlock has no transaction counter.
@@ -275,7 +321,7 @@ impl<'a> Runtime<'a> {
             |instance| match call_query(instance, &env, msg)
                 .map_err(|e| anyhow!("VM query: {e}"))?
             {
-                ContractResult::Ok(data) => Ok(data.to_vec()),
+                ContractResult::Ok(data) => Ok((data.to_vec(), 0)),
                 ContractResult::Err(msg) => bail!("contract query failed: {msg}"),
             },
         )?;
@@ -335,16 +381,27 @@ impl<'a> Runtime<'a> {
             "invalid contract message length"
         );
         let env = self.env(contract, Some(index));
+        let metered = gas.is_some();
         self.invoke(
             store,
             contract,
             Access::Write(gas),
             Some(index),
             |instance| {
+                if metered {
+                    ensure!(info.is_none(), "expected rate limiter sudo");
+                    // Match call_sudo, including its 256 KiB decode limit,
+                    // but count the original bytes before decoding JSON.
+                    let env = cosmwasm_vm::to_vec(&env)?;
+                    let raw = cosmwasm_vm::call_sudo_raw(instance, &env, msg)?;
+                    let value = cosmwasm_vm::from_slice(&raw, 256 * 1024)?;
+                    return Ok((value, u64::try_from(raw.len())?));
+                }
                 match info {
                     Some(info) => call_execute(instance, &env, &info, msg),
                     None => call_sudo(instance, &env, msg),
                 }
+                .map(|result| (result, 0))
                 .map_err(|e| anyhow!("contract VM: {e}"))
             },
         )
@@ -367,7 +424,9 @@ impl<'a> Runtime<'a> {
             Access::Write(None),
             Some(index),
             |instance| {
-                cosmwasm_vm::call_reply(instance, &env, msg).map_err(|e| anyhow!("VM reply: {e}"))
+                cosmwasm_vm::call_reply(instance, &env, msg)
+                    .map(|result| (result, 0))
+                    .map_err(|e| anyhow!("VM reply: {e}"))
             },
         )?;
         Ok((changes, ContractRejection::response("reply", result)?))
@@ -454,5 +513,50 @@ mod tests {
         assert!(budget.refund(7, 8).is_err());
         assert!(budget.reserve(None).is_err());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod settlement {
+    use super::*;
+    use cosmos_sdk_wasmd::GAS_MULTIPLIER as M;
+
+    #[test]
+    fn response_gas_follows_internal_usage_and_respects_exact_exhaustion() -> Result<()> {
+        let mut meter = TransactionGas::new(10);
+        assert_eq!(meter.consume(4, "storage"), Ok(()));
+        settle(&mut meter, 10 * M, 2 * M - 1, 3)?;
+        assert_eq!(meter.consumed(), 8);
+
+        let mut meter = TransactionGas::new(10);
+        assert_eq!(meter.consume(6, "storage"), Ok(()));
+        assert!(
+            settle(&mut meter, 10 * M, 2 * M - 1, 3)
+                .is_err_and(|e| e.is::<super::super::TransferOutOfGas>())
+        );
+        assert_eq!(meter.consumed(), 10);
+        Ok(())
+    }
+
+    #[test]
+    fn a_storage_failure_still_pays_the_internal_runtime_charge() {
+        // The retained 79,270,125 VM report. The keeper truncates the
+        // fractional SDK unit after settling the host writes.
+        let mut meter = TransactionGas::new(176_171);
+        assert_eq!(meter.consume(138_609, "setup"), Ok(()));
+        assert!(meter.consume(41_340, "WritePerByte").is_err());
+        assert!(
+            settle(&mut meter, 54_889 * M, 193_585_485, 0)
+                .is_err_and(|e| e.is::<super::super::TransferOutOfGas>())
+        );
+        assert_eq!(meter.consumed(), 181_331);
+    }
+
+    #[test]
+    fn insufficient_deserialization_budget_does_not_prove_transaction_exhaustion() {
+        let mut meter = TransactionGas::new(10);
+        let result = settle(&mut meter, 10 * M, 5 * M + 1, 5);
+        assert!(result.is_err_and(|e| !e.is::<super::super::TransferOutOfGas>()));
+        assert_eq!(meter.consumed(), 5);
     }
 }
