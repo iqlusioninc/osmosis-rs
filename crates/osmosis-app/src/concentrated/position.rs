@@ -26,9 +26,19 @@ fn quotient(value: BigUint, difference: BigUint) -> Result<BigUint> {
 }
 
 impl Range {
-    pub(crate) fn active(pool: &Concentrated, lo: i64, hi: i64) -> Result<Self> {
+    pub(crate) fn for_deposit(pool: &Concentrated, lo: i64, hi: i64) -> Result<Self> {
         let range = Self::for_exit(pool, lo, hi)?;
-        range.check_deposit()?;
+        // Go sizes the deposit by price, but selects the coins to
+        // transfer by tick. Only clamp when the two agree.
+        if !(lo..hi).contains(&pool.current_tick) {
+            let current = unsigned(&pool.current_sqrt_price, "sqrt price")?;
+            ensure!(!current.is_zero(), "pool has no price");
+            if pool.current_tick < lo {
+                ensure!(current <= range.lower, "price above lower tick");
+            } else {
+                ensure!(current >= range.upper, "price below upper tick");
+            }
+        }
         Ok(range)
     }
 
@@ -79,30 +89,30 @@ impl Range {
         Ok([whole(first / &*BIG)?, whole(second / &*BIG)?])
     }
 
-    fn check_deposit(&self) -> Result<()> {
-        ensure!(
-            self.lower < self.price && self.price < self.upper,
-            "deposit needs an interior price"
-        );
-        Ok(())
-    }
-
     pub(crate) fn deposit(&self, desired: &[Int; 2]) -> Result<(LegacyDec, [Int; 2])> {
-        self.check_deposit()?;
-        ensure!(
-            desired.iter().all(Int::is_positive),
-            "in-range deposit needs both tokens"
-        );
-        let product = Precision::Double.round_unsigned(&(&self.price * &self.upper));
-        let from_first = quotient(
-            desired[0].as_bigint().magnitude() * product,
-            &self.upper - &self.price,
-        )?;
-        let from_second = quotient(
-            desired[1].as_bigint().magnitude() * &*BIG,
-            &self.price - &self.lower,
-        )?;
-        let liquidity = from_first.min(from_second);
+        ensure!(!desired.iter().any(Int::is_negative), "negative deposit");
+        // GetLiquidityFromAmounts picks just one formula at either
+        // endpoint. Evaluating the other one would divide by zero.
+        let first = || {
+            let product = Precision::Double.round_unsigned(&(&self.price * &self.upper));
+            quotient(
+                desired[0].as_bigint().magnitude() * product,
+                &self.upper - &self.price,
+            )
+        };
+        let second = || {
+            quotient(
+                desired[1].as_bigint().magnitude() * &*BIG,
+                &self.price - &self.lower,
+            )
+        };
+        let liquidity = if self.price == self.lower {
+            first()?
+        } else if self.price == self.upper {
+            second()?
+        } else {
+            first()?.min(second()?)
+        };
         ensure!(!liquidity.is_zero(), "zero deposit liquidity");
         let (first, _) = math::deltas(Direction::Decreasing, &self.price, &self.upper, &liquidity);
         let (second, _) = math::deltas(Direction::Increasing, &self.lower, &self.price, &liquidity);
@@ -128,7 +138,7 @@ mod tests {
             tick_spacing: 100,
             ..Default::default()
         };
-        let range = Range::active(&pool, -67_588_400, -60_336_100)?;
+        let range = Range::for_deposit(&pool, -67_588_400, -60_336_100)?;
         let desired = [5_402_844_348_461_419, 500_740_198].map(Int::from_u64);
         let (liquidity, paid) = range.deposit(&desired)?;
         assert_eq!(liquidity.marshal(), b"4386745517620350557585588745221");
@@ -145,7 +155,7 @@ mod tests {
             tick_spacing: 100,
             ..Default::default()
         };
-        let active = Range::active(&pool, -13_385_500, -12_379_300)?;
+        let active = Range::for_deposit(&pool, -13_385_500, -12_379_300)?;
         let old = LegacyDec::unmarshal(b"3612168796549168337304469727")?;
         assert_eq!(
             active.withdraw(&old)?,
@@ -158,9 +168,9 @@ mod tests {
         assert_eq!(limited[0], Int::from_u64(1_000));
         assert!(limited[1] < Int::from_u64(1_000));
         assert!(active.deposit(&[1, 0].map(Int::from_u64)).is_err());
-        assert!(Range::active(&pool, -13_385_501, -12_379_300).is_err());
+        assert!(Range::for_deposit(&pool, -13_385_501, -12_379_300).is_err());
         pool.current_tick = -12_379_300;
-        assert!(Range::active(&pool, -13_385_500, -12_379_300).is_err());
+        assert!(Range::for_deposit(&pool, -13_385_500, -12_379_300).is_err());
         Ok(())
     }
 
@@ -177,18 +187,41 @@ mod tests {
             below.withdraw(&shares)?,
             [1_005_753_739, 0].map(Int::from_u64)
         );
-        assert!(below.deposit(&[1, 1].map(Int::from_u64)).is_err());
+        let (coin0, paid) = below.deposit(&[1, 1].map(Int::from_u64))?;
+        assert_eq!(paid, [1, 0].map(Int::from_u64));
+        assert!(below.deposit(&[0, 1].map(Int::from_u64)).is_err());
         pool.current_tick = -50_000;
         pool.current_sqrt_price = math::tick_sqrt(-50_000)?.to_string();
         let at_lower = Range::for_exit(&pool, -50_000, -49_900)?;
         assert_eq!(at_lower.withdraw(&shares)?, below.withdraw(&shares)?);
+        assert_eq!(at_lower.deposit(&paid)?.0, coin0);
         pool.current_tick = -49_900;
         let above = Range::for_exit(&pool, -50_000, -49_900)?;
         let [first, second] = above.withdraw(&shares)?;
         assert!(first.is_zero());
         assert!(second.is_positive());
-        assert!(above.deposit(&[1, 1].map(Int::from_u64)).is_err());
+        let (coin1, paid) = above.deposit(&[1, 1].map(Int::from_u64))?;
+        assert_eq!(paid, [0, 1].map(Int::from_u64));
+        assert!(above.deposit(&[1, 0].map(Int::from_u64)).is_err());
+        assert_eq!(above.deposit(&paid)?.0, coin1);
         assert!(Range::for_exit(&pool, -49_900, -49_900).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn deposit_below_pool_1922_range_uses_token_zero_only() -> Result<()> {
+        let pool = Concentrated {
+            current_tick: -34_393_601,
+            current_sqrt_price: math::tick_sqrt(-34_393_601)?.to_string(),
+            tick_spacing: 100,
+            ..Default::default()
+        };
+        let range = Range::for_deposit(&pool, -34_393_600, -28_022_800)?;
+        let desired = [374_146_077_888, 213_608_942].map(Int::from_u64);
+        let (liquidity, paid) = range.deposit(&desired)?;
+        assert_eq!(liquidity.marshal(), b"13097810852526534688326749990");
+        assert_eq!(paid, [374_146_077_888, 0].map(Int::from_u64));
+        assert_eq!(range.deposit(&paid)?.0, liquidity);
         Ok(())
     }
 }

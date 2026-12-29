@@ -1,4 +1,4 @@
-//! Open an active position in an initialized concentrated-liquidity pool.
+//! Open a position in an initialized concentrated-liquidity pool.
 
 use super::*;
 use crate::replay::Coin;
@@ -66,7 +66,10 @@ struct Created {
 
 // SDK Coins are sorted by denomination. Pool token order can be the reverse.
 fn desired(pool: &Concentrated, provided: &[Coin]) -> Result<[Int; 2]> {
-    ensure!(provided.len() == 2, "active position requires two coins");
+    ensure!(
+        (1..=2).contains(&provided.len()),
+        "expected one or two position coins"
+    );
     let mut previous = "";
     let mut result = [Int::zero(), Int::zero()];
     for coin in provided {
@@ -110,12 +113,15 @@ pub(in crate::replay) fn apply(
         remaining.is_positive(),
         "opening in a pool without active liquidity unsupported"
     );
-    let range = Range::active(&pool, msg.lower, msg.upper)?;
+    let range = Range::for_deposit(&pool, msg.lower, msg.upper)?;
     let (fresh, paid) = range.deposit(&desired(&pool, &msg.provided)?)?;
     ensure!(paid[0] >= amount(&msg.minimum0)?, "token0 minimum");
     ensure!(paid[1] >= amount(&msg.minimum1)?, "token1 minimum");
-    check_payout(store, &pool.token0)?;
-    check_payout(store, &pool.token1)?;
+    for (denom, value) in [&pool.token0, &pool.token1].into_iter().zip(&paid) {
+        if value.is_positive() {
+            check_payout(store, denom)?;
+        }
+    }
     position.liquidity = fresh.marshal();
     let mut pending = Changes::default();
     accumulators::open(store, &mut pending, &pool, now, &position)?;

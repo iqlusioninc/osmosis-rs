@@ -275,16 +275,19 @@ impl Boundary {
         }
     }
 
-    fn reopen(&mut self, kind: Kind, global: &[DecCoin]) -> Result<Vec<DecCoin>> {
+    fn reopen(&mut self, kind: Kind, global: &[DecCoin], flip: bool) -> Result<Vec<DecCoin>> {
         if self.reset {
-            let fresh = if self.lower {
+            // A new tick starts at global growth if the pool has reached
+            // it. For the lower bound flip means below, for the upper
+            // bound it means at or above.
+            let fresh = if self.lower != flip {
                 encode(global)
             } else {
                 Vec::new()
             };
             *self.outside(kind) = fresh;
         }
-        parse(self.outside(kind))
+        growth(self.outside(kind), global, flip)
     }
 }
 
@@ -305,7 +308,7 @@ impl Bounds {
         })
     }
 
-    // New active ranges start with the inside value after all emissions
+    // New ranges start with the inside value after all emissions
     // up to the join time. Only previously empty ticks reset their growth.
     fn initialize(
         &mut self,
@@ -313,6 +316,7 @@ impl Bounds {
         changes: &mut Changes,
         kind: Kind,
         after: &Position,
+        current_tick: i64,
         value: &[DecCoin],
     ) -> Result<()> {
         let next_key = kind.key(after);
@@ -321,8 +325,10 @@ impl Bounds {
             "position accumulator already exists"
         );
         let outside = coins::add(
-            &self.lower.reopen(kind, value)?,
-            &self.upper.reopen(kind, value)?,
+            &self.lower.reopen(kind, value, current_tick < after.lower)?,
+            &self
+                .upper
+                .reopen(kind, value, current_tick >= after.upper)?,
         )?;
         let (initial, _) = coins::safe_sub(value, &outside)?;
         let next = Record {
@@ -363,7 +369,7 @@ pub(super) fn open(
         let shares = decimal(&global.shares)?;
         ensure!(!shares.is_negative(), "negative accumulator shares");
         let value = coins::add(&parse(&global.value)?, rewards)?;
-        bounds.initialize(store, changes, kind, after, &value)?;
+        bounds.initialize(store, changes, kind, after, pool.current_tick, &value)?;
         global.shares = shares.checked_add(&fresh)?.marshal();
         global.value = encode(&value);
         changes.set(STORE, key, global.encode_to_vec());
@@ -450,7 +456,7 @@ impl Replacement<'_> {
 
         global.shares = if let Some(after) = self.after {
             self.bounds
-                .initialize(store, changes, kind, after, &value)?;
+                .initialize(store, changes, kind, after, self.pool.current_tick, &value)?;
             remaining
                 .checked_add(&decimal(&after.liquidity)?)?
                 .marshal()
@@ -522,6 +528,32 @@ mod tests {
         fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
             Ok(None)
         }
+    }
+
+    #[test]
+    fn a_new_tick_records_growth_only_when_the_pool_has_reached_it() -> Result<()> {
+        let global = [DecCoin::new("uosmo", LegacyDec::new(9))];
+        for lower in [false, true] {
+            for reached in [false, true] {
+                let mut bound = Boundary {
+                    key: Vec::new(),
+                    tick: Tick::default(),
+                    reset: true,
+                    lower,
+                };
+                let outside = bound.reopen(Kind::Spread, &global, lower != reached)?;
+                assert_eq!(outside.is_empty(), !lower);
+                assert_eq!(bound.tick.spread.is_empty(), !reached);
+
+                // An existing boundary keeps its stored value and only
+                // flips the growth used for this position.
+                bound.reset = false;
+                let outside = bound.reopen(Kind::Spread, &global, lower == reached)?;
+                assert_eq!(outside.is_empty(), lower);
+                assert_eq!(bound.tick.spread.is_empty(), !reached);
+            }
+        }
+        Ok(())
     }
 
     #[test]

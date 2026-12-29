@@ -797,13 +797,19 @@ so it cannot collect its own forfeiture. The tests check both sides of
 the one-hour threshold, repeat claims and rollback. Refresh the proofs
 with `python3 scripts/record_incentives.py HTTPS_RPC_URL`.
 
-Replay opens active two-asset positions in initialized pools with positive
+Replay opens positions in initialized pools with positive
 active liquidity. In block 79,259,426 the owner deposited 128,392,494
 uosmo and 6,950,000 units of alloyed allUSDC into pool 3499. Position
 15,546,102 created two new ticks. The fixture checks the signed result,
 five balances and all 23 concentrated liquidity writes, including growth
-at the new boundaries. Initializing empty pools and opening one-sided
-positions still stop replay.
+at the new boundaries. Initializing empty pools still stops replay.
+
+Outside a position's range the keeper uses only one token, even if the
+owner offers both. In block 79,271,691 position 15,546,120 in pool 1922
+used 374,146,077,888 units of boneOsmo and no uosmo. Replay preserves
+the active liquidity and initializes each tick's rewards according to
+the current tick. The lower boundary counts as active, the upper does
+not.
 
 The inputs size the new position. The bank debits the amounts computed
 from that liquidity after rounding up. At 79,262,575 pool 1267 received

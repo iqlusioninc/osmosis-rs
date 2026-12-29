@@ -253,13 +253,18 @@ impl Deposit<'_> {
     ) -> Result<()> {
         let address = balances::address(&pool.address)?;
         for (denom, paid) in [&pool.token0, &pool.token1].into_iter().zip(self.paid) {
+            if paid.is_zero() {
+                continue;
+            }
             balances::transfer(store, changes, owner, &address, denom, paid)?;
             // WithdrawPosition only counts positive deltas as tokens
             // removed. A reopen records the entire deposit here.
             swaps::update_liquidity(store, changes, STORE, denom, paid, true)?;
         }
         let fresh = decimal(&self.position.liquidity)?;
-        pool.current_tick_liquidity = remaining.checked_add(&fresh)?.as_scaled().to_string();
+        if (self.position.lower..self.position.upper).contains(&pool.current_tick) {
+            pool.current_tick_liquidity = remaining.checked_add(&fresh)?.as_scaled().to_string();
+        }
         pool.last_liquidity_update = self.position.joined.clone();
         changes.set(STORE, pool_key, pool.encode_to_vec());
         changes.set(
@@ -287,7 +292,7 @@ pub(in crate::replay) fn apply(
     let (position, prior) = load(store, &tx.sender, &tx.address, msg.id, now)?;
     let (next, new) = created(store, &tx.address, position.pool, position.id)?;
     let (pool_key, pool) = pool_record(store, &position)?;
-    let range = Range::active(&pool, position.lower, position.upper)?;
+    let range = Range::for_deposit(&pool, position.lower, position.upper)?;
     let old = decimal(&position.liquidity)?;
     let withdrawn = range.withdraw(&old)?;
     let deposits = [amount(&msg.amount0)?, amount(&msg.amount1)?];
@@ -319,7 +324,12 @@ pub(in crate::replay) fn apply(
         ..position.clone()
     };
     let liquidity = decimal(pool.current_tick_liquidity.as_bytes())?;
-    ensure!(liquidity >= old, "position exceeds active liquidity");
+    let remaining = if (position.lower..position.upper).contains(&pool.current_tick) {
+        ensure!(liquidity >= old, "position exceeds active liquidity");
+        liquidity.checked_sub(&old)?
+    } else {
+        liquidity
+    };
     accumulators::close(store, changes, &pool, now, &position, Some(&new_position))?;
     let owner = &tx.address;
     let address = balances::address(&pool.address)?;
@@ -333,13 +343,7 @@ pub(in crate::replay) fn apply(
         keys: new,
         full: range.full,
     }
-    .save(
-        store,
-        changes,
-        owner,
-        (pool_key, pool),
-        &liquidity.checked_sub(&old)?,
-    )?;
+    .save(store, changes, owner, (pool_key, pool), &remaining)?;
     Ok(Response {
         id: next,
         amount0: paid[0].marshal(),
