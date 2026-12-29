@@ -265,6 +265,12 @@ impl Delivery {
 
     #[cfg(feature = "wasm")]
     fn failed_execution(tx: &tx::Authenticated, error: anyhow::Error) -> Result<Self> {
+        if let [message] = tx.messages.as_slice()
+            && message.type_url == tx::amino::EXECUTE
+            && error.is::<contracts::UnpaidAttachedFunds>()
+        {
+            return Ok(Self::failed(tx, 5));
+        }
         // An explicit contract error unwinds the entire message cache.
         // Reply handlers that might recover it stop dispatch earlier.
         if let Some(code) = contracts::rejection_code(&error) {

@@ -1,4 +1,4 @@
-//! Extract IAVL inputs for the first transition or an authz queue lookup.
+//! Extract IAVL inputs for the first transition, authz queue or uosmo send policy.
 //! Run on a trusted local database. The source is read-only.
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -74,17 +74,18 @@ impl Source for Blocks {
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let dir = PathBuf::from(args.next().context("supply the local database path")?);
-    let height = match args.next() {
+    let lookup = match args.next() {
         None => None,
         Some(option) => {
             ensure!(
-                option == "--authz",
-                "usage: record_parent DIR [--authz HEIGHT]"
+                option == "--authz" || option == "--uosmo-send",
+                "usage: record_parent DIR [--authz HEIGHT | --uosmo-send HEIGHT]"
             );
-            let raw = args.next().context("supply a retained authz height")?;
+            let raw = args.next().context("supply a retained store height")?;
             let h = raw.to_str().context("invalid height")?.parse::<i64>()?;
             ensure!(h > 0 && args.next().is_none(), "expected a positive height");
-            Some(h)
+            let name = if option == "--authz" { "authz" } else { "bank" };
+            Some((name, h))
         }
     };
     let options = DbOptions::default();
@@ -96,17 +97,37 @@ fn main() -> Result<()> {
         base: kvdb::open_backend(&dir, "application", &options)?,
         reads: MemBackend::new(),
     });
-    match height {
-        Some(h) => queue(trace.clone(), h)?,
-        None => transition(trace.clone())?,
-    }
+    let filter = match lookup {
+        Some((name, h)) => {
+            use iavl::{NodeCache, NodeDb, Tree};
+            let prefix = format!("s/k:{name}/");
+            let db = NodeDb::new(
+                trace.clone(),
+                prefix.as_bytes().to_vec(),
+                NodeCache::new(64),
+            );
+            let tree = Tree::open(db)?.at_version(h)?;
+            if name == "authz" {
+                queue(&tree)?;
+            } else {
+                let key = b"\x04uosmo";
+                let gap = tree.get_with_proof(key)?.context("missing bank proof")?;
+                Tree::verify_non_membership(tree.root_hash(), &gap, key)?;
+            }
+            Some((format!("{prefix}r").into_bytes(), h))
+        }
+        None => {
+            transition(trace.clone())?;
+            None
+        }
+    };
     let mut entries = BTreeMap::new();
     for item in trace.reads.range(None, None, false)? {
         let (key, value) = item?;
         // Tree::open enumerates all roots. Retain only the selected
         // version so recording from a newer tip gives the same fixture.
-        if let Some(h) = height
-            && let Some(version) = key.strip_prefix(b"s/k:authz/r")
+        if let Some((prefix, h)) = &filter
+            && let Some(version) = key.strip_prefix(prefix.as_slice())
             && version != h.to_be_bytes()
         {
             continue;
@@ -143,11 +164,9 @@ fn transition(trace: Arc<Trace>) -> Result<()> {
     Ok(())
 }
 
-fn queue(trace: Arc<Trace>, height: i64) -> Result<()> {
-    use iavl::{NodeCache, NodeDb, Tree};
+fn queue(tree: &iavl::Tree) -> Result<()> {
+    use iavl::Tree;
 
-    let db = NodeDb::new(trace, b"s/k:authz/".to_vec(), NodeCache::new(64));
-    let tree = Tree::open(db)?.at_version(height)?;
     let head = tree
         .iter(Some(&[2]), Some(&[3]))
         .next()
