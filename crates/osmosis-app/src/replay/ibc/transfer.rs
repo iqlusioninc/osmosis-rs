@@ -380,11 +380,6 @@ fn sender_and_memo(
     let owner = bank::address(signer)?;
     // The destination chain defines address syntax. local_callback
     // applies ICS-20's byte limits before inspecting any memo fields.
-    let height = msg.timeout_height.unwrap_or_default();
-    ensure!(
-        height.revision_height != 0 || (height.revision_number == 0 && msg.timeout_timestamp != 0),
-        "missing or invalid transfer timeout"
-    );
     let Some(hook) = local_callback(&msg.receiver, &msg.memo)? else {
         return Ok((owner, None));
     };
@@ -459,6 +454,22 @@ pub(in crate::replay) fn send(
         ensure!(store.get(HOOKS, &hook)?.is_none(), "existing callback");
     }
 
+    // Reject malformed packets before debiting funds or calling the limiter.
+    // Plain ICS-20 keeps ibc-go's sorted packet bytes. Only the hook
+    // path rewrites the memo and marshals in protobuf field order.
+    let bytes = data.commitment_bytes(forwarded.as_deref());
+    let packet = Packet {
+        sequence,
+        source_port: PORT.to_owned(),
+        source_channel: channel.clone(),
+        destination_port: cp.port_id,
+        destination_channel: cp.channel_id,
+        data: bytes,
+        timeout_height: msg.timeout_height,
+        timeout_timestamp: msg.timeout_timestamp,
+    };
+    super::validate_packet(&packet)?;
+
     let mut delta = debit(store, &owner, &coin.denom, &value, action)?;
 
     let limiter: String =
@@ -473,22 +484,9 @@ pub(in crate::replay) fn send(
     }
 
     super::alias::check_send(&header.chain_id, &data.denom)?;
-    // Plain ICS-20 keeps ibc-go's sorted packet bytes. Only the hook
-    // path rewrites the memo and marshals in protobuf field order.
-    let bytes = data.commitment_bytes(forwarded.as_deref());
     if forwarded.is_some() {
         delta.set(HOOKS, hook, signer.as_bytes().to_vec());
     }
-    let packet = Packet {
-        sequence,
-        source_port: PORT.to_owned(),
-        source_channel: channel.clone(),
-        destination_port: cp.port_id,
-        destination_channel: cp.channel_id,
-        data: bytes,
-        timeout_height: msg.timeout_height,
-        timeout_timestamp: msg.timeout_timestamp,
-    };
     delta.set(STORE, next, following.to_be_bytes().to_vec());
     delta.set(STORE, commitment, packet_commitment(&packet).to_vec());
     Ok((delta, packet, connection))
@@ -534,6 +532,13 @@ mod tests {
         assert!(sender_and_memo(&msg, sender, &NoCallback).is_err());
         msg.memo.clear();
         assert!(sender_and_memo(&msg, "wrong-signer", &NoCallback).is_err());
+        // SendPacket validates the full timeout after the packet is built.
+        msg.timeout_height = Some(super::super::Height {
+            revision_number: 2,
+            revision_height: 0,
+        });
+        msg.timeout_timestamp = 0;
+        assert_eq!(sender_and_memo(&msg, sender, &NoCallback)?, (owner, None));
         Ok(())
     }
 

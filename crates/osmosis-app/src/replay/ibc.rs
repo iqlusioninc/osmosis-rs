@@ -35,6 +35,31 @@ fn wire_height(h: &Height) -> WireHeight {
 }
 
 #[cfg(feature = "wasm")]
+fn validate_packet(packet: &celestia_proto::ibc::core::channel::v1::Packet) -> Result<()> {
+    use cosmos_sdk_ibc::packet;
+
+    crate::IBC_HOST
+        .validate_packet(packet::BasicPacket {
+            source_port: packet.source_port.as_bytes(),
+            destination_port: packet.destination_port.as_bytes(),
+            source_channel: packet.source_channel.as_bytes(),
+            destination_channel: packet.destination_channel.as_bytes(),
+            sequence: packet.sequence,
+            timeout_height: packet
+                .timeout_height
+                .as_ref()
+                .map(wire_height)
+                .unwrap_or_default(),
+            timeout_timestamp: packet.timeout_timestamp,
+            data_len: packet.data.len(),
+        })
+        .map_err(|err| match err {
+            packet::PacketError::Identifier { field, .. } => anyhow::anyhow!(field),
+            packet::PacketError::Invalid(reason) => anyhow::anyhow!(reason),
+        })
+}
+
+#[cfg(feature = "wasm")]
 fn packet_commitment(p: &celestia_proto::ibc::core::channel::v1::Packet) -> [u8; 32] {
     cosmos_sdk_ibc::packet::commit_packet(
         p.timeout_timestamp,
