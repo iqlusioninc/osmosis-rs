@@ -342,18 +342,46 @@ impl Activity {
 }
 
 #[cfg(feature = "wasm")]
-pub(super) struct ContractOutput<'a> {
+pub(super) struct OutputPath<'a> {
     pub input: &'a str,
     pub hops: Vec<Hop>,
     pub specified: Int,
+}
+
+#[cfg(feature = "wasm")]
+pub(super) struct ContractOutput<'a> {
+    pub paths: Vec<OutputPath<'a>>,
     pub maximum: Int,
+    pub split: bool,
+}
+
+#[cfg(feature = "wasm")]
+impl ContractOutput<'_> {
+    /// A split passes nil for every path's maximum, even if only one
+    /// path was specified. The aggregate includes every path's taker fee.
+    pub(super) fn settle(
+        self,
+        mut execute: impl FnMut(&OutputPath<'_>, Option<&Int>) -> Result<Option<Int>>,
+    ) -> Result<Option<Int>> {
+        let mut total = Int::zero();
+        let limit = (!self.split).then_some(&self.maximum);
+        for path in &self.paths {
+            let Some(gross) = execute(path, limit)? else {
+                return Ok(None);
+            };
+            total = total.checked_add(&gross)?;
+        }
+        ensure!(total.is_positive(), "nonpositive total swap input");
+        ensure!(total <= self.maximum, "maximum input exceeded after fees");
+        Ok(Some(total))
+    }
 }
 
 /// Bind the sender to the transaction signer, calling contract or
 /// delegated grant before reading the pool or any balances.
 pub(super) struct Trade {
     trade: Split,
-    split_input: bool,
+    split: bool,
     kind: Kind,
     address: Vec<u8>,
 }
@@ -432,7 +460,7 @@ impl Trade {
         check(&trade.sender, &address)?;
         Ok(Self {
             trade,
-            split_input: url == SPLIT_IN,
+            split: matches!(url, SPLIT_IN | SPLIT_OUT),
             kind,
             address,
         })
@@ -460,24 +488,34 @@ impl Trade {
     // supply the signed maximum directly to the first pool.
     #[cfg(feature = "wasm")]
     pub(super) fn contract_output(&self, store: &impl Store) -> Result<Option<ContractOutput<'_>>> {
-        let [path] = self.trade.paths.as_slice() else {
-            return Ok(None);
-        };
         if self.kind != Kind::ExactOut {
             return Ok(None);
         }
-        let (input, hops) = path.trading_order(&self.trade.denom, self.kind)?;
-        if pools::protocol_type(store, hops.first().context("empty route")?.pool_id)? != 3 {
+        let mut paths = Vec::with_capacity(self.trade.paths.len());
+        let mut mixed = false;
+        for path in &self.trade.paths {
+            let (input, hops) = path.trading_order(&self.trade.denom, self.kind)?;
+            for hop in &hops {
+                if !mixed && pools::protocol_type(store, hop.pool_id)? == 3 {
+                    mixed = true;
+                }
+            }
+            paths.push(OutputPath {
+                input,
+                hops,
+                specified: amount(&path.specified)?,
+            });
+        }
+        if !mixed {
             return Ok(None);
         }
         self.check_sender_fee(store)?;
         let maximum = amount(&self.trade.limit)?;
         ensure!(maximum.is_positive(), "expected positive maximum input");
         Ok(Some(ContractOutput {
-            input,
-            hops,
-            specified: amount(&path.specified)?,
+            paths,
             maximum,
+            split: self.split,
         }))
     }
 
@@ -513,7 +551,7 @@ impl Trade {
             input: self.trade.denom.clone(),
             paths,
             minimum,
-            split: self.split_input,
+            split: self.split,
         }))
     }
 
@@ -572,7 +610,7 @@ impl Trade {
                             format!("quoting input hop {} in pool {}", index + 1, hop.pool_id)
                         })?;
                         specified.clone_from(quote.output());
-                        if index + 1 == hops.len() && !self.split_input {
+                        if index + 1 == hops.len() && !self.split {
                             minimum = MinimumOutput::native(&quote);
                             // The last native GAMM hop gets the message limit
                             // directly. No skim, pool update or volume write
@@ -929,6 +967,93 @@ mod tests {
         assert_eq!(data, b"12".to_vec().encode_to_vec());
         let failed = trade(13).settle(|_, _, value, _, _| Ok(value.clone()));
         assert!(failed.is_err_and(|e| e.downcast_ref() == Some(&MinimumOutput::Split)));
+        Ok(())
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn split_output_finds_a_contract_at_the_end_of_the_last_path() -> Result<()> {
+        struct Routes;
+        impl Store for Routes {
+            fn get(&self, name: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+                match (name, key) {
+                    ("gamm", _) => Ok(None),
+                    ("params", b"poolmanager/ReducedTakerFeeByWhitelist") => {
+                        Ok(Some(b"[]".to_vec()))
+                    }
+                    ("poolmanager", b"\x023497") => Ok(Some(vec![8, 3])),
+                    ("poolmanager", _) => Ok(Some(vec![8, 2])),
+                    _ => bail!("unexpected swap planning read"),
+                }
+            }
+        }
+        let message = Split {
+            sender: "osmo1terperqs85x46axyye3k533894m8ute577tnju".into(),
+            paths: vec![
+                Path {
+                    pools: vec![hop(1093, "uosmo"), hop(3509, "ucoin")],
+                    specified: b"2".to_vec(),
+                },
+                Path {
+                    pools: vec![hop(1, "uosmo"), hop(3505, "uatom")],
+                    specified: b"3".to_vec(),
+                },
+                Path {
+                    pools: vec![hop(1133, "uosmo"), hop(3497, "uusdc")],
+                    specified: b"4".to_vec(),
+                },
+            ],
+            denom: "ualloy".into(),
+            limit: b"30".to_vec(),
+        };
+        let trade = Trade::decode(&message.sender, SPLIT_OUT, &message.encode_to_vec())?;
+        let plan = || {
+            trade
+                .contract_output(&Routes)?
+                .context("missing mixed output plan")
+        };
+        let mut visited = Vec::new();
+        let paid = plan()?.settle(|path, limit| {
+            assert!(limit.is_none());
+            assert_eq!(path.input, "uosmo");
+            visited.push((
+                path.hops[0].pool_id,
+                path.hops[1].pool_id,
+                path.specified.to_string(),
+            ));
+            Ok(Some(Int::from_u64(10)))
+        })?;
+        assert_eq!(
+            visited,
+            vec![
+                (1093, 3509, "2".into()),
+                (1, 3505, "3".into()),
+                (1133, 3497, "4".into())
+            ]
+        );
+        assert_eq!(paid, Some(Int::from_u64(30)));
+        let mut visits = 0;
+        let excess = plan()?.settle(|_, _| {
+            visits += 1;
+            Ok(Some(Int::from_u64(16)))
+        });
+        assert_eq!(visits, 3);
+        assert!(excess.is_err_and(|e| e.to_string().contains("maximum input")));
+        let one = Split {
+            paths: vec![message.paths[2].clone()],
+            ..message
+        };
+        let trade = Trade::decode(&one.sender, SPLIT_OUT, &one.encode_to_vec())?;
+        let plan = trade
+            .contract_output(&Routes)?
+            .context("missing single split path")?;
+        assert_eq!(
+            plan.settle(|_, limit| {
+                assert!(limit.is_none());
+                Ok(None)
+            })?,
+            None
+        );
         Ok(())
     }
 

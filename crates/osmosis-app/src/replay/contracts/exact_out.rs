@@ -1,6 +1,6 @@
-//! v33 poolmanager/RouteExactAmountOut for a single route beginning
-//! with a CosmWasm pool. Compute required inputs backwards. Only the
-//! first pool receives the signed maximum in place of its quoted input.
+//! v33 poolmanager exact-output routes with native and Wasm pools.
+//! Settle each path before quoting the next. Within a path compute
+//! required inputs backwards, then execute swaps in trading order.
 
 use anyhow::{Context as _, Result, bail, ensure};
 use cosmwasm_std::ContractResult;
@@ -50,7 +50,7 @@ fn required(result: &Value, denom: &str) -> Result<Int> {
 }
 
 impl<S: OrderedStore> Dispatch<'_, '_, S> {
-    fn quote_output(&mut self, path: &swaps::ContractOutput<'_>) -> Result<Vec<Step>> {
+    fn quote_output(&mut self, path: &swaps::OutputPath<'_>) -> Result<Vec<Step>> {
         let mut output = path.specified.clone();
         let mut steps = Vec::with_capacity(path.hops.len());
         for (index, hop) in path.hops.iter().enumerate().rev() {
@@ -106,13 +106,25 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
     pub(in crate::replay) fn exact_out(
         &mut self,
         sender: &str,
-        path: swaps::ContractOutput<'_>,
+        trade: swaps::ContractOutput<'_>,
     ) -> Result<SwapResult> {
-        let steps = self.quote_output(&path)?;
-        let Some(Step::Contract(first)) = steps.first() else {
-            bail!("expected initial contract pool");
+        match trade.settle(|path, maximum| self.output_path(sender, path, maximum))? {
+            Some(total) => Ok(SwapResult::Data(total.marshal().encode_to_vec())),
+            None => Ok(SwapResult::Rejected),
+        }
+    }
+
+    fn output_path(
+        &mut self,
+        sender: &str,
+        path: &swaps::OutputPath<'_>,
+        maximum: Option<&Int>,
+    ) -> Result<Option<Int>> {
+        let steps = self.quote_output(path)?;
+        let gross = match steps.first().context("empty exact-output route")? {
+            Step::Contract(step) => &step.payment.gross,
+            Step::Native(quote) => &quote.input().gross,
         };
-        let gross = first.payment.gross.clone();
         let account = balances::address(sender)?;
         let mut input = path.input;
         let mut route = crate::replay::fee_shares::RouteFees::default();
@@ -138,21 +150,23 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                 }
                 Step::Contract(step) => {
                     let max = if i == 0 {
-                        &path.maximum
+                        maximum.unwrap_or(&step.payment.gross)
                     } else {
                         &step.payment.gross
                     };
                     if !self.swap_output(sender, input, hop, step, max)? {
-                        return Ok(SwapResult::Rejected);
+                        return Ok(None);
                     }
                     route.charge(input, &step.payment.fee)?;
                 }
             }
             input = &hop.token_out;
         }
-        ensure!(gross <= path.maximum, "maximum input exceeded after fees");
+        if let Some(limit) = maximum {
+            ensure!(gross <= limit, "maximum input exceeded after fees");
+        }
         route.accrue(self.store, self.changes, input)?;
-        Ok(SwapResult::Data(gross.marshal().encode_to_vec()))
+        Ok(Some(gross.clone()))
     }
 
     // A quote above the signed limit alone does not prove the error
