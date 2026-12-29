@@ -1,7 +1,8 @@
 // Run from the Osmosis v33.0.0 module. Compare the complete staking and
 // slashing stores before and after ApplyAndReturnValidatorSetUpdates.
 // Capture the single transfer from the staking keeper at the bank boundary.
-// Pass "downtime" for the BeginBlock missed-vote and jail cases.
+// Pass "downtime" for the BeginBlock missed-vote and jail cases or
+// "unjail" for the slashing message, its gas and validator selection.
 package main
 
 import (
@@ -15,6 +16,7 @@ import (
 
 	"cosmossdk.io/core/address"
 	"cosmossdk.io/core/comet"
+	sdkerrors "cosmossdk.io/errors"
 	"cosmossdk.io/math"
 	store "cosmossdk.io/store/types"
 	"github.com/cosmos/cosmos-sdk/codec"
@@ -161,6 +163,10 @@ func main() {
 	}
 	must(k.SetUnbondingValidatorsQueue(ctx, end, 35, queued))
 	must(k.SetLastTotalPower(ctx, math.NewInt(17)))
+	if len(os.Args) == 2 && os.Args[1] == "unjail" {
+		unjail(ctx, keys, k, sk, pools, validators)
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "downtime" {
 		downtimeVotes(ctx, keys, k, sk, pools, validators)
 		return
@@ -273,6 +279,93 @@ func downtimeVotes(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper
 		_, err := k.ApplyAndReturnValidatorSetUpdates(branch)
 		must(err)
 		result.Cases = append(result.Cases, downtimeCase{tc.name, tc.height, tc.votes, changes(result.Parent, before), changes(before, snapshot(branch, keys)), pools.bonded})
+	}
+	output := json.NewEncoder(os.Stdout)
+	output.SetIndent("", "  ")
+	must(output.Encode(result))
+}
+
+// Record the slashing message handler separately from the staking
+// selection at the end of the block. Gas covers the handler only.
+type unjailCase struct {
+	Name    string
+	Address string
+	Amino   json.RawMessage
+	Before  records
+	Code    uint32
+	Gas     uint64
+	Final   records
+	Bonded  int64
+}
+type unjailFixture struct {
+	Parent records
+	Cases  []unjailCase
+}
+
+func unjail(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper.Keeper, sk slashkeeper.Keeper, pools *bank, validators []staking.Validator) {
+	amino := codec.NewLegacyAmino()
+	slashing.RegisterLegacyAminoCodec(amino)
+	server := slashkeeper.NewMsgServerImpl(sk)
+	for _, v := range validators {
+		must(k.SetValidatorByConsAddr(ctx, v))
+	}
+	result := unjailFixture{Parent: snapshot(ctx, keys)}
+	for _, tc := range []struct {
+		name  string
+		index int
+	}{
+		{"expired", 2}, {"exact", 2}, {"early", 2}, {"tombstone", 2}, {"never_bonded", 3},
+		{"already_free", 3}, {"below_minimum", 3}, {"no_delegation", 3}, {"no_validator", -1},
+	} {
+		branch, _ := ctx.CacheContext()
+		pools.bonded = 0
+		op := sdk.ValAddress(bytes.Repeat([]byte{9}, 20))
+		if tc.index >= 0 {
+			v := validators[tc.index]
+			var err error
+			op, err = sdk.ValAddressFromBech32(v.OperatorAddress)
+			must(err)
+			must(k.DeleteValidatorByPowerIndex(branch, v))
+			v.Jailed = tc.name != "already_free"
+			if tc.index == 2 {
+				// This returning operator displaces an incumbent.
+				v.Tokens = math.NewInt(10000010)
+				v.DelegatorShares = math.LegacyNewDec(10000010)
+				raw, err := v.GetConsAddr()
+				must(err)
+				cons := sdk.ConsAddress(raw)
+				info, err := sk.GetValidatorSigningInfo(branch, cons)
+				must(err)
+				offset := map[string]time.Duration{"expired": -1, "early": 1, "tombstone": -1}[tc.name]
+				info.JailedUntil = branch.BlockTime().Add(offset)
+				info.Tombstoned = tc.name == "tombstone"
+				must(sk.SetValidatorSigningInfo(branch, cons, info))
+			}
+			v.MinSelfDelegation = math.NewInt(10)
+			must(k.SetValidator(branch, v))
+			must(k.SetValidatorByPowerIndex(branch, v))
+			if tc.name != "no_delegation" {
+				held := math.LegacyNewDec(10)
+				if tc.name == "below_minimum" {
+					held = math.LegacyMustNewDecFromStr("9.999999999999999999")
+				}
+				d := staking.Delegation{DelegatorAddress: sdk.AccAddress(op).String(), ValidatorAddress: op.String(), Shares: held}
+				must(k.SetDelegation(branch, d))
+			}
+		}
+		before := snapshot(branch, keys)
+		msg := slashing.NewMsgUnjail(op.String())
+		encoded, err := amino.MarshalJSON(msg)
+		must(err)
+		meter := store.NewInfiniteGasMeter()
+		_, err = server.Unjail(branch.WithGasMeter(meter), msg)
+		_, code, _ := sdkerrors.ABCIInfo(err, false)
+		if err != nil && len(changes(before, snapshot(branch, keys))) != 0 {
+			panic("unexpected writes on unjail failure")
+		}
+		_, err = k.ApplyAndReturnValidatorSetUpdates(branch)
+		must(err)
+		result.Cases = append(result.Cases, unjailCase{tc.name, op.String(), encoded, changes(result.Parent, before), code, meter.GasConsumed(), changes(before, snapshot(branch, keys)), pools.bonded})
 	}
 	output := json.NewEncoder(os.Stdout)
 	output.SetIndent("", "  ")

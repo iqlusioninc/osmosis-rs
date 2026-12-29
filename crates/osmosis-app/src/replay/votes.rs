@@ -18,7 +18,7 @@ use super::{decode, read};
 const STORE: &str = "slashing";
 const MISSED: MissedBlocks = MissedBlocks::for_sdk(crate::SDK_VERSION);
 
-type SigningInfo = cosmos_sdk_slashing::SigningInfo<prost_types::Timestamp>;
+pub(super) type SigningInfo = cosmos_sdk_slashing::SigningInfo<prost_types::Timestamp>;
 
 // The slashing hook resets the starting height on a rebond but
 // preserves the vote cursor, jail and missed-block history.

@@ -15,7 +15,7 @@ use prost::Message;
 use super::{STORE, operator};
 use crate::replay::{amount, decode, read};
 
-pub(super) fn consensus_key(val: &Validator) -> Result<PubKey> {
+pub(in crate::replay) fn consensus_key(val: &Validator) -> Result<PubKey> {
     let key = val
         .consensus_pubkey
         .as_ref()

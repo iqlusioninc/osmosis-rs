@@ -2,6 +2,7 @@
 //! the v33 keepers in scripts/record_rotation.go.
 
 mod downtime;
+mod unjail;
 
 use super::*;
 use cosmos_sdk_coins::staking::{BONDED_POOL, NOT_BONDED_POOL};
@@ -52,7 +53,11 @@ fn records(rows: &Rows) -> Result<Changes> {
     let mut writes = Changes::default();
     for (path, value) in rows {
         let (name, raw) = path.split_once('/').context("invalid keeper path")?;
-        writes.set(name, hex::decode(raw)?, hex::decode(value)?);
+        if value == "-" {
+            writes.remove(name, hex::decode(raw)?);
+        } else {
+            writes.set(name, hex::decode(raw)?, hex::decode(value)?);
+        }
     }
     Ok(writes)
 }
@@ -82,13 +87,16 @@ fn balance(pool: &str) -> Result<Vec<u8>> {
     ))
 }
 
-fn finish(parent: &impl OrderedStore, pending: &mut Changes) -> Result<()> {
-    let header = ctypes::Header {
+fn header() -> ctypes::Header {
+    ctypes::Header {
         height: 42,
         time: Time::from_unix(1_750_000_000, 123_456_789),
         ..Default::default()
-    };
-    power::finish_block(parent, &header, pending)
+    }
+}
+
+fn finish(parent: &impl OrderedStore, pending: &mut Changes) -> Result<()> {
+    power::finish_block(parent, &header(), pending)
 }
 
 #[test]
