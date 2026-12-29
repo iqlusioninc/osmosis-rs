@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::base::v1beta1::IntProto;
-use celestia_proto::cosmos::staking::v1beta1::{BondStatus, Validator, ValidatorUpdates};
+use celestia_proto::cosmos::staking::v1beta1::{Validator, ValidatorUpdates};
+use cosmos_sdk_coins::staking::BondStatus;
 use cosmos_sdk_coins::staking::PowerReduction;
 use cosmos_sdk_math::Int;
 use cosmos_sdk_store::{address_key, length_prefixed, staking as keys};
@@ -62,8 +63,13 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
             "validator identity change"
         );
         let last_key = keys::last_validator_power(&field);
-        if old.jailed && old.status == BondStatus::Unbonded as i32 {
-            // A jailed source leaves no consensus or power-index entry.
+        if old.jailed
+            && matches!(
+                BondStatus::from_i32(old.status),
+                BondStatus::Unbonded | BondStatus::Unbonding
+            )
+        {
+            // A jailed validator leaves no consensus or power-index entry.
             ensure!(
                 new.jailed && new.status == old.status,
                 "unsupported validator transition"

@@ -1,7 +1,8 @@
 //! End-block validator completions precede delegation and redelegation payouts.
 
 use anyhow::{Context as _, Result, ensure};
-use celestia_proto::cosmos::staking::v1beta1::{BondStatus, ValAddresses, Validator};
+use celestia_proto::cosmos::staking::v1beta1::{ValAddresses, Validator};
+use cosmos_sdk_coins::staking::BondStatus;
 use cosmos_sdk_math::LegacyDec;
 use cosmos_sdk_store::{address_key, length_prefixed, staking as keys};
 use ctypes::Time;

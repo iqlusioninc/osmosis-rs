@@ -214,13 +214,15 @@ pub(in crate::replay) fn redelegate(
     )?;
     // Position::redeem rejects removal of the validator, so its status
     // is unchanged when getBeginInfo looks it up after the share transfer.
-    let (status, pool) = match (source.validator.status(), source.validator.jailed) {
-        (BondStatus::Bonded, false) => (Source::Bonded, None),
-        (BondStatus::Unbonded, true) => (
-            Source::Unbonded,
-            Some(balances::module("not_bonded_tokens_pool")),
-        ),
-        _ => anyhow::bail!("unsupported redelegation source"),
+    let funding = source.status()?;
+    let status = match funding {
+        BondStatus::Bonded => Source::Bonded,
+        BondStatus::Unbonded => Source::Unbonded,
+        BondStatus::Unbonding => Source::Unbonding {
+            time: Time::from_proto(source.validator.unbonding_time.as_ref())?,
+            height: source.validator.unbonding_height,
+        },
+        BondStatus::Unspecified => anyhow::bail!("invalid redelegation status"),
     };
     let mut debit = Changes::default();
     let payout = source.redeem(store, &mut debit, header.height, sender, &value)?;
@@ -230,7 +232,7 @@ pub(in crate::replay) fn redelegate(
         &mut credit,
         header.height,
         sender.into(),
-        pool.as_ref().map(|a| a.as_slice()),
+        Funding::Pool(funding),
         &payout,
     )?;
     let end = match keys::redelegation_timing(

@@ -259,3 +259,63 @@ fn native_send_gas_credits_an_existing_recipient() -> Result<()> {
         90_555,
     )
 }
+
+// Run v33's recorded delegation with only the target's jailed flag and
+// status changed. The reference gas comes from the same synthetic state
+// in the Go handler. Both module account proofs come from the parent.
+#[test]
+fn delegation_gas_with_a_jailed_validator() -> Result<()> {
+    use celestia_proto::cosmos::staking::v1beta1::{BondStatus, MsgDelegate, Validator};
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../osmosis-verify/tests/fixtures/delegate-gas-79262160.json"
+    ))?);
+    let anchor = hex::decode("639C4FA3BD4F124851A57254EF767CBEE72BAFCC2E172DBB5F3725A07D1F5E69")?;
+    let mut follower = Follower::new(&rpc, 79_262_160, &anchor, Config::default())?;
+    let block = follower.advance(&rpc, Time::from_unix(1_798_387_200, 0))?;
+    let parent = State::new(&rpc, &block);
+    let mut input = Changes::default();
+    let admitted = tx::authenticate_at(
+        &parent,
+        block.block(),
+        0,
+        &mut input,
+        #[cfg(feature = "wasm")]
+        None,
+    )?;
+    let msg: MsgDelegate = decode(&admitted.tx.messages[0].value)?;
+    let op = cosmos_sdk_store::length_prefixed(&staking::operator(&msg.validator_address)?)?;
+    let key = cosmos_sdk_store::address_key(keys::VALIDATORS, &op);
+    let mut target: Validator = decode(&read(&parent, "staking", &key)?)?;
+    target.status = BondStatus::Unbonded as i32;
+    target.jailed = true;
+    input.set("staking", key, target.encode_to_vec());
+    let delivery = run_admitted(
+        &input.overlay(&parent),
+        &block.block().header,
+        &admitted,
+        #[cfg(feature = "wasm")]
+        None,
+        #[cfg(feature = "wasm")]
+        0,
+    )?;
+    assert_eq!(delivery.receipt.code, 0);
+    assert_eq!(delivery.receipt.gas_used, Some(382_982));
+    let value = amount(msg.amount.context("missing deposit")?.amount.as_bytes())?;
+    for (pool, credited) in [
+        ("bonded_tokens_pool", false),
+        ("not_bonded_tokens_pool", true),
+    ] {
+        let mut key = balances::prefix(&balances::module(pool))?;
+        key.extend_from_slice(b"uosmo");
+        let prior = balances::stored_amount(&read(&parent, "bank", &key)?)?;
+        let after = delivery.changes.overlay(&parent);
+        let actual = balances::stored_amount(&read(&after, "bank", &key)?)?;
+        let expected = if credited {
+            prior.checked_add(&value)?
+        } else {
+            prior
+        };
+        assert_eq!(actual, expected);
+    }
+    Ok(())
+}
