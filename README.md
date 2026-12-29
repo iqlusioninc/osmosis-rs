@@ -361,9 +361,20 @@ At the end of each block, replay uses ordered reads to drain the staking
 queues up to and including the block time. Validator unbonding runs first
 and also checks the scheduled height. It retains held validators in order,
 removes completed ID indexes and preserves the IDs in the saved validator
-record. Removing validators with zero shares still requires additional
-hooks and stops replay. The validator queue accepts up to 256 addresses
-and 4,096 IDs per block.
+record. The validator queue accepts up to 256 addresses and 4,096 IDs
+per block.
+
+When a queued validator finishes with no shares and no tokens, replay
+removes its staking indexes and runs the v33 removal hooks. For listed
+operators, the recovery lock resets a third-party withdrawal address
+before commission is paid. The operator and the configured recovery
+account remain valid destinations. Distribution credits fractional
+commission and residual rewards to the community pool, pays whole
+uosmo through the bank keeper and deletes this validator's history.
+Slashing drops the public-key relation and retains signing history.
+Replay limits the combined historical reward and slash event deletions
+to 4,096 records per block. Unsupported payouts or missing proofs stop
+replay before publishing the completion.
 
 Replay then pays unbonded funds to existing base or standard vesting
 accounts and updates redelegation indexes. These two queues share a
@@ -458,8 +469,8 @@ second move checks that equal completion times keep separate entries.
 For a jailed source already unbonding, the new entry inherits the
 validator's original completion time and height. A test changes the
 source status in the same parent and checks the queue and balances.
-Validator removal and non-jailed validators outside the bonded set
-still stop replay.
+Removing an already unbonded validator during redemption and redeeming
+from non-jailed validators outside the bonded set still stop replay.
 
 Native `MsgUndelegate` can withdraw all or part of a delegator's
 stake from a bonded validator or a jailed validator that is unbonding

@@ -3,6 +3,7 @@
 use anyhow::{Context as _, Result, ensure};
 use cosmos_sdk_math::LegacyDec;
 use cosmos_sdk_slashing::{Chunk, MissedBlocks, SigningWindow};
+use cosmos_sdk_store::{address_key, length_prefixed, slashing};
 use ctypes::{BLOCK_ID_FLAG_ABSENT, BLOCK_ID_FLAG_COMMIT, BLOCK_ID_FLAG_NIL, Block, ValidatorSet};
 use osmosis_state::{Changes, Store};
 use prost::Message;
@@ -116,7 +117,7 @@ fn update(
     absent: bool,
 ) -> Result<()> {
     ensure!(address.len() == 20, "unexpected consensus address length");
-    let key = [&[1, 20][..], address].concat();
+    let key = address_key(slashing::SIGNING_INFO, &length_prefixed(address)?);
     let mut info: SigningInfo = decode(&read(store, STORE, &key)?)?;
     let signing = cosmos_sdk_types::address::bech32::Codec::Sdk("osmovalcons")
         .decode(info.address.as_bytes())?;

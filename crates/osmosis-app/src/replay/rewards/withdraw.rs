@@ -241,7 +241,7 @@ fn earned(
     )
 }
 
-fn transfer_rewards(
+pub(super) fn transfer_rewards(
     store: &impl Store,
     changes: &mut Changes,
     delegator: &[u8],
