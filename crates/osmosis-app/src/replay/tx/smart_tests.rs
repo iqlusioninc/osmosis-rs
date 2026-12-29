@@ -380,3 +380,74 @@ fn owner_rotates_a_contract_authenticator_after_a_swap() -> Result<()> {
     assert!(run_messages(&staged, &block.header, &tx, Some(&mut vm), 0).is_err());
     Ok(())
 }
+
+// This signed split route spends the same token in the swap and the fee.
+// Only the non-native collector's balance is final immediately after ante.
+#[test]
+fn registered_ibc_fee_reaches_the_collector_and_both_kept_hooks() -> Result<()> {
+    const DENOM: &str = "ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2";
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../../osmosis-verify/tests/fixtures/smart-fee-79269755.json"
+    ))?);
+    let anchor = hex::decode("C6EE2CE028A0E2F31284FD17CFF150E233CCABE25499B1F4C9AE3A53E29E14C9")?;
+    let mut follower = Follower::new(&rpc, 79_269_755, &anchor, Config::default())?;
+    let now = Time::from_unix(1_798_395_000, 0);
+    let verified = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let block = verified.block();
+    let before = State::new(&rpc, &verified);
+    let after = State::new(&rpc, &next);
+    let dir = tempfile::tempdir()?;
+    let mut vm = crate::wasm::Runtime::new(dir.path(), &block.header)?;
+    let contract = recording_contract(dir.path())?;
+    let parent = contract.overlay(&before);
+    let mut removed = Changes::default();
+    removed.remove(
+        "txfees",
+        [b"fee_tokens".as_slice(), DENOM.as_bytes()].concat(),
+    );
+    let mut writes = Changes::default();
+    assert!(
+        authenticate_at(
+            &removed.overlay(&parent),
+            block,
+            0,
+            &mut writes,
+            Some(&mut vm)
+        )
+        .is_err()
+    );
+    assert_eq!(writes.iter().count(), 0);
+    let admission = authenticate_at(&parent, block, 0, &mut writes, Some(&mut vm))?;
+    let owner = &admission.tx.address;
+    let staged = writes.overlay(&parent);
+    let balance_key = |who: &[u8]| -> Result<_> {
+        Ok([balances::prefix(who)?, DENOM.as_bytes().to_vec()].concat())
+    };
+    let collector = balance_key(&balances::module("non_native_fee_collector"))?;
+    assert_eq!(
+        read(&staged, "bank", &collector)?,
+        read(&after, "bank", &collector)?
+    );
+    let account = auth::account_key(owner);
+    assert_eq!(
+        read(&staged, "acc", &account)?,
+        read(&after, "acc", &account)?
+    );
+    let balance = balance_key(owner)?;
+    let original = balances::stored_amount(&read(&before, "bank", &balance)?)?;
+    let paid = balances::stored_amount(&read(&staged, "bank", &balance)?)?;
+    assert_eq!(original.checked_sub(&paid)?.to_string(), "2240");
+    let tracked: serde_json::Value = serde_json::from_slice(&read(&staged, "wasm", &key(b't')?)?)?;
+    let msg = &tracked["track"];
+    assert_eq!(msg["authenticator_id"], "611205.1");
+    assert_eq!(msg["fee_payer"], admission.tx.sender);
+    assert_eq!(msg["fee"][0]["amount"], "2240");
+    assert_eq!(msg["fee"][0]["denom"], DENOM);
+    let hooks = admission.hooks.context("missing confirmation")?;
+    let final_writes = hooks.confirm(&mut vm, &staged, 0)?;
+    let confirmed: serde_json::Value =
+        serde_json::from_slice(&read(&final_writes.overlay(&staged), "wasm", &key(b'c')?)?)?;
+    assert_eq!(confirmed["confirm_execution"], *msg);
+    Ok(())
+}

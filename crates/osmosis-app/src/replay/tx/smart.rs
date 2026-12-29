@@ -10,7 +10,7 @@ use prost::Message;
 use secp256k1::PublicKey;
 use serde::{Deserialize, Serialize};
 
-use super::{Account, Any, Body, Fee, amount, balances, decode, read};
+use super::{Account, Any, Body, FeePayment, balances, decode, read};
 use crate::replay::swaps;
 use crate::wasm::Runtime;
 
@@ -253,23 +253,18 @@ impl Authority {
         account: &Account,
         chain_id: &str,
         body: &Body,
-        fee: &Fee,
+        fee: &FeePayment<'_>,
         sign_bytes: Vec<u8>,
         signature: &[u8],
     ) -> Result<Hooks> {
-        let [coin] = fee.amount.as_slice() else {
-            bail!("expected one smart account fee");
-        };
-        ensure!(coin.denom == "uosmo", "unsupported smart account fee token");
-        let amount: u128 = amount(&coin.amount)?.to_string().parse()?;
-        ensure!(amount != 0, "nonpositive transaction fee");
+        let amount: u128 = fee.amount.to_string().parse()?;
         let owner = &account.address;
         let msg = &body.messages[0];
         let request = Request {
             authenticator_id: format!("{}.1", self.id),
             account: owner,
             fee_payer: owner,
-            fee: [cosmwasm_std::Coin::new(amount, &coin.denom)],
+            fee: [cosmwasm_std::Coin::new(amount, fee.denom)],
             msg: LocalAny {
                 type_url: &msg.type_url,
                 value: Binary::from(&msg.value[..]),
