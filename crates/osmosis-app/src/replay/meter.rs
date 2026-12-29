@@ -13,7 +13,10 @@ use cosmos_sdk_gas::{GasConfig, StoreCharge, TransactionGas};
 use cosmos_sdk_store::{auth, bank, length_prefixed, tokenfactory, wasmd};
 use osmosis_state::{Changes, OrderedStore, Store};
 
-use super::{Any, Delivery, balances, decode, send, staking::delegate::DELEGATE, tx};
+use super::{
+    Any, Delivery, balances, decode, rewards::withdraw::WITHDRAW, send,
+    staking::delegate::DELEGATE, tx,
+};
 
 const KV: GasConfig = GasConfig::kv();
 const SMART_ACTIVE: &[u8] = b"smartaccount/IsSmartAccountActive";
@@ -35,7 +38,7 @@ pub(super) fn covers(
 ) -> Result<bool> {
     let [msg] = messages else { return Ok(false) };
     let supported = match msg.type_url.as_str() {
-        DELEGATE => return Ok(had_key && fee.pool.is_none()),
+        DELEGATE | WITHDRAW => return Ok(had_key && fee.pool.is_none()),
         #[cfg(feature = "wasm")]
         super::ibc::TRANSFER => super::ibc::decode_transfer(&msg.value)?.token.is_some(),
         send::MSG_SEND => {
@@ -66,6 +69,9 @@ impl Meter {
     ) -> Result<Delivery> {
         let charged = match tx.messages[0].type_url.as_str() {
             DELEGATE => self.delegate(store, &delivery.changes, tx, u64::try_from(height)?),
+            WITHDRAW => {
+                self.direct_withdrawal(store, &delivery.changes, tx, u64::try_from(height)?)
+            }
             send::MSG_SEND => self.native_send(store, &delivery, tx),
             _ => anyhow::bail!("unmetered transaction"),
         }

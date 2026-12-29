@@ -28,6 +28,15 @@ def main(interval):
     if missing["value"] is not None:
         raise ValueError("expected proof of absent delegation")
     collector = hashlib.sha256(b"fee_collector").digest()[:20]
+    record.memo_params()
+    for store, key in [
+        ("params", b"smartaccount/IsSmartAccountActive"),
+        ("txfees", b"base_denom"),
+        ("tokenfactory", b"denoms|uosmo|beforesendhook"),
+        ("wasm", b"\x08"),
+        ("acc", b"\x01" + collector),
+    ]:
+        record.query(store, key)
     for height in (HEIGHT, HEIGHT + 1):
         record.query("acc", b"\x01" + OWNER, height)
         for owner in (OWNER, collector):
