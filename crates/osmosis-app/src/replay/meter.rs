@@ -34,24 +34,22 @@ pub(super) fn covers(
     had_key: bool,
 ) -> Result<bool> {
     let [msg] = messages else { return Ok(false) };
-    match msg.type_url.as_str() {
-        DELEGATE => Ok(had_key && fee.pool.is_none()),
+    let supported = match msg.type_url.as_str() {
+        DELEGATE => return Ok(had_key && fee.pool.is_none()),
         #[cfg(feature = "wasm")]
-        super::ibc::TRANSFER if fee.pool.is_none() => {
-            let transfer = super::ibc::decode_transfer(&msg.value)?;
-            Ok(transfer.token.is_some())
-        }
+        super::ibc::TRANSFER => super::ibc::decode_transfer(&msg.value)?.token.is_some(),
         send::MSG_SEND => {
             let msg: send::Send = decode(&msg.value)?;
-            if !matches!(msg.coins.as_slice(), [coin] if coin.denom == DENOM) {
-                return Ok(false);
-            }
-            match fee.pool {
-                None => Ok(true),
-                Some(id) => Ok(crate::pools::route_type(store, id)? == 0),
-            }
+            matches!(msg.coins.as_slice(), [coin] if coin.denom == DENOM)
         }
-        _ => Ok(false),
+        _ => false,
+    };
+    if !supported {
+        return Ok(false);
+    }
+    match fee.pool {
+        None => Ok(true),
+        Some(id) => Ok(matches!(crate::pools::route_type(store, id)?, 0 | 2)),
     }
 }
 
@@ -216,9 +214,27 @@ impl Meter {
             self.charge(KV.has())?;
             self.cached(&key, &registered)?;
         }
-        self.read(store, "poolmanager", &crate::pools::route_key(id))?;
-        self.charge(KV.has())?;
-        self.read(store, "gamm", &crate::pools::gamm_key(id))?;
+        self.quote_pool(store, id)
+    }
+
+    // Balancer checks for a pool before GetPool. The concentrated
+    // liquidity keeper gets the decimal-ID record directly.
+    fn quote_pool(&mut self, store: &impl Store, id: u64) -> Result<()> {
+        let route = self.read(store, "poolmanager", &crate::pools::route_key(id))?;
+        match crate::pools::decode_route(id, &route)? {
+            0 => {
+                self.charge(KV.has())?;
+                self.read(store, "gamm", &crate::pools::gamm_key(id))?;
+            }
+            2 => {
+                self.read(
+                    store,
+                    "concentratedliquidity",
+                    &crate::pools::concentrated_key(id),
+                )?;
+            }
+            _ => anyhow::bail!("unmetered fee quote route"),
+        }
         Ok(())
     }
 
@@ -306,5 +322,36 @@ impl Meter {
             super::read(&after, "acc", &key)?,
         )?;
         Ok(meter)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The v33 keeper traces at 79,268,037 and 79,274,808 have
+    // two-byte routes and pool values of 419 and 397 bytes.
+    #[test]
+    fn concentrated_fee_conversion_reads_only_route_and_pool() -> Result<()> {
+        struct Quotes;
+        impl Store for Quotes {
+            fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+                let bytes = match (store, key) {
+                    ("poolmanager", b"\x023499" | b"\x021248") => vec![8, 2],
+                    ("concentratedliquidity", b"\x033499") => vec![0; 419],
+                    ("concentratedliquidity", b"\x031248") => vec![0; 397],
+                    _ => anyhow::bail!("unexpected pool query"),
+                };
+                Ok(Some(bytes))
+            }
+        }
+        for (id, cost) in [(3499, 3293), (1248, 3227)] {
+            let mut meter = Meter(TransactionGas::new(cost));
+            meter.quote_pool(&Quotes, id)?;
+            assert_eq!(meter.0.consumed(), cost);
+            let mut short = Meter(TransactionGas::new(cost - 1));
+            assert!(short.quote_pool(&Quotes, id).is_err());
+        }
+        Ok(())
     }
 }

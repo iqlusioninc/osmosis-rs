@@ -417,7 +417,10 @@ parent proofs, run `python3 scripts/record_validators.py HTTPS_RPC_URL`
 with an archive that serves the recorded heights.
 
 Replay checks gas for a single native MsgSend with a classic signature
-and either a native fee or a registered fee quoted by a Balancer pool.
+and either a native fee or a registered fee quoted by a Balancer or
+concentrated liquidity pool. The Balancer keeper tests for existence
+before reading the GAMM record. The concentrated liquidity keeper
+reads its decimal-ID record directly.
 For a rejected debit it keeps the ante writes, including the fee and
 sequence increment, and discards all message writes. At 79,271,163
 the signed result confirms code 5 and 98,224 gas. The fixture checks
@@ -1036,15 +1039,15 @@ signed result for sequence 167,904 and the next header's app hash.
 The offline signature fixture also checks that changing the destination
 or height invalidates the signature.
 
-A direct ICS-20 send with classic authentication and a native fee
+A direct ICS-20 send with classic authentication and a metered fee
 can run out of gas inside the rate limiter. After ante, a return burns
 vouchers through the temporary module balance. A send in the other
 direction charges for both bank balances, the recipient account and
 the aggregate escrow record. Sending the full balance costs an extra
 bank read. Both paths charge for contract setup using the on-chain
 pin index, then reads, writes and scans under the full contract storage
-prefix. The Stargate supply
-query reads the pending total and signed offset on a separate meter.
+prefix. The Stargate supply query reads the pending total and signed
+offset on a separate meter.
 The parent pays for both lookups even when the offset is absent.
 Replay then charges internal VM execution and the raw response
 bytes. External host gas stays out of that final charge. If the
@@ -1059,12 +1062,14 @@ for raw contract events, channel and client reads, sequence and
 commitment writes, and the smart-account post handler. The status and
 timestamp checks read the same client and consensus state twice.
 
-For a direct ICS-20 send with a native fee, classic signer, rate
-limiter and no callback, replay checks gas used against the signed
-result when all queries were metered. Only the Stargate supply query
-is covered. Other queries leave the total unchecked. The native escrow
-send at 79,267,171 used 247,874 gas. At 79,270,134
-the transfer used 239,076 gas. At 79,270,125 and 79,274,835 the
+Direct transfers use the same fee routes as native bank sends. Replay
+checks gas used against the signed result for a classic signer and
+rate limiter without a callback when all queries were metered. Only
+the Stargate supply query is covered. Other queries leave the total
+unchecked. The native escrow send at 79,267,171 used 247,874 gas.
+The sends at 79,268,037 and 79,274,808 paid fees quoted by concentrated
+liquidity pools 3499 and 1248 and used 224,052 and 161,993 gas respectively.
+At 79,270,134 the transfer used 239,076 gas. At 79,270,125 and 79,274,835 the
 keeper charged 181,331 and 181,367 gas respectively, including the
 final VM charge after a storage write exhausted the transaction budget.
 

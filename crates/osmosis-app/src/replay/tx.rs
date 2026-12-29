@@ -663,7 +663,7 @@ mod tests {
 
     #[cfg(feature = "wasm")]
     #[test]
-    fn direct_transfer_meter_covers_escrow_and_burn_with_native_fees() -> Result<()> {
+    fn direct_transfer_meter_requires_a_supported_fee_route() -> Result<()> {
         use crate::replay::{ibc, meter};
         use celestia_proto::cosmos::base::v1beta1::Coin as Token;
         use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
@@ -672,6 +672,18 @@ mod tests {
         impl Store for Unused {
             fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
                 anyhow::bail!("the message does not need a pool lookup")
+            }
+        }
+        struct Route(u8);
+        impl Store for Route {
+            fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+                assert_eq!(store, "poolmanager");
+                assert_eq!(key, b"\x021");
+                Ok(Some(if self.0 == 0 {
+                    Vec::new()
+                } else {
+                    vec![8, self.0]
+                }))
             }
         }
         let mut fee = FeePayment {
@@ -701,7 +713,13 @@ mod tests {
                 "{denom}"
             );
             fee.pool = Some(1);
-            assert!(!meter::covers(&Unused, &fee, &[message], true)?);
+            for kind in 0..=3 {
+                assert_eq!(
+                    meter::covers(&Route(kind), &fee, std::slice::from_ref(&message), true)?,
+                    matches!(kind, 0 | 2),
+                    "{denom} route {kind}"
+                );
+            }
         }
         Ok(())
     }

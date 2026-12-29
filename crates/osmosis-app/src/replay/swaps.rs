@@ -765,7 +765,7 @@ pub(super) fn apply_hop(
         }
         Estimate::Concentrated(result) => {
             let mut pool = pools::concentrated(store, id)?;
-            let key = format!("\x03{id}").into_bytes();
+            let key = crate::pools::concentrated_key(id);
             ensure!(
                 pool.encode_to_vec() == read(store, CL, &key)?,
                 "unsupported pool fields"

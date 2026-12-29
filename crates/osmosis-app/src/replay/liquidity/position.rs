@@ -191,7 +191,7 @@ fn load(
 }
 
 fn pool_record(store: &impl Store, position: &Position) -> Result<(Vec<u8>, Concentrated)> {
-    let pool_key = format!("\x03{}", position.pool).into_bytes();
+    let pool_key = crate::pools::concentrated_key(position.pool);
     let pool: Concentrated = decode(&read(store, STORE, &pool_key)?)?;
     ensure!(
         pool.id == position.pool && pool.token0 != pool.token1,
