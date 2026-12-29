@@ -32,7 +32,11 @@ impl std::fmt::Display for StorageOutOfGas {
 impl std::error::Error for StorageOutOfGas {}
 
 fn charge_storage(gas: &mut TransactionGas, charge: StoreCharge) -> Result<()> {
-    match gas.consume_store(charge) {
+    storage_result(gas.consume_store(charge))
+}
+
+fn storage_result(result: Result<(), ChargeError>) -> Result<()> {
+    match result {
         Ok(()) => Ok(()),
         Err(ChargeError::OutOfGas { .. }) => Err(StorageOutOfGas.into()),
         Err(ChargeError::Overflow) => bail!("contract storage charge overflow"),
@@ -228,11 +232,51 @@ impl<'a> Host<'a> {
         bail!("bank query exceeds host operation budget")
     }
 
+    fn stargate_supply(&mut self, denom: &str, vm_limit: u64) -> Result<Vec<u8>> {
+        let read = |key: &[u8]| self.base.get("bank", key);
+        let value = if let Some(parent) = &mut self.storage_meter {
+            cosmos_sdk_wasmd::runtime::subquery(
+                parent,
+                vm_limit,
+                |_, limit| {
+                    // The VM allowance is a local safeguard. Only the
+                    // parent tracks the SDK transaction's lower bound.
+                    let mut child = TransactionGas::new(limit);
+                    let result = bank::supply_of(denom, |key| {
+                        GasConfig::kv().read(
+                            key.len(),
+                            || read(key),
+                            |op| {
+                                child
+                                    .consume_store(op)
+                                    .map_err(|_| anyhow::anyhow!("local VM query budget exhausted"))
+                            },
+                        )
+                    });
+                    (result, child.consumed())
+                },
+                |gas, amount, label| storage_result(gas.consume(amount, label)),
+            )??
+        } else {
+            bank::supply_of(denom, read)?
+        };
+        Ok(single_coin(denom.as_bytes(), &value.to_string()))
+    }
+
+    #[cfg(test)]
+    pub(super) fn query(&mut self, request: &[u8]) -> Result<SystemResult<ContractResult<Binary>>> {
+        self.query_with_limit(request, u64::MAX)
+    }
+
     #[allow(
         deprecated,
         reason = "Osmosis v33 supports AllBalances and whitelisted Stargate queries"
     )]
-    pub(super) fn query(&mut self, request: &[u8]) -> Result<SystemResult<ContractResult<Binary>>> {
+    pub(super) fn query_with_limit(
+        &mut self,
+        request: &[u8],
+        vm_limit: u64,
+    ) -> Result<SystemResult<ContractResult<Binary>>> {
         let query: QueryRequest<Empty> = serde_json::from_slice(request)?;
         let data = match query {
             QueryRequest::Wasm(WasmQuery::Smart { contract_addr, msg }) => {
@@ -293,8 +337,7 @@ impl<'a> Host<'a> {
             {
                 ensure!(data.len() <= 131, "oversized SupplyOf request");
                 let request: QuerySupplyOfRequest = codec::decode(&data)?;
-                let value = bank::supply_of(self.base, &request.denom)?;
-                single_coin(request.denom.as_bytes(), &value.to_string())
+                self.stargate_supply(&request.denom, vm_limit)?
             }
             QueryRequest::Staking(cosmwasm_std::StakingQuery::Delegation {
                 delegator,

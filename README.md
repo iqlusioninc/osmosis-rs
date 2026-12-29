@@ -1022,11 +1022,14 @@ A direct voucher return with classic authentication and a native fee
 can run out of gas inside the rate limiter. Replay charges the ante
 handler, the voucher burn including the temporary module balance,
 discounted contract setup and reads and writes under the full contract
-storage prefix. These charges give a lower bound. When they exceed
-the transaction limit, replay keeps the ante writes and discards the
-message writes. At 79,270,125 this reproduced code 11 and the next
-header's app hash. VM instructions and contract queries are outside
-the bound, so replay leaves the exact gas used unchecked on this path.
+storage prefix. The Stargate supply query reads the pending total
+and signed offset on a separate meter. The parent pays for both
+lookups even when the offset is absent. These charges give a lower
+bound. When they exceed the transaction limit, replay keeps the ante
+writes and discards the message writes. At 79,270,125 this reproduced
+code 11 and the next header's app hash. VM instructions and other
+queries are outside the bound, so replay leaves the exact gas used
+unchecked on this path.
 
 Local replay rebuilds the transfer capability index on first use. It
 visits up to 262,144 owner records and decodes up to 64 MiB in total,
