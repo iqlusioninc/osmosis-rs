@@ -6,6 +6,7 @@
 // Use "edits" for validator descriptions, commissions and self-bond limits.
 // Use "creations" for validator creation, bank and distribution hooks.
 // Use "evidence" for the x/evidence BeginBlock and staking updates.
+// Use "penalties" for downtime with the distribution and bank keepers.
 package main
 
 import (
@@ -130,8 +131,8 @@ func main() {
 	cfg.SetBech32PrefixForAccount("osmo", "osmopub")
 	cfg.SetBech32PrefixForValidator("osmovaloper", "osmovaloperpub")
 	cfg.SetBech32PrefixForConsensusNode("osmovalcons", "osmovalconspub")
-	if len(os.Args) == 2 && (os.Args[1] == "creations" || os.Args[1] == "evidence") {
-		creations(os.Args[1] == "evidence")
+	if len(os.Args) == 2 && (os.Args[1] == "creations" || os.Args[1] == "evidence" || os.Args[1] == "penalties") {
+		creations(os.Args[1])
 		return
 	}
 	keys := store.NewKVStoreKeys("staking", "slashing")
@@ -513,7 +514,7 @@ func edits(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper.Keeper,
 
 // Create the parent with a real self-delegation. Use the v33 bank
 // and token factory transfer hooks so gas includes both hook lookups.
-func creations(evidence bool) {
+func creations(mode string) {
 	keys := store.NewKVStoreKeys("acc", "bank", "staking", "slashing", "distribution", "tokenfactory", "params", "evidence", "consensus")
 	ctx := testutil.DefaultContextWithKeys(keys, nil, nil).WithBlockHeight(41).WithBlockTime(time.Unix(1749999999, 123456789).UTC())
 	ctx = ctx.WithConsensusParams(cmtproto.ConsensusParams{Validator: &cmtproto.ValidatorParams{PubKeyTypes: []string{"ed25519"}}})
@@ -573,12 +574,16 @@ func creations(evidence bool) {
 	_, err = k.ApplyAndReturnValidatorSetUpdates(ctx)
 	must(err)
 	ctx = ctx.WithBlockHeight(42).WithBlockTime(ctx.BlockTime().Add(time.Second))
-	if evidence {
+	if mode != "creations" {
 		_, err = server.CreateValidator(ctx, makeMsg(2, 12, 1010000))
 		must(err)
 		_, err = k.ApplyAndReturnValidatorSetUpdates(ctx)
 		must(err)
-		misbehavior(ctx, keys, cdc, k, sk)
+		if mode == "penalties" {
+			chargedDowntime(ctx, keys, k, sk)
+		} else {
+			misbehavior(ctx, keys, cdc, k, sk)
+		}
 		return
 	}
 	result := struct {
@@ -799,6 +804,82 @@ func misbehavior(ctx sdk.Context, keys map[string]*store.KVStoreKey, cdc codec.C
 		must(err)
 		tc.Final = changes(before, snapshot(branch, keys))
 		result.Cases = append(result.Cases, tc)
+	}
+	output := json.NewEncoder(os.Stdout)
+	output.SetIndent("", "  ")
+	must(output.Encode(result))
+}
+
+// Slash from the previous commit's power. Height 52 is included in
+// the slash calculation at height 54, while height 51 is too early.
+func chargedDowntime(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper.Keeper, sk slashkeeper.Keeper) {
+	params := slashing.DefaultParams()
+	params.SignedBlocksWindow = 4
+	params.MinSignedPerWindow = math.LegacyMustNewDecFromStr("0.5")
+	params.SlashFractionDowntime = math.LegacyMustNewDecFromStr("0.05")
+	params.DowntimeJailDuration = 61*time.Second + 950*time.Millisecond
+	must(sk.SetParams(ctx, params))
+	owner := sdk.AccAddress(bytes.Repeat([]byte{1}, 20))
+	src, dst := sdk.ValAddress(owner), sdk.ValAddress(bytes.Repeat([]byte{2}, 20))
+	address := (&ed25519.PubKey{Key: bytes.Repeat([]byte{11}, 32)}).Address()
+	cons := sdk.ConsAddress(address)
+	type charge struct {
+		Name           string
+		Initial, Begin records
+		History        []string
+		Final          records
+	}
+	result := struct {
+		Parent records
+		Cases  []charge
+	}{Parent: snapshot(ctx, keys)}
+	for _, name := range []string{"bonded", "round_to_zero", "withdrawal", "early_withdrawal", "outgoing", "early_outgoing", "outgoing_withdrawal", "unbonding", "multiple"} {
+		branch, _ := ctx.CacheContext()
+		height := int64(52)
+		if name == "early_withdrawal" || name == "early_outgoing" {
+			height--
+		}
+		branch = branch.WithBlockHeight(height).WithBlockTime(ctx.BlockTime().Add(9 * time.Second))
+		if name == "round_to_zero" {
+			p := params
+			p.SlashFractionDowntime = math.LegacyMustNewDecFromStr("0.000000000000000001")
+			must(sk.SetParams(branch, p))
+		}
+		if name == "withdrawal" || name == "early_withdrawal" || name == "multiple" {
+			_, _, err := k.Undelegate(branch, owner, src, math.LegacyNewDec(1000011))
+			must(err)
+		}
+		switch name {
+		case "outgoing", "early_outgoing", "outgoing_withdrawal", "unbonding", "multiple":
+			shares := int64(1000021)
+			if name == "unbonding" {
+				shares = 3100021
+			}
+			_, err := k.BeginRedelegation(branch, owner, src, dst, math.LegacyNewDec(shares))
+			must(err)
+			if name == "outgoing_withdrawal" || name == "multiple" {
+				_, _, err = k.Undelegate(branch, owner, dst, math.LegacyNewDec(20001))
+				must(err)
+			}
+		}
+		_, err := k.ApplyAndReturnValidatorSetUpdates(branch)
+		must(err)
+		branch = branch.WithBlockHeight(54).WithBlockTime(ctx.BlockTime().Add(12 * time.Second))
+		info := slashing.NewValidatorSigningInfo(cons, 40, time.Unix(0, 0).UTC(), false, 2)
+		info.IndexOffset = 17
+		must(sk.SetValidatorSigningInfo(branch, cons, info))
+		for _, index := range []int64{0, 1} {
+			must(sk.SetMissedBlockBitmapValue(branch, cons, index, true))
+		}
+		before := snapshot(branch, keys)
+		p, err := sk.GetParams(branch)
+		must(err)
+		must(sk.HandleValidatorSignatureWithParams(branch, p, address, 6, comet.BlockIDFlagAbsent))
+		begin := changes(before, snapshot(branch, keys))
+		history := trackedValidators(branch, k)
+		_, err = k.ApplyAndReturnValidatorSetUpdates(branch)
+		must(err)
+		result.Cases = append(result.Cases, charge{name, changes(result.Parent, before), begin, history, changes(before, snapshot(branch, keys))})
 	}
 	output := json.NewEncoder(os.Stdout)
 	output.SetIndent("", "  ")

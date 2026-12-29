@@ -35,11 +35,16 @@ fn operator_key(index: u8) -> Result<Vec<u8>> {
     ))
 }
 
-fn member(index: u8, power: i64) -> ctypes::Validator {
+pub(super) fn member(index: u8, power: i64) -> ctypes::Validator {
     ctypes::Validator::new(PubKey::Ed25519([9 + index; 32]), power)
 }
 
-fn block_at(height: i64, votes: &str, previous: &ValidatorSet, next: &ValidatorSet) -> Block {
+pub(super) fn block_at(
+    height: i64,
+    votes: &str,
+    previous: &ValidatorSet,
+    next: &ValidatorSet,
+) -> Block {
     let signatures = votes
         .bytes()
         .zip(&previous.validators)
@@ -122,7 +127,7 @@ fn vote_window_jail_and_end_block_match_go() -> Result<()> {
 }
 
 #[test]
-fn downtime_never_ignores_a_nonzero_slash_fraction() -> Result<()> {
+fn downtime_rejects_an_out_of_range_slash_fraction() -> Result<()> {
     use celestia_proto::cosmos::slashing::v1beta1::Params as SlashingParams;
     let fixture = sample_votes()?;
     let case = fixture
@@ -132,14 +137,14 @@ fn downtime_never_ignores_a_nonzero_slash_fraction() -> Result<()> {
         .context("missing single jail")?;
     let mut base = before(&fixture, case)?;
     let mut params: SlashingParams = decode(&read(&base.overlay(&Empty), "slashing", &[0])?)?;
-    params.slash_fraction_downtime = b"1".to_vec();
+    params.slash_fraction_downtime = b"1000000000000000001".to_vec();
     base.set("slashing", vec![0], params.encode_to_vec());
     let previous = ValidatorSet::new(&[member(1, 9), member(2, 8)])?;
     let block = block_at(case.height, &case.votes, &previous, &previous);
     let error = record_votes(&base.overlay(&Empty), &block, &previous)
         .err()
-        .context("accepted nonzero fraction")?;
-    assert_eq!(error.to_string(), "unsupported downtime slash fraction");
+        .context("accepted out-of-range fraction")?;
+    assert_eq!(error.to_string(), "invalid slash fraction");
     Ok(())
 }
 
@@ -217,7 +222,13 @@ fn history_after_vote_penalties_matches_the_go_staking_keeper() -> Result<()> {
         let parent = base.overlay(&Empty);
         let mut writes = Changes::default();
         let staged = begin::prepare_history(&parent, &block.header, &mut writes, Some(&signers))?;
-        let changes = crate::replay::votes::apply(&parent, &block, &signers, staged.active())?;
+        let changes = crate::replay::votes::apply(
+            &parent,
+            &block,
+            &signers,
+            staged.active(),
+            &mut crate::replay::BlockContext::new(&block.header),
+        )?;
         writes.extend(changes);
         staged.persist(&mut writes)?;
         let raw = read(&writes.overlay(&parent), STORE, &history_key(case.height))?;

@@ -7,13 +7,13 @@ use cosmos_sdk_slashing::params::minimum_signed;
 use std::collections::BTreeSet;
 
 mod jail;
-use cosmos_sdk_slashing::{Chunk, MissedBlocks, SigningWindow};
+use cosmos_sdk_slashing::{Chunk, Downtime, MissedBlocks, SigningWindow};
 use cosmos_sdk_store::{address_key, length_prefixed, slashing};
 use ctypes::{BLOCK_ID_FLAG_ABSENT, BLOCK_ID_FLAG_COMMIT, BLOCK_ID_FLAG_NIL, Block, ValidatorSet};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
-use super::{decode, read};
+use super::{BlockContext, decode, read};
 
 const STORE: &str = "slashing";
 const MISSED: MissedBlocks = MissedBlocks::for_sdk(crate::SDK_VERSION);
@@ -76,7 +76,13 @@ pub fn record_votes(
     block: &Block,
     previous: &ValidatorSet,
 ) -> Result<Changes> {
-    apply(store, block, previous, &[])
+    apply(
+        store,
+        block,
+        previous,
+        &[],
+        &mut BlockContext::new(&block.header),
+    )
 }
 
 pub(super) fn params(store: &impl Store) -> Result<Params> {
@@ -88,6 +94,7 @@ pub(super) fn apply(
     block: &Block,
     previous: &ValidatorSet,
     active: &[ctypes::Validator],
+    context: &mut BlockContext<'_>,
 ) -> Result<Changes> {
     let commit = block.last_commit.as_ref().context("missing commit")?;
     ensure!(
@@ -107,6 +114,7 @@ pub(super) fn apply(
     let current: BTreeSet<_> = active.iter().map(|v| v.address.as_slice()).collect();
     let unchanged = current.is_empty() && previous.hash() == block.header.next_validators_hash;
     let mut changes = Changes::default();
+    let mut charged = false;
     for (v, sig) in validators.iter().zip(&commit.signatures) {
         let absent = match sig.block_id_flag {
             BLOCK_ID_FLAG_ABSENT => {
@@ -125,28 +133,34 @@ pub(super) fn apply(
             }
             _ => anyhow::bail!("unknown commit flag"),
         };
-        if !unchanged && !current.contains(v.address.as_slice()) {
-            let (_, validator) = super::staking::power::by_consensus(store, &v.address)?;
+        // A prior charge can change a redelegation destination that
+        // appears later in this commit. Read its updated jail status.
+        if charged || (!unchanged && !current.contains(v.address.as_slice())) {
+            let (_, validator) =
+                super::staking::power::by_consensus(&changes.overlay(store), &v.address)?;
             if validator.jailed {
                 continue;
             }
         }
-        if let Some(info) = update(
+        if let Some((info, penalty)) = update(
             store,
             &mut changes,
             &limits,
             block.header.height,
             &v.address,
+            v.voting_power,
             absent,
         )? {
             jail::apply(
                 store,
                 &mut changes,
                 &params,
-                &block.header,
+                context,
                 &v.address,
                 info,
+                penalty,
             )?;
+            charged |= params.slash_fraction_downtime != b"0";
         }
     }
     Ok(changes)
@@ -158,8 +172,9 @@ fn update(
     limits: &Limits,
     height: i64,
     address: &[u8],
+    power: i64,
     absent: bool,
-) -> Result<Option<SigningInfo>> {
+) -> Result<Option<(SigningInfo, Downtime)>> {
     ensure!(address.len() == 20, "unexpected consensus address length");
     let key = address_key(slashing::SIGNING_INFO, &length_prefixed(address)?);
     let mut info: SigningInfo = decode(&read(store, STORE, &key)?)?;
@@ -200,14 +215,11 @@ fn update(
         size: limits.window,
         min_signed: limits.min_signed,
     };
-    if signing
-        .distribution_height(height, update.counter)
-        .is_some()
-    {
+    if let Some(penalty) = signing.downtime(height, update.counter, power) {
         // The jail clears the whole bitmap, including this vote. A
         // first block past the height threshold can jail even when
         // neither the counter nor the current bit changed.
-        return Ok(Some(info));
+        return Ok(Some((info, penalty)));
     }
     if update.write_vote {
         changes.set(STORE, chunk, bitmap.encode());
@@ -273,9 +285,9 @@ mod tests {
             min_signed: 1000,
         };
         let mut changes = Changes::default();
-        assert!(update(&state, &mut changes, &limits, 3125, &address, false)?.is_none());
+        assert!(update(&state, &mut changes, &limits, 3125, &address, 6, false)?.is_none());
         assert_eq!(changes.iter().count(), 0);
-        assert!(update(&state, &mut changes, &limits, 3125, &address, true)?.is_none());
+        assert!(update(&state, &mut changes, &limits, 3125, &address, 6, true)?.is_none());
         assert_eq!(changes.iter().count(), 2);
         let next = changes
             .get(&state, STORE, &state.key)?
