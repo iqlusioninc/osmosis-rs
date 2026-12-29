@@ -693,6 +693,16 @@ remainder. The fixtures check the positions, global growth, transfers
 and response under the following signed headers. A failed claim rolls
 back the whole message.
 
+Incentive claims settle six uptime intervals for each position. Replay
+truncates each interval separately before combining the payouts. At
+79,270,376 a claim in pool 2639 paid 225,482 uosmo after a spread claim.
+The early withdrawal at 79,270,872 forfeited 73,477 uosmo. Other active
+positions receive the forfeiture at the pool's original scale. When the
+claimant keeps its position, its interval advances by the same amount
+so it cannot collect its own forfeiture. The tests check both sides of
+the one-hour threshold, repeat claims and rollback. Refresh the proofs
+with `python3 scripts/record_incentives.py HTTPS_RPC_URL`.
+
 Replay opens active two-asset positions in initialized pools with positive
 active liquidity. In block 79,259,426 the owner deposited 128,392,494
 uosmo and 6,950,000 units of alloyed allUSDC into pool 3499. Position
@@ -725,7 +735,7 @@ first token plus spread rewards in two denominations. The signed
 receipt and proofs cover the grant, balances, both ticks, all seven
 accumulators, the position and its indexes.
 Partial withdrawals, the final position in a pool, locks, contract hooks
-and forfeited rewards stop replay.
+and forfeitures that require a community pool transfer stop replay.
 
 Every 700 blocks, local replay queries registered alloy pools for their
 liquidity and normalization factors. It recomputes taker fee shares in

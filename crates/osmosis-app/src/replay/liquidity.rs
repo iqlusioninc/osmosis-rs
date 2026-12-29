@@ -269,3 +269,6 @@ pub(super) fn apply(
 
 #[cfg(test)]
 mod spread_tests;
+
+#[cfg(test)]
+mod incentive_tests;

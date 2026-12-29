@@ -37,10 +37,11 @@ fn verify_claim(
         blocked.set("tokenfactory", key, vec![1]);
     }
     let mut rejected = Changes::default();
-    let bad = super::position::spread::apply(
+    let bad = super::position::claim::apply(
         &blocked.overlay(&ante.overlay(&parent)),
+        header.time,
         &tx,
-        &tx.messages[0].value,
+        &tx.messages[0],
         &mut rejected,
     );
     assert!(bad.is_err());

@@ -359,8 +359,14 @@ fn run_messages(
                 gamm::JOIN | gamm::EXIT => {
                     gamm::apply(&parent, tx, message, &mut writes, &mut touched)?
                 }
-                liquidity::position::spread::COLLECT => {
-                    liquidity::position::spread::apply(&parent, tx, &message.value, &mut writes)?
+                liquidity::position::claim::SPREAD | liquidity::position::claim::INCENTIVES => {
+                    liquidity::position::claim::apply(
+                        &parent,
+                        header.time,
+                        tx,
+                        message,
+                        &mut writes,
+                    )?
                 }
                 liquidity::position::withdraw::WITHDRAW => liquidity::position::withdraw::apply(
                     &parent,

@@ -3,8 +3,8 @@
 //! even though the bank sends positive amounts back to the owner.
 
 mod accumulators;
+pub(in crate::replay) mod claim;
 pub(in crate::replay) mod create;
-pub(in crate::replay) mod spread;
 pub(in crate::replay) mod withdraw;
 
 use anyhow::{Context as _, Result, ensure};

@@ -143,8 +143,9 @@ pub(super) fn sign_bytes(
             crate::replay::gamm::JOIN | crate::replay::gamm::EXIT => {
                 crate::replay::gamm::legacy(entry)?
             }
-            crate::replay::liquidity::position::spread::COLLECT => {
-                crate::replay::liquidity::position::spread::legacy(&entry.value)?
+            crate::replay::liquidity::position::claim::SPREAD
+            | crate::replay::liquidity::position::claim::INCENTIVES => {
+                crate::replay::liquidity::position::claim::legacy(entry)?
             }
             crate::replay::liquidity::position::withdraw::WITHDRAW => {
                 crate::replay::liquidity::position::withdraw::legacy(&entry.value)?
