@@ -476,9 +476,11 @@ to reproduce six vote-window cases and their pre-EndBlock staking history in
 `staking/tests/rotation/downtime.json`. The `unjail` argument records eleven
 `MsgUnjail` cases in `staking/tests/rotation/unjail.json`. These compare
 the Amino message, handler gas, ABCI code, end-block writes and staking
-pool balances. The `evidence` argument records 18 BeginBlock cases in
+pool balances. The `evidence` argument records 19 BeginBlock cases in
 `staking/tests/rotation/evidence.json`. The comparison covers writes
 before and after validator selection and the historical validator rows.
+It also covers the keeper error when a full redemption removes an unbonded
+destination before the penalty looks it up again.
 
 Replay verifies that the signer controls the validator and applies the
 SDK self-delegation and signing rules at the block timestamp. Once an

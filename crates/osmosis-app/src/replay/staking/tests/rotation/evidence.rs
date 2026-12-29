@@ -15,6 +15,8 @@ struct EvidenceFixture {
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct EvidenceCase {
+    #[serde(default)]
+    removed_destination: bool,
     name: String,
     initial: Rows,
     items: Vec<String>,
@@ -41,8 +43,16 @@ fn compare(parent: &impl OrderedStore, case: EvidenceCase) -> Result<()> {
         .iter()
         .map(|raw| decode::<Misbehavior>(&hex::decode(raw)?))
         .collect::<Result<Vec<_>>>()?;
-    let mut pending =
-        evidence::apply(&base, &mut crate::replay::BlockContext::new(&header), items)?;
+    let outcome = evidence::apply(&base, &mut crate::replay::BlockContext::new(&header), items);
+    if case.removed_destination {
+        let error = outcome.err().context("accepted a removed destination")?;
+        assert_eq!(
+            error.to_string(),
+            "missing redelegation destination after slash"
+        );
+        return Ok(());
+    }
+    let mut pending = outcome?;
     // The replay stages power ranks once for all in-block changes. Compare
     // these rows after that pass, including all inserts and removals.
     let mut begin = case.begin;
@@ -97,7 +107,15 @@ fn compare(parent: &impl OrderedStore, case: EvidenceCase) -> Result<()> {
 #[test]
 fn evidence_penalties_match_v33_keepers() -> Result<()> {
     let fixture: EvidenceFixture = serde_json::from_str(include_str!("evidence.json"))?;
-    assert_eq!(fixture.cases.len(), 18);
+    assert_eq!(fixture.cases.len(), 19);
+    assert_eq!(
+        fixture
+            .cases
+            .iter()
+            .filter(|case| case.removed_destination)
+            .count(),
+        1
+    );
     let state = records(&fixture.parent)?;
     let parent = state.overlay(&Empty);
     for case in fixture.cases {
