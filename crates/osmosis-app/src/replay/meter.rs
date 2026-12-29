@@ -19,12 +19,25 @@ const KV: GasConfig = GasConfig::kv();
 const SMART_ACTIVE: &[u8] = b"smartaccount/IsSmartAccountActive";
 const DENOM: &str = "uosmo";
 
-pub(super) fn covers(messages: &[Any], had_key: bool) -> Result<bool> {
+pub(super) struct Ante<'a> {
+    pub fee: &'a tx::FeePayment<'a>,
+    pub number: u64,
+    pub size: usize,
+    pub memo_params: Option<Vec<u8>>,
+    pub first_key: Option<Vec<u8>>,
+}
+
+pub(super) fn covers(
+    store: &impl Store,
+    fee: &tx::FeePayment<'_>,
+    messages: &[Any],
+    had_key: bool,
+) -> Result<bool> {
     let [msg] = messages else { return Ok(false) };
     match msg.type_url.as_str() {
-        DELEGATE => Ok(had_key),
+        DELEGATE => Ok(had_key && fee.pool.is_none()),
         #[cfg(feature = "wasm")]
-        super::ibc::TRANSFER => {
+        super::ibc::TRANSFER if fee.pool.is_none() => {
             let transfer = super::ibc::decode_transfer(&msg.value)?;
             Ok(transfer
                 .token
@@ -32,7 +45,13 @@ pub(super) fn covers(messages: &[Any], had_key: bool) -> Result<bool> {
         }
         send::MSG_SEND => {
             let msg: send::Send = decode(&msg.value)?;
-            Ok(matches!(msg.coins.as_slice(), [coin] if coin.denom == DENOM))
+            if !matches!(msg.coins.as_slice(), [coin] if coin.denom == DENOM) {
+                return Ok(false);
+            }
+            match fee.pool {
+                None => Ok(true),
+                Some(id) => Ok(crate::pools::route_type(store, id)? == 0),
+            }
         }
         _ => Ok(false),
     }
@@ -51,7 +70,7 @@ impl Meter {
     ) -> Result<Delivery> {
         let charged = match tx.messages[0].type_url.as_str() {
             DELEGATE => self.delegate(store, &delivery.changes, tx, u64::try_from(height)?),
-            send::MSG_SEND => self.native_send(store, &delivery.changes, tx),
+            send::MSG_SEND => self.native_send(store, &delivery, tx),
             _ => anyhow::bail!("unmetered transaction"),
         }
         .and_then(|()| {
@@ -106,12 +125,26 @@ impl Meter {
         Ok(())
     }
 
+    fn send_enabled(&mut self, store: &impl Store, denom: &str) -> Result<()> {
+        self.read(store, "bank", bank::PARAMS)?;
+        self.charge(KV.has())?;
+        let enabled = bank::denom_key(bank::SEND_ENABLED, denom.as_bytes());
+        if let Some(raw) = store.get("bank", &enabled)? {
+            self.cached(&enabled, &raw)?;
+        }
+        Ok(())
+    }
+
     fn send_hooks(&mut self, store: &impl Store) -> Result<()> {
-        let key = tokenfactory::before_send_hook_key(DENOM);
+        self.denom_hooks(store, DENOM)
+    }
+
+    fn denom_hooks(&mut self, store: &impl Store, denom: &str) -> Result<()> {
+        let key = tokenfactory::before_send_hook_key(denom);
         // The token factory calls its blocking and tracking hooks separately.
         ensure!(
             self.get(store, "tokenfactory", &key)?.is_none(),
-            "native token hook"
+            "metered token hook unsupported"
         );
         self.cached(&key, &[])
     }
@@ -151,33 +184,69 @@ impl Meter {
     }
 
     fn balance(&mut self, before: &impl Store, after: &impl Store, owner: &[u8]) -> Result<()> {
-        let key = Self::balance_key(owner)?;
-        self.get(before, "bank", &key)?;
-        self.set_balance(owner, after.get("bank", &key)?)
+        self.denom_balance(before, after, owner, DENOM)
     }
 
-    // Classic v33 ante, one secp256k1 signer paying a native fee.
+    fn denom_balance(
+        &mut self,
+        before: &impl Store,
+        after: &impl Store,
+        owner: &[u8],
+        denom: &str,
+    ) -> Result<()> {
+        let key = bank::balance_key(&length_prefixed(owner)?, denom.as_bytes());
+        self.get(before, "bank", &key)?;
+        self.set_denom_balance(owner, denom, after.get("bank", &key)?)
+    }
+
+    // In FinalizeBlock, the fee decorator checks registration before
+    // IsSufficientFee, ConvertToBaseToken and CalcFeeSpotPrice each
+    // consult the base denomination. Both conversion paths look up the
+    // fee token again. An in-memory route hit costs the same as a read.
+    fn conversion(&mut self, store: &impl Store, fee: &tx::FeePayment<'_>) -> Result<()> {
+        self.base_denom(store)?;
+        let Some(id) = fee.pool else {
+            self.base_denom(store)?;
+            return self.base_denom(store);
+        };
+        let key = tx::fee_token_key(fee.denom);
+        self.charge(KV.has())?;
+        let registered = self.read(store, "txfees", &key)?;
+        self.base_denom(store)?;
+        for _ in 0..2 {
+            self.base_denom(store)?;
+            self.charge(KV.has())?;
+            self.cached(&key, &registered)?;
+        }
+        self.read(store, "poolmanager", &crate::pools::route_key(id))?;
+        self.charge(KV.has())?;
+        self.read(store, "gamm", &crate::pools::gamm_key(id))?;
+        Ok(())
+    }
+
+    // Classic v33 ante with one secp256k1 signer.
     // An ante gas failure has a different rollback boundary, so it stops
     // replay before the message meter can classify a failed transaction.
     pub(super) fn ante(
         store: &impl Store,
         writes: &Changes,
         tx: &tx::Authenticated,
-        number: u64,
-        size: usize,
-        memo_params: Option<Vec<u8>>,
-        first_key: Option<Vec<u8>>,
+        input: Ante<'_>,
     ) -> Result<Self> {
+        let Ante {
+            fee,
+            number,
+            size,
+            memo_params,
+            first_key,
+        } = input;
         let mut meter = Self(TransactionGas::new(u64::try_from(tx.gas_wanted)?));
         let signed = &tx.address;
         let after = writes.overlay(store);
         let counter = wasmd::TX_COUNTER;
         meter.get(store, wasmd::STORE, counter)?;
         meter.set(counter, &super::read(&after, wasmd::STORE, counter)?)?;
-        // Native fee checks in the mempool fee decorator and fee conversion.
-        for _ in 0..3 {
-            meter.base_denom(store)?;
-        }
+        meter.conversion(store, fee)?;
         // The memo decorator conditionally reads the same parameters as
         // the size decorator. Reuse its proof, but charge both SDK reads.
         let raw = if let Some(params) = memo_params {
@@ -196,15 +265,16 @@ impl Meter {
         .map_err(|e| anyhow::anyhow!("tx size: {e:?}"))?;
         meter.read(store, "params", SMART_ACTIVE)?;
 
-        let collector = balances::module("fee_collector");
+        let collector = balances::module(fee.collector());
         let key = auth::account_key(signed);
         let account = meter.read(store, "acc", &key)?;
         meter.base_denom(store)?;
         meter.account(store, &collector)?;
-        meter.send_hooks(store)?;
+        meter.denom_hooks(store, fee.denom)?;
         meter.cached(&key, &account)?;
-        meter.balance(store, &after, signed)?;
-        meter.balance(store, &after, &collector)?;
+        for owner in [signed.as_slice(), collector.as_slice()] {
+            meter.denom_balance(store, &after, owner, fee.denom)?;
+        }
         meter.charge(KV.has())?;
 
         // SetPubKey, ValidateSigCount, SigGasConsume and SigVerification.

@@ -13,7 +13,7 @@ use cosmos_sdk_ibc::{
     transfer::{self, PORT_ID},
 };
 use cosmos_sdk_math::Int;
-use cosmos_sdk_store::{bank, length_prefixed, tokenfactory, wasmd};
+use cosmos_sdk_store::{bank, wasmd};
 use osmosis_state::{Changes, Store};
 
 impl Meter {
@@ -51,12 +51,7 @@ impl Meter {
         let module = balances::module(PORT_ID);
         ensure!(owner != module, "expected a user voucher return");
         self.read(store, PORT_ID, transfer::PARAMS_KEY)?;
-        self.read(store, "bank", bank::PARAMS)?;
-        self.charge(KV.has())?;
-        let enabled = bank::denom_key(bank::SEND_ENABLED, denom.as_bytes());
-        if let Some(raw) = store.get("bank", &enabled)? {
-            self.cached(&enabled, &raw)?;
-        }
+        self.send_enabled(store, denom)?;
         self.read(
             store,
             "ibc",
@@ -68,12 +63,7 @@ impl Meter {
         self.cached(&cap, &[0; 8])?;
         self.read(store, PORT_ID, &crate::IBC_HOST.denom_key(&hash))?;
         self.account(store, &module)?;
-        let hook = tokenfactory::before_send_hook_key(denom);
-        ensure!(
-            self.get(store, "tokenfactory", &hook)?.is_none(),
-            "unsupported transfer hook"
-        );
-        self.cached(&hook, &[])?;
+        self.denom_hooks(store, denom)?;
         self.account(store, &owner)?;
 
         let mut credit = Changes::default();
@@ -108,18 +98,6 @@ impl Meter {
             )
             .map_err(|e| anyhow::anyhow!("contract setup gas: {e:?}"))?;
         Ok(())
-    }
-
-    fn denom_balance(
-        &mut self,
-        before: &impl Store,
-        after: &impl Store,
-        owner: &[u8],
-        denom: &str,
-    ) -> Result<()> {
-        let key = bank::balance_key(&length_prefixed(owner)?, denom.as_bytes());
-        self.get(before, "bank", &key)?;
-        self.set_denom_balance(owner, denom, after.get("bank", &key)?)
     }
 }
 

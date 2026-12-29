@@ -88,7 +88,7 @@ struct Fee {
 }
 
 // x/txfees v33 registers each alternative fee token under its denomination.
-// Its pool ID is used later by the epoch hook. Ante sends the original coin.
+// Ante quotes the registered pool, then transfers the original fee coin.
 #[derive(Clone, Message)]
 struct FeeToken {
     #[prost(string, tag = "1")]
@@ -97,30 +97,44 @@ struct FeeToken {
     pool: u64,
 }
 
-fn fee_collector(store: &impl Store, denom: &str) -> Result<&'static str> {
+pub(super) fn fee_token_key(denom: &str) -> Vec<u8> {
+    [b"fee_tokens".as_slice(), denom.as_bytes()].concat()
+}
+
+fn fee_pool(store: &impl Store, denom: &str) -> Result<Option<u64>> {
     if denom == "uosmo" {
-        return Ok("fee_collector");
+        return Ok(None);
     }
     crate::fees::validate_denom(denom)?;
     ensure!(
         read(store, "txfees", b"base_denom")? == b"uosmo",
         "unsupported base fee token"
     );
-    let key = [b"fee_tokens".as_slice(), denom.as_bytes()].concat();
+    let key = fee_token_key(denom);
     let token: FeeToken = decode(&read(store, "txfees", &key)?)?;
     ensure!(
         token.denom == denom && token.pool > 0,
         "invalid registered fee token"
     );
-    Ok("non_native_fee_collector")
+    Ok(Some(token.pool))
 }
 
 // Resolve the registered token once, before invoking an authenticator.
 // The hook and the subsequent bank debit use the same checked payment.
-struct FeePayment<'a> {
-    collector: &'static str,
-    denom: &'a str,
+pub(super) struct FeePayment<'a> {
+    pub(super) pool: Option<u64>,
+    pub(super) denom: &'a str,
     amount: cosmos_sdk_math::Int,
+}
+
+impl FeePayment<'_> {
+    pub(super) fn collector(&self) -> &'static str {
+        if self.pool.is_some() {
+            "non_native_fee_collector"
+        } else {
+            "fee_collector"
+        }
+    }
 }
 
 impl Fee {
@@ -129,11 +143,11 @@ impl Fee {
         let Some(coin) = self.amount.first() else {
             return Ok(None);
         };
-        let collector = fee_collector(store, &coin.denom)?;
+        let pool = fee_pool(store, &coin.denom)?;
         let value = amount(&coin.amount)?;
         ensure!(value.is_positive(), "nonpositive transaction fee");
         Ok(Some(FeePayment {
-            collector,
+            pool,
             denom: &coin.denom,
             amount: value,
         }))
@@ -530,12 +544,12 @@ fn admit(
             index,
         )?;
     }
-    if let Some(payment) = payment {
+    if let Some(payment) = &payment {
         balances::transfer(
             store,
             changes,
             &address,
-            &balances::module(payment.collector),
+            &balances::module(payment.collector()),
             payment.denom,
             &payment.amount,
         )?;
@@ -551,13 +565,15 @@ fn admit(
     }
     // Both classic modes use the same size and signature decorators.
     // An authenticator handles its own gas and post-handler charges.
-    let meter = matches!(fee.amount.as_slice(), [c] if c.denom == "uosmo")
-        && super::meter::covers(&body.messages, had_key)?;
-    #[cfg(feature = "wasm")]
-    let meter = meter && hooks.is_none();
+    let metered = match payment.as_ref() {
+        #[cfg(feature = "wasm")]
+        _ if hooks.is_some() => None,
+        Some(fee) if super::meter::covers(store, fee, &body.messages, had_key)? => Some(fee),
+        _ => None,
+    };
     // SetPubKey writes the first key before IncrementSequence overwrites
     // the same account. Only the gas calculation needs the first encoding.
-    let first_key = (meter && !had_key).then(|| wrap_account(&account).encode_to_vec());
+    let first_key = (metered.is_some() && !had_key).then(|| wrap_account(&account).encode_to_vec());
     account.sequence = account
         .sequence
         .checked_add(1)
@@ -569,16 +585,19 @@ fn admit(
         messages: body.messages,
         gas_wanted: i64::try_from(fee.gas_limit)?,
     };
-    let gas = meter
-        .then(|| {
+    let gas = metered
+        .map(|fee| {
             super::meter::Meter::ante(
                 store,
                 changes,
                 &tx,
-                account.number,
-                bytes.len(),
-                memo_params,
-                first_key,
+                super::meter::Ante {
+                    fee,
+                    number: account.number,
+                    size: bytes.len(),
+                    memo_params,
+                    first_key,
+                },
             )
         })
         .transpose()?;

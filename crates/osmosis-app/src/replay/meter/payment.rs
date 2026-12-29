@@ -2,10 +2,10 @@
 //! index writes that are overwritten later in the same transaction.
 
 use anyhow::Result;
-use cosmos_sdk_store::{auth, bank};
+use cosmos_sdk_store::auth;
 use osmosis_state::{Changes, Store};
 
-use super::{DENOM, KV, Meter};
+use super::{DENOM, Delivery, KV, Meter};
 use crate::replay::{amount, balances, decode, read, send, tx};
 
 impl Meter {
@@ -44,21 +44,22 @@ impl Meter {
     pub(super) fn native_send(
         &mut self,
         store: &impl Store,
-        writes: &Changes,
+        delivery: &Delivery,
         tx: &tx::Authenticated,
     ) -> Result<()> {
         let msg: send::Send = decode(&tx.messages[0].value)?;
         let to = balances::address(&msg.to)?;
-        let after = writes.overlay(store);
+        let after = delivery.changes.overlay(store);
 
-        self.read(store, "bank", bank::PARAMS)?;
-        self.charge(KV.has())?;
-        let key = bank::denom_key(bank::SEND_ENABLED, DENOM.as_bytes());
-        if let Some(enabled) = store.get("bank", &key)? {
-            self.cached(&key, &enabled)?;
-        }
+        self.send_enabled(store, DENOM)?;
         self.send_hooks(store)?;
         self.account(store, &tx.address)?;
+        if delivery.receipt.code == 5 {
+            // A rejected debit reads the locked coins and balance, then
+            // returns before the first balance write or recipient lookup.
+            self.get(store, "bank", &Self::balance_key(&tx.address)?)?;
+            return Ok(());
+        }
         if tx.address == to {
             // Reconstruct the intermediate debit. Crediting a self-send
             // reads that balance even when the final value is unchanged.

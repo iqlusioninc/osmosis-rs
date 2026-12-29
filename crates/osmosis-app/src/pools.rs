@@ -103,11 +103,15 @@ pub(crate) fn native_denoms(store: &impl Store, id: u64) -> Result<Option<Vec<St
     Ok(Some(denoms))
 }
 
-fn gamm_record(store: &impl Store, id: u64) -> Result<Option<Fields>> {
+pub(crate) fn gamm_key(id: u64) -> [u8; 9] {
     let mut key = [2; 9];
     key[1..].copy_from_slice(&id.to_be_bytes());
+    key
+}
+
+fn gamm_record(store: &impl Store, id: u64) -> Result<Option<Fields>> {
     store
-        .get("gamm", &key)?
+        .get("gamm", &gamm_key(id))?
         .map(|bytes| gamm(&bytes, id))
         .transpose()
 }
@@ -147,10 +151,14 @@ pub(crate) fn protocol_type(store: &impl Store, id: u64) -> Result<i32> {
     }
 }
 
+pub(crate) fn route_key(id: u64) -> Vec<u8> {
+    format!("\x02{id}").into_bytes()
+}
+
 pub(crate) fn route_type(store: &impl Store, id: u64) -> Result<i32> {
     // Both keys here use decimal ASCII IDs, unlike GAMM's binary key.
     let bytes = store
-        .get("poolmanager", format!("\x02{id}").as_bytes())?
+        .get("poolmanager", &route_key(id))?
         .with_context(|| format!("pool {id} not found"))?;
     let route = ModuleRoute::decode(bytes.as_slice())?;
     // SetPoolRoute writes only the type. The ID lives in the key.
