@@ -9,7 +9,7 @@ use anyhow::{Context as _, Result, ensure};
 use osmosis_state::OrderedStore;
 
 use super::{Estimate, Kind, quotes::quote_with_fee};
-use crate::fees::{Int, TakerFee};
+use crate::fees::{Int, QuoteFees};
 
 /// Maximum number of pools in a client quote. Each pool may need multiple
 /// authenticated reads to locate ticks.
@@ -77,7 +77,7 @@ pub fn route(
     amount: &Int,
     kind: Kind,
 ) -> Result<Vec<Estimate>> {
-    route_with_fee(store, token_in, hops, amount, kind, TakerFee::Charge)
+    route_with_fee(store, token_in, hops, amount, kind, QuoteFees::Charge)
 }
 
 pub(crate) fn route_with_fee(
@@ -86,7 +86,7 @@ pub(crate) fn route_with_fee(
     hops: &[Hop],
     amount: &Int,
     kind: Kind,
-    fee: TakerFee,
+    fee: QuoteFees,
 ) -> Result<Vec<Estimate>> {
     ensure!(
         (1..=MAX_HOPS).contains(&hops.len()),
@@ -99,7 +99,7 @@ pub(crate) fn route_with_fee(
         // Protocol estimates probe each leg against a single state,
         // including when a hot route returns through the same pool.
         ensure!(
-            matches!(fee, TakerFee::Protocol) || seen.insert(hop.pool_id),
+            matches!(fee, QuoteFees::Protocol) || seen.insert(hop.pool_id),
             "pool {} occurs twice",
             hop.pool_id
         );

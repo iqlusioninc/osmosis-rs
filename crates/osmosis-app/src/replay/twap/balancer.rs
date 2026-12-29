@@ -99,7 +99,7 @@ fn verify<const POOL: u64>(changes: &Changes, data: Fixture<POOL>) -> Result<()>
 
 #[test]
 fn one_zero_spot_preserves_the_reverse_price_and_geometric_total() -> Result<()> {
-    use crate::fees::TakerFee;
+    use crate::fees::QuoteFees;
     const POOL: u64 = 3320;
     let data: Fixture<POOL> = serde_json::from_str(include_str!(
         "../../../tests/fixtures/balancer-79258804.json"
@@ -122,7 +122,7 @@ fn one_zero_spot_preserves_the_reverse_price_and_geometric_total() -> Result<()>
         }],
         &Int::unmarshal(b"199800000000000000000000")?,
         Kind::ExactIn,
-        TakerFee::Protocol,
+        QuoteFees::Protocol,
     )?;
     let quote = quotes.first().context("missing Balancer hop")?;
     assert_eq!(quote.output(), &Int::from_u64(18_121));

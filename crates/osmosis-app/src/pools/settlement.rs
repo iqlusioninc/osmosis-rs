@@ -163,7 +163,7 @@ impl Stableswap {
             let scaled = amount.checked_quo(&Int::from_u64(factor))?;
             ensure!(
                 scaled.is_positive() && scaled <= max,
-                "out of range scaled amount"
+                super::NoQuote::ScaledLiquidity
             );
         }
         Ok(())

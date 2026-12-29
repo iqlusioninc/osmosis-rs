@@ -50,18 +50,27 @@ pub(crate) fn validate_next(previous: &str, denom: &str) -> Result<()> {
 /// Only absence of a pair override selects the default. A failed proof, a
 /// missing default, or malformed state returns an error.
 pub fn trading_pair_fee(store: &impl Store, token_in: &str, token_out: &str) -> Result<LegacyDec> {
-    TakerFee::Charge.rate(store, token_in, token_out)
+    QuoteFees::Charge.rate(store, token_in, token_out)
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum TakerFee {
+pub(crate) enum QuoteFees {
     Charge,
     // The v33 protocol module estimates trades without taker fees.
     // Execution must independently check its address against the whitelist.
     Protocol,
+    // Distribution thresholds use CalcOutAmtGivenIn with a zero spread.
+    IncentiveProbe,
 }
 
-impl TakerFee {
+impl QuoteFees {
+    pub(crate) fn spread(self, configured: &str) -> &str {
+        match self {
+            Self::IncentiveProbe => "0",
+            Self::Charge | Self::Protocol => configured,
+        }
+    }
+
     pub(crate) fn rate(
         self,
         store: &impl Store,
@@ -73,7 +82,7 @@ impl TakerFee {
         ensure!(token_in != token_out, "denominations must differ");
         match self {
             Self::Charge => stored_rate(store, token_in, token_out),
-            Self::Protocol => Ok(LegacyDec::zero()),
+            Self::Protocol | Self::IncentiveProbe => Ok(LegacyDec::zero()),
         }
     }
 }

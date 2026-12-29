@@ -83,7 +83,11 @@ fn step(bytes: &[u8]) -> Result<Int> {
     Ok(n)
 }
 
-pub(super) fn lookup(store: &impl Store, base: &str, other: &str) -> Result<Option<u64>> {
+pub(in crate::replay) fn lookup(
+    store: &impl Store,
+    base: &str,
+    other: &str,
+) -> Result<Option<u64>> {
     let key = format!("\x02\x02{base}|{other}");
     let Some(value) = store.get(STORE, key.as_bytes())? else {
         return Ok(None);
@@ -101,6 +105,24 @@ fn hop(pool_id: u64, output: &str) -> Hop {
 }
 
 impl Config {
+    pub(super) fn daily_bases(self) -> Result<Vec<String>> {
+        ensure!(
+            self.weights.wasm.is_empty(),
+            "weighted protocol contract pools unsupported"
+        );
+        let mut bases = self
+            .bases
+            .into_iter()
+            .map(|(denom, _)| denom)
+            .collect::<Vec<_>>();
+        bases.sort_unstable();
+        ensure!(
+            bases.windows(2).all(|p| p[0] != p[1]),
+            "duplicate protocol base"
+        );
+        Ok(bases)
+    }
+
     pub(super) fn load(store: &impl Store) -> Result<Self> {
         let raw = read(store, STORE, &[15, 15])?;
         ensure!(raw.len() <= MAX_CONFIG_BYTES, "oversized pool weights");

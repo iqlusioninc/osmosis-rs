@@ -18,12 +18,14 @@ pub(crate) enum NoQuote {
     NoTicks(u64),
     ZeroOutput,
     StableswapReserve,
+    ScaledLiquidity,
 }
 impl std::fmt::Display for NoQuote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoPosition(id) => write!(f, "pool {id} has no position"),
             Self::NoTicks(id) => write!(f, "no further initialized tick in pool {id}"),
+            Self::ScaledLiquidity => f.write_str("out of range scaled amount"),
             Self::StableswapReserve => f.write_str("trade exceeds Stableswap reserve"),
             Self::ZeroOutput => f.write_str("swap rounds to zero"),
         }
@@ -109,7 +111,7 @@ pub fn quote(
         token_out,
         amount,
         kind,
-        fees::TakerFee::Charge,
+        fees::QuoteFees::Charge,
     )
 }
 
@@ -120,7 +122,7 @@ pub(crate) fn quote_with_fee(
     token_out: &str,
     amount: &Int,
     kind: Kind,
-    fee: fees::TakerFee,
+    fee: fees::QuoteFees,
 ) -> Result<Estimate> {
     ensure!(id != 0, "pool IDs start at one");
     ensure!(amount.is_positive(), "amount must be positive");
@@ -131,7 +133,7 @@ pub(crate) fn quote_with_fee(
     let rate = fee.rate(store, token_in, token_out)?;
     match &pool {
         Fields::Balancer(p) => quote_gamm(
-            &p.pool_params.swap_fee,
+            fee.spread(&p.pool_params.swap_fee),
             &rate,
             kind,
             amount,
@@ -141,7 +143,7 @@ pub(crate) fn quote_with_fee(
         )
         .map(Estimate::Balancer),
         Fields::Stableswap(p) => quote_gamm(
-            &p.pool_params.swap_fee,
+            fee.spread(&p.pool_params.swap_fee),
             &rate,
             kind,
             amount,

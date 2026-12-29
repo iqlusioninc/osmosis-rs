@@ -1,6 +1,8 @@
 //! Add one coin to an existing, non-unlocking period lock.
 
 mod accumulation;
+mod rewards;
+pub(super) use rewards::{Stake, eligible};
 #[cfg(test)]
 mod tests;
 

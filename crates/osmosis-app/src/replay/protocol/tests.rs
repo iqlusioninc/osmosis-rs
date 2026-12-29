@@ -92,7 +92,16 @@ fn post_swap_profit_points_and_writes_match_signed_state() -> Result<()> {
     );
 
     let mut prices = BTreeMap::new();
-    let post = run(&store, header, hooks, &mut prices)?;
+    let post = run(&store, header, &[], hooks, &mut prices)?;
+    // An auction bid has no user swaps. Earlier BeginBlock swaps still
+    // use its post-handler and the same per-block point budget.
+    let mut epoch_prices = BTreeMap::new();
+    let epoch = run(&store, header, hooks, &[], &mut epoch_prices)?;
+    assert!(post.iter().eq(epoch.iter()));
+    assert!(prices.keys().eq(epoch_prices.keys()));
+    let many = vec![hooks[0].clone(); MAX_SWAPS + 1];
+    assert!(run(&store, header, &[], &many, &mut BTreeMap::new()).is_err());
+
     assert_eq!(
         prices.keys().copied().collect::<Vec<_>>(),
         [1339, 1460, 1464]
@@ -133,7 +142,7 @@ fn post_swap_profit_points_and_writes_match_signed_state() -> Result<()> {
     limited.set(STORE, vec![14, 14], (HEIGHT + 1).to_be_bytes().to_vec());
     limited.set(STORE, vec![13, 13], 90u64.to_be_bytes().to_vec());
     let mut prices = BTreeMap::new();
-    let skipped = run(&limited.overlay(&store), header, hooks, &mut prices)?;
+    let skipped = run(&limited.overlay(&store), header, &[], hooks, &mut prices)?;
     assert_eq!(skipped.iter().count(), 0);
     assert!(prices.is_empty());
 
@@ -145,7 +154,7 @@ fn post_swap_profit_points_and_writes_match_signed_state() -> Result<()> {
         b"[]".to_vec(),
     );
     let mut prices = BTreeMap::new();
-    let rejected = run(&restricted.overlay(&store), header, hooks, &mut prices);
+    let rejected = run(&restricted.overlay(&store), header, &[], hooks, &mut prices);
     assert!(rejected.is_err_and(|e| e.to_string().contains("not exempt")));
     assert!(prices.is_empty());
     Ok(())
@@ -153,7 +162,7 @@ fn post_swap_profit_points_and_writes_match_signed_state() -> Result<()> {
 
 #[test]
 fn a_proven_end_of_liquidity_skips_the_route_but_a_missing_proof_stops_replay() -> Result<()> {
-    use crate::fees::TakerFee;
+    use crate::fees::QuoteFees;
     use crate::pools::NoQuote;
 
     let mut rpc = Recording(serde_json::from_str(include_str!(
@@ -184,7 +193,7 @@ fn a_proven_end_of_liquidity_skips_the_route_but_a_missing_proof_stops_replay() 
         &hops,
         &step,
         Kind::ExactIn,
-        TakerFee::Protocol,
+        QuoteFees::Protocol,
     );
     assert!(matches!(
         estimate

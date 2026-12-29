@@ -12,12 +12,14 @@ mod contract;
 #[cfg(feature = "wasm")]
 pub(crate) use contract::{CosmWasmPool, stargate_estimate, stargate_pool};
 
+mod ranking;
+pub(crate) use ranking::candidate;
 mod settlement;
 pub(crate) use settlement::{Gamm, LiquidityChange, settle_liquidity, update_gamm};
 mod quotes;
 mod routes;
 pub use quotes::{Estimate, GammQuote, Kind, quote};
-pub(crate) use quotes::{GammZeroOutput, NoQuote};
+pub(crate) use quotes::{GammZeroOutput, NoQuote, quote_with_fee};
 pub use routes::{Hop, MAX_HOPS, route};
 pub(crate) use routes::{Route, route_with_fee, trading_order};
 
@@ -484,7 +486,7 @@ mod tests {
 
     #[test]
     fn tiny_gamm_probes_only_skip_rounded_output() -> Result<()> {
-        use crate::fees::{Int, TakerFee};
+        use crate::fees::{Int, QuoteFees};
         let coins = ["uatom", "uosmo"].map(|denom| Coin {
             denom: denom.to_owned(),
             amount: "1000000".to_owned(),
@@ -521,7 +523,7 @@ mod tests {
                     denom,
                     &Int::from_u64(amount),
                     Kind::ExactIn,
-                    TakerFee::Protocol,
+                    QuoteFees::Protocol,
                 )
             };
             let error = probe("uosmo", 1).err().context("expected a zero output")?;

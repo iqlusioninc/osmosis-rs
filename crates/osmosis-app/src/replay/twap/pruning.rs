@@ -32,6 +32,39 @@ struct State {
     last_pool: u64,
 }
 
+pub(in crate::replay) fn schedule(
+    store: &impl OrderedStore,
+    changes: &mut Changes,
+    time: Time,
+    id: &str,
+) -> Result<()> {
+    use crate::replay::epochs::parameter;
+    let epoch: String = parameter(store, b"twap/PruneEpochIdentifier")?;
+    if id != epoch {
+        return Ok(());
+    }
+    let period: String = parameter(store, b"twap/RecordHistoryKeepPeriod")?;
+    let keep = period.parse::<i64>()?;
+    ensure!(keep > 0, "nonpositive TWAP history period");
+    let last_pool = pools::count(store)?;
+    if last_pool == 0 {
+        return Ok(());
+    }
+    let nanos = time.unix_nanos() - i128::from(keep);
+    let cutoff = Timestamp {
+        seconds: i64::try_from(nanos.div_euclid(1_000_000_000))?,
+        nanos: i32::try_from(nanos.rem_euclid(1_000_000_000))?,
+    };
+    validate_timestamp(cutoff.seconds, cutoff.nanos).context("invalid TWAP history period")?;
+    let state = State {
+        active: true,
+        cutoff,
+        last_pool,
+    };
+    changes.set(STORE, KEY.to_vec(), state.encode_to_vec());
+    Ok(())
+}
+
 pub(in crate::replay) fn end_block(store: &impl OrderedStore) -> Result<Changes> {
     prune(store, |id| {
         if let Some(denoms) = pools::native_denoms(store, id)? {

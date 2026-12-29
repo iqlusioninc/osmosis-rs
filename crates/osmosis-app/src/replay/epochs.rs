@@ -4,6 +4,10 @@
 #[cfg(test)]
 mod tests;
 
+mod fees;
+mod incentives;
+mod ranking;
+
 use anyhow::{Context as _, Result, ensure};
 use cosmos_sdk_types::time::{duration_from_proto, unix_nanos, validate_timestamp};
 use ctypes::Time;
@@ -101,5 +105,66 @@ pub(super) fn advance(
         "unknown epoch schedule"
     );
     changes.extend(staged);
+    Ok(())
+}
+
+pub(super) fn parameter<T: serde::de::DeserializeOwned>(
+    store: &impl osmosis_state::Store,
+    key: &[u8],
+) -> Result<T> {
+    let bytes = super::read(store, "params", key)?;
+    ensure!(bytes.len() <= 64 * 1024, "oversized epoch parameter");
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+/// Stage all hooks and the clock together. A failed epoch cannot expose
+/// partial keeper writes or leave fee swaps in the next transaction.
+pub(super) fn run(
+    store: &impl OrderedStore,
+    time: Time,
+    height: i64,
+    changes: &mut Changes,
+    activity: &mut super::swaps::Activity,
+) -> Result<()> {
+    let mut hooks = super::swaps::Activity::default();
+    advance(store, time, height, changes, |id, number, writes| {
+        ensure!(id == "day", "unsupported {id} epoch end {number}");
+        daily(store, time, number, writes, &mut hooks)
+    })?;
+    activity.swaps.extend(hooks.swaps);
+    activity.prices.extend(hooks.prices);
+    Ok(())
+}
+
+fn daily(
+    store: &impl OrderedStore,
+    time: Time,
+    number: i64,
+    changes: &mut Changes,
+    activity: &mut super::swaps::Activity,
+) -> Result<()> {
+    // v33 removed superfluid accounts, assets and synthetic locks. A
+    // remaining registration would require a separate BeginBlock update.
+    for (name, prefix) in [("superfluid", 1u8), ("superfluid", 4), ("lockup", 15)] {
+        ensure!(
+            store
+                .first_in_range(name, &[prefix], &[prefix + 1], false)?
+                .is_none(),
+            "unsupported active superfluid state"
+        );
+    }
+    let mint: String = parameter(store, b"mint/EpochIdentifier")?;
+    if mint == "day" {
+        let start: String = parameter(store, b"mint/MintingRewardsDistributionStartEpoch")?;
+        ensure!(number < start.parse::<i64>()?, "epoch minting is active");
+    }
+    fees::run(store, changes, time, activity)?;
+    super::twap::schedule(store, changes, time, "day")?;
+    let mut incentives = Changes::default();
+    incentives::run(&changes.overlay(store), &mut incentives, time)?;
+    changes.extend(incentives);
+    let mut pairs = Changes::default();
+    ranking::run(&changes.overlay(store), &mut pairs)?;
+    changes.extend(pairs);
     Ok(())
 }

@@ -548,10 +548,20 @@ ordered responses, two sender balances and nine recipient balances.
 Fees may use
 uosmo or a single registered fee token. Replay verifies the registration
 before paying the non-native fee collector in the original denomination.
-The replay checks the day and week schedules before running the
-ordinary keepers. The first block strictly past a deadline needs the
-corresponding epoch hooks. Replay stops at that boundary until the hook
-is supported. A late block advances the schedule by one period.
+
+Replay checks the day and week schedules before running the ordinary
+keepers. The first block strictly past a daily deadline distributes fee
+shares, swaps fee balances, updates the payout buffer, schedules TWAP
+pruning, pays incentives and refreshes ProtoRev pool rankings. The first
+successful transaction sees the epoch swaps in its post-handler. A late
+block advances the schedule by one period.
+
+At height 79,268,661 the daily hooks matched all 3,733 final writes of
+the v33 Go epoch keeper. The block including its 61 transactions matched
+the app hash in the next signed header. Epoch event parity remains
+unverified. Replay stops on weekly transitions, active minting or superfluid
+state, funded or expiring incentive groups,
+expiring active gauges and custom lock reward receivers.
 
 EndBlock processes an active TWAP pruning cursor after updating prices.
 For each pool and asset pair it keeps the newest observation before the
