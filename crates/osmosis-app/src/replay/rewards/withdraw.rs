@@ -15,7 +15,7 @@ use celestia_proto::cosmos::{
     staking::v1beta1::{Delegation, Validator},
 };
 use cosmos_sdk_coins::{
-    self as coins, DecCoin,
+    DecCoin,
     distribution::{self, Payment, Settlement, Trigger, WithdrawalError, WithdrawalSource},
     staking::ExchangeRate,
 };
@@ -84,14 +84,39 @@ fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) ->
     // Replay stops before reusing a period number, even though the SDK
     // counters themselves wrap in uint64.
     ensure!(current.period != 0, "zero current period");
-    ensure!(
-        tokens.is_positive(),
-        "withdrawal from empty validator unsupported"
-    );
-    let increase =
-        coins::quo_truncate(&from_proto(&current.rewards)?, &LegacyDec::from_int(tokens))?;
-    let prior = ratio(store, val, period.previous())?;
+    ensure!(!tokens.is_negative(), "negative validator tokens");
     let mut writes = Changes::default();
+    let rewards = from_proto(&current.rewards)?;
+    let increase = match distribution::period_increase(tokens, &rewards)? {
+        distribution::PeriodIncrease::PerToken(increase) => increase,
+        distribution::PeriodIncrease::CommunityPool(transfer) => {
+            let state = changes.overlay(store);
+            let mut pool: FeePool = decode(&read(&state, STORE, &[0])?)?;
+            let pending = key(keys::OUTSTANDING_REWARDS, val)?;
+            let mut outstanding: ValidatorOutstandingRewards =
+                decode(&read(&state, STORE, &pending)?)?;
+            let next = transfer
+                .balances(
+                    &from_proto(&pool.community_pool)?,
+                    &from_proto(&outstanding.rewards)?,
+                )?
+                .context("negative outstanding rewards")?;
+            for balance in next {
+                match balance {
+                    distribution::RewardBalance::CommunityPool(coins) => {
+                        pool.community_pool = to_proto(&coins);
+                        writes.set(STORE, vec![0], pool.encode_to_vec());
+                    }
+                    distribution::RewardBalance::Outstanding(coins) => {
+                        outstanding.rewards = to_proto(&coins);
+                        writes.set(STORE, pending.clone(), outstanding.encode_to_vec());
+                    }
+                }
+            }
+            Vec::new()
+        }
+    };
+    let prior = ratio(store, val, period.previous())?;
     let sum = period
         .close(&prior, &increase, |old| {
             release(&changes.overlay(store), &mut writes, val, old)
@@ -312,7 +337,8 @@ fn pay(
     trigger: Trigger,
 ) -> Result<Vec<u8>> {
     let k = key(keys::OUTSTANDING_REWARDS, val)?;
-    let mut outstanding: ValidatorOutstandingRewards = decode(&read(store, STORE, &k)?)?;
+    let mut outstanding: ValidatorOutstandingRewards =
+        decode(&read(&changes.overlay(store), STORE, &k)?)?;
     let total = from_proto(&outstanding.rewards)?;
     let mut plan = distribution::withdrawal(
         crate::SDK_VERSION,
@@ -339,7 +365,7 @@ fn pay(
                 changes.set(STORE, k.clone(), outstanding.encode_to_vec());
             }
             Settlement::CommunityPool(change) => {
-                let mut pool: FeePool = decode(&read(store, STORE, &[0])?)?;
+                let mut pool: FeePool = decode(&read(&changes.overlay(store), STORE, &[0])?)?;
                 pool.community_pool = accrue(&pool.community_pool, &change)?;
                 changes.set(STORE, vec![0], pool.encode_to_vec());
             }
@@ -701,6 +727,75 @@ mod tests {
                 assert!(error.to_string().contains("overflow"), "{error}");
             }
             assert_eq!(writes.iter().count(), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn zero_tokens_redirect_rewards_before_the_withdrawal_reads_outstanding() -> Result<()> {
+        let val = [7; 20];
+        let owner = [8; 20];
+        let decimal = |s: &str| -> Result<Vec<DecCoin>> {
+            Ok(vec![DecCoin::new("uosmo", LegacyDec::from_str_go(s)?)])
+        };
+        let pending = key(keys::OUTSTANDING_REWARDS, &val)?;
+        let mut setup = Changes::default();
+        setup.set(
+            STORE,
+            key(keys::CURRENT_REWARDS, &val)?,
+            ValidatorCurrentRewards {
+                rewards: to_proto(&decimal("1.875")?),
+                period: 2,
+            }
+            .encode_to_vec(),
+        );
+        setup.set(
+            STORE,
+            vec![0],
+            FeePool {
+                community_pool: to_proto(&rewards(1)),
+            }
+            .encode_to_vec(),
+        );
+        for (balance, valid) in [("1.874", false), ("2.125", true)] {
+            setup.set(
+                STORE,
+                pending.clone(),
+                ValidatorOutstandingRewards {
+                    rewards: to_proto(&decimal(balance)?),
+                }
+                .encode_to_vec(),
+            );
+            let parent = setup.overlay(&Periods);
+            let mut changes = Changes::default();
+            let end = close(&parent, &mut changes, &val, &Int::zero());
+            if !valid {
+                assert!(end.is_err());
+                assert_eq!(changes.iter().count(), 0);
+                continue;
+            }
+            assert_eq!(end?.ratio, rewards(1));
+            let after = changes.overlay(&parent);
+            let a: ValidatorOutstandingRewards = decode(&read(&after, STORE, &pending)?)?;
+            assert_eq!(from_proto(&a.rewards)?, decimal("0.25")?);
+            let pool: FeePool = decode(&read(&after, STORE, &[0])?)?;
+            assert_eq!(from_proto(&pool.community_pool)?, decimal("2.875")?);
+
+            // A withdrawal immediately following close can claim at most
+            // the remaining quarter. Move that dust to the updated pool.
+            pay(
+                &parent,
+                &mut changes,
+                &val,
+                &owner,
+                &rewards(3),
+                Trigger::Explicit,
+            )?;
+            let after = changes.overlay(&parent);
+            let a: ValidatorOutstandingRewards = decode(&read(&after, STORE, &pending)?)?;
+            assert!(a.rewards.is_empty());
+            let pool: FeePool = decode(&read(&after, STORE, &[0])?)?;
+            assert_eq!(from_proto(&pool.community_pool)?, decimal("3.125")?);
         }
         Ok(())
     }

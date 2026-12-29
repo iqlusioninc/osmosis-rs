@@ -479,8 +479,11 @@ The recording at 79,270,450 checks the bank writes, community pool and
 all three reward records for each of the 30 validators. The collector
 can hold up to 32 denominations in this implementation.
 
-A delegator can withdraw uosmo rewards from validators with positive
-token balances. Replay splits the accrual at recorded slash events
+A delegator can withdraw uosmo rewards. If the validator has no tokens,
+the SDK credits the current period's rewards to the community pool and
+reduces outstanding rewards before the withdrawal. The historical ratio
+stays unchanged. The withdrawal sees both updated balances.
+Replay splits the accrual at recorded slash events
 (up to 128 per withdrawal), pays existing base accounts, credits fractional
 change to the community pool and updates period references. The shared
 keeper releases the previous reference before adding the new reward
