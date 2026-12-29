@@ -197,9 +197,12 @@ fn history_binds_slashed_members_to_the_signed_power_and_key() -> Result<()> {
         ctypes::ValidatorSet::new(&[ctypes::Validator::new(ctypes::PubKey::Ed25519([1; 32]), 5)])?;
     assert!(power::refresh(&db, &header, &mut history, Some(&wrong)).is_err());
     assert_eq!(history, initial);
-    for (jailed, tokens) in [(false, "5000000"), (true, "9000000")] {
+    for (status, tokens) in [
+        (BondStatus::Unbonded, "5000000"),
+        (BondStatus::Bonded, "9000000"),
+    ] {
         let mut invalid = leaving.clone();
-        invalid.jailed = jailed;
+        invalid.status = status as i32;
         invalid.tokens = tokens.into();
         let mut bad = vec![history_row(&db, 2)?, invalid.encode_to_vec()];
         assert!(power::refresh(&db, &header, &mut bad, Some(&current)).is_err());
@@ -258,5 +261,66 @@ fn history_resorts_after_penalties_and_rejects_identity_changes() -> Result<()> 
     changes.set(STORE, key, penalty.encode_to_vec());
     power::apply_penalties(&mut rows, &changes)?;
     assert_eq!(rows, vec![initial[1].clone(), penalty.encode_to_vec()]);
+    Ok(())
+}
+
+// The destination of slashed redelegated stake can lose power without
+// being jailed. Its old power remains signed for one more height.
+#[test]
+fn history_keeps_a_destination_active_after_a_redelegation_slash() -> Result<()> {
+    let mut db = Records::default();
+    let mut writes = Changes::default();
+    for (id, n) in [(1, 8), (2, 6)] {
+        stake(&mut db, &mut writes, id, n, n)?;
+    }
+    let mut rows = vec![history_row(&db, 1)?, history_row(&db, 2)?];
+    let mut old: Validator = decode(&rows[0])?;
+    old.delegator_shares = "8000000000000000000000000".into();
+    rows[0] = old.encode_to_vec();
+    let mut updated = old;
+    updated.tokens = "5900000".into();
+    updated.delegator_shares = "5900000000000000000000000".into();
+    let field = length_prefixed(&[1; 20])?;
+    let key = address_key(keys::VALIDATORS, &field);
+    let mut changes = Changes::default();
+    changes.set(STORE, key.clone(), updated.encode_to_vec());
+    power::apply_penalties(&mut rows, &changes)?;
+    assert_eq!(rows, vec![history_row(&db, 2)?, updated.encode_to_vec()]);
+    db.0.insert(key, updated.encode_to_vec());
+    let index = address_key(
+        keys::VALIDATORS_BY_CONS_ADDR,
+        &length_prefixed(&power::consensus_key(&updated)?.address())?,
+    );
+    db.0.insert(index, vec![1; 20]);
+    db.0.insert(keys::last_validator_power(&field), 5i64.encode_to_vec());
+    db.0.insert(
+        keys::VALIDATOR_UPDATES.to_vec(),
+        ValidatorUpdates {
+            updates: vec![history_update(1, 5)],
+        }
+        .encode_to_vec(),
+    );
+    let first = ctypes::Validator::new(ctypes::PubKey::Ed25519([1; 32]), 8);
+    let second = ctypes::Validator::new(ctypes::PubKey::Ed25519([2; 32]), 6);
+    let current = ctypes::ValidatorSet::new(&[first, second])?;
+    let header = ctypes::Header {
+        validators_hash: current.hash(),
+        next_validators_hash: history_hash(&[(1, 5), (2, 6)])?,
+        ..Default::default()
+    };
+    assert!(power::refresh(&db, &header, &mut rows, None).is_err());
+    // Another key with the same power cannot stand in for the signed operator.
+    let before = rows.clone();
+    let wrong = ctypes::ValidatorSet::new(&[
+        ctypes::Validator::new(ctypes::PubKey::Ed25519([3; 32]), 8),
+        ctypes::Validator::new(ctypes::PubKey::Ed25519([2; 32]), 6),
+    ])?;
+    assert!(power::refresh(&db, &header, &mut rows, Some(&wrong)).is_err());
+    assert_eq!(rows, before);
+    let active = power::refresh(&db, &header, &mut rows, Some(&current))?;
+    assert_eq!(
+        active.iter().map(|v| v.voting_power).collect::<Vec<_>>(),
+        [6, 5]
+    );
     Ok(())
 }

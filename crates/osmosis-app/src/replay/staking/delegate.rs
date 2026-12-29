@@ -30,6 +30,7 @@ mod redeem;
 mod self_delegation;
 mod unbond;
 pub(in crate::replay) mod unjail;
+pub(super) use redeem::slash_destination;
 pub(in crate::replay) use redeem::{RemovedSource, redelegate};
 pub(super) use unbond::completion;
 pub(in crate::replay) use unbond::{cancel, undelegate};

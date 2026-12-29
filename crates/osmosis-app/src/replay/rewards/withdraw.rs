@@ -159,6 +159,26 @@ fn close(store: &impl Store, changes: &mut Changes, val: &[u8], tokens: &Int) ->
     })
 }
 
+// A slash retains the closed period for its event. The validator itself
+// keeps the other reference, just as after reinitializing a delegation.
+pub(in crate::replay) fn record_slash(
+    store: &impl Store,
+    writes: &mut Changes,
+    op: &[u8],
+    tokens: &Int,
+    height: u64,
+    fraction: &LegacyDec,
+) -> Result<()> {
+    let period = close(store, writes, op, tokens)?;
+    let key = keys::slash_event(&length_prefixed(op)?, height, period.number);
+    let event = ValidatorSlashEvent {
+        validator_period: period.number,
+        fraction: fraction.as_scaled().to_string(),
+    };
+    writes.set(STORE, key, event.encode_to_vec());
+    Ok(())
+}
+
 // Keep proof validation and the event bound identical for reward
 // calculation and gas accounting. The gas iterator charges the encoded
 // key and value even when the period is too old to affect stake.
