@@ -1,6 +1,6 @@
 //! Offline RPC responses used by the signed replay tests.
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, ensure};
 use cosmos_sdk_store::bank;
 use osmosis_state::{Changes, Store};
 use osmosis_verify::source::Source;
@@ -48,4 +48,38 @@ pub(super) fn check_balances(after: &impl Store, changes: &Changes, count: usize
     assert_eq!(expected.len(), count);
     assert_eq!(reverse, expected);
     Ok(())
+}
+
+// The left neighbor of the missing override is an empty bank index
+// value. Authenticate missing overrides using the local IAVL trace.
+pub(super) fn send_policy(
+    source: &Recording,
+    block: &osmosis_verify::chain::Verified,
+    raw: &str,
+    denoms: &[&str],
+) -> Result<Changes> {
+    use iavl::{NodeCache, NodeDb, Tree};
+    use kvdb::{KvBackend as _, MemBackend, WriteBatch};
+    use std::{collections::BTreeMap, sync::Arc};
+
+    let encoded: BTreeMap<String, String> = serde_json::from_str(raw)?;
+    let db = Arc::new(MemBackend::new());
+    let mut batch = WriteBatch::new();
+    for (key, value) in encoded {
+        batch.put(hex::decode(key)?, hex::decode(value)?);
+    }
+    db.write(batch)?;
+    let tree = Tree::open(NodeDb::new(db, b"s/k:bank/".to_vec(), NodeCache::new(64)))?;
+    let height = block.height() - 1;
+    let root = cosmos_sdk_query::store_root(source, "bank", height, block.app_hash())?;
+    ensure!(tree.version() == height, "wrong bank parent");
+    ensure!(tree.root_hash() == root, "bank root mismatch");
+    let mut policy = Changes::default();
+    for denom in denoms {
+        let key = bank::denom_key(bank::SEND_ENABLED, denom.as_bytes());
+        let proof = tree.get_with_proof(&key)?.context("missing bank proof")?;
+        Tree::verify_non_membership(root, &proof, &key)?;
+        policy.remove("bank", key);
+    }
+    Ok(policy)
 }

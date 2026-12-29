@@ -12,6 +12,8 @@ mod smart_tests;
 pub(super) use auction::BID;
 
 const MAX_TX_BYTES: usize = 128 * 1024;
+const MAX_MESSAGES: usize = 8;
+const MAX_BANK_SENDS: usize = 32;
 
 use anyhow::{Context as _, Result, ensure};
 use cosmos_sdk_store::{auth, wasmd};
@@ -335,6 +337,22 @@ struct Envelope {
     fee: Option<Fee>,
 }
 
+// These limits bound replay work locally. A block can include longer
+// batches of plain payments than the general path handles.
+fn check_message_count(messages: &[Any]) -> Result<()> {
+    ensure!(!messages.is_empty(), "empty transaction");
+    if messages.len() > MAX_MESSAGES {
+        ensure!(
+            messages.len() <= MAX_BANK_SENDS
+                && messages
+                    .iter()
+                    .all(|msg| msg.type_url == super::send::MSG_SEND),
+            "transaction outside replay message limit"
+        );
+    }
+    Ok(())
+}
+
 fn envelope(bytes: &[u8], height: i64) -> Result<Envelope> {
     ensure!(
         bytes.len() <= MAX_TX_BYTES,
@@ -343,10 +361,7 @@ fn envelope(bytes: &[u8], height: i64) -> Result<Envelope> {
     let raw: Raw = decode(bytes)?;
     let body: Body = decode(&raw.body)?;
     let auth: Auth = decode(&raw.auth)?;
-    ensure!(
-        (1..=8).contains(&body.messages.len()),
-        "expected one to eight messages"
-    );
+    check_message_count(&body.messages)?;
     Rules::for_sdk(crate::SDK_VERSION)
         .check_height(Phase::Deliver, height, body.timeout())
         .context("transaction expired")?;
@@ -558,6 +573,23 @@ fn admit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_message_bounds_only_expand_for_plain_bank_sends() -> Result<()> {
+        let msg = Any {
+            type_url: crate::replay::send::MSG_SEND.into(),
+            value: Vec::new(),
+        };
+        let mut batch = vec![msg; MAX_BANK_SENDS + 1];
+        assert!(check_message_count(&[]).is_err());
+        check_message_count(&batch[..MAX_BANK_SENDS])?;
+        assert!(check_message_count(&batch).is_err());
+        batch[MAX_MESSAGES].type_url = crate::replay::gamm::JOIN.into();
+        check_message_count(&batch[..MAX_MESSAGES])?;
+        assert!(check_message_count(&batch[..=MAX_MESSAGES]).is_err());
+        batch[0].type_url = crate::replay::gamm::EXIT.into();
+        check_message_count(&batch[..MAX_MESSAGES])
+    }
 
     #[test]
     fn explicit_body_defaults_keep_their_wire_presence() -> Result<()> {
