@@ -160,7 +160,11 @@ pub(crate) fn route_type(store: &impl Store, id: u64) -> Result<i32> {
     let bytes = store
         .get("poolmanager", &route_key(id))?
         .with_context(|| format!("pool {id} not found"))?;
-    let route = ModuleRoute::decode(bytes.as_slice())?;
+    decode_route(id, &bytes)
+}
+
+pub(crate) fn decode_route(id: u64, bytes: &[u8]) -> Result<i32> {
+    let route = ModuleRoute::decode(bytes)?;
     // SetPoolRoute writes only the type. The ID lives in the key.
     ensure!(
         route.pool_id == 0 || route.pool_id == id,
@@ -177,9 +181,13 @@ pub(crate) fn concentrated(store: &impl Store, id: u64) -> Result<Concentrated> 
     concentrated_record(store, id)
 }
 
+pub(crate) fn concentrated_key(id: u64) -> Vec<u8> {
+    format!("\x03{id}").into_bytes()
+}
+
 fn concentrated_record(store: &impl Store, id: u64) -> Result<Concentrated> {
     let bytes = store
-        .get("concentratedliquidity", format!("\x03{id}").as_bytes())?
+        .get("concentratedliquidity", &concentrated_key(id))?
         .context("missing concentrated liquidity pool")?;
     let pool = Concentrated::decode(bytes.as_slice())?;
     ensure!(pool.id == id, "concentrated pool ID mismatch");

@@ -46,7 +46,7 @@ impl Emission<'_> {
             .iter()
             .position(|&ns| ns == self.uptime)
             .context("invalid incentive uptime")?;
-        let key = format!("\x03{}", self.pool).into_bytes();
+        let key = crate::pools::concentrated_key(self.pool);
         let mut pool = pools::concentrated(store, self.pool)?;
         ensure!(
             pool.encode_to_vec() == read(store, STORE, &key)?,

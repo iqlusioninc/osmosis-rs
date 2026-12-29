@@ -87,6 +87,16 @@ def fee_case():
     collector = hashlib.sha256(b"non_native_fee_collector").digest()[:20]
     denom = b"ibc/27394FB092D2ECCD56123C74F36E4C1F926001CEADA9CA97EA622B25F41E5EB2"
     inputs = [("txfees", b"base_denom"), ("txfees", b"fee_tokens" + denom)]
+    # The Balancer route has a present, empty protobuf value. Fee
+    # metering also needs the GAMM pool, parameters and collector.
+    inputs += [
+        ("poolmanager", b"\x021"),
+        ("gamm", b"\x02" + (1).to_bytes(8, "big")),
+        ("acc", b"\x00"),
+        ("params", b"smartaccount/IsSmartAccountActive"),
+        ("acc", b"\x01" + collector),
+        ("tokenfactory", b"denoms|" + denom + b"|beforesendhook"),
+    ]
     writes = [
         ("acc", b"\x01" + payer),
         ("acc", b"accountNumber" + (1_321_549).to_bytes(8, "big")),
