@@ -223,3 +223,68 @@ fn error_only_success_commits_and_host_errors_do_not_trigger_a_reply() -> Result
     assert_eq!(dispatch.changes.iter().count(), 1);
     Ok(())
 }
+
+// Failed reply callbacks are wrapped by wasmd. That wrapper removes the
+// deterministic marker, so the next parent receives only the SDK code.
+#[test]
+fn nested_reply_failure_is_redacted_for_the_outer_parent() -> Result<()> {
+    use cosmwasm_std::{Reply, SubMsgResult};
+
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 79_265_504,
+        time: ctypes::Time::from_unix(1_798_391_000, 0),
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir()?;
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let parent = Parent(vec![]);
+    let mut initial = contract(dir.path())?;
+    let key = |k| {
+        let mut bytes = wasmd::storage_prefix(&balances::address(ADAPTER)?);
+        bytes.push(k);
+        Ok::<_, anyhow::Error>(bytes)
+    };
+    // Child 1 calls child 2. The success reply from child 2 is rejected
+    // by child 1, independently of the outer contract's error handler.
+    let nested = Response::new().add_submessage(next(7));
+    initial.set(
+        "wasm",
+        key(b'k')?,
+        serde_json::to_vec(&ContractResult::Ok(nested))?,
+    );
+    initial.set(
+        "wasm",
+        key(b'7')?,
+        br#"{"error":"private reply text"}"#.to_vec(),
+    );
+    let state = initial.overlay(&parent);
+    let mut changes = Changes::default();
+    let mut touched = swaps::Activity::default();
+    let mut dispatch = Dispatch::new(&state, &mut changes, &mut vm, 0, &header, &mut touched);
+    let success: Response = Response::new();
+    let sub = SubMsg::reply_on_error(
+        WasmMsg::Execute {
+            contract_addr: ADAPTER.into(),
+            msg: Binary::from(serde_json::to_vec(&ContractResult::Ok(success))?),
+            funds: vec![],
+        },
+        9,
+    );
+    let data = dispatch.respond(
+        ADAPTER,
+        Changes::default(),
+        Response::new().add_submessage(sub),
+        0,
+    )?;
+    assert_eq!(data.as_deref(), Some(&b"last"[..]));
+    let view = dispatch.changes.overlay(&state);
+    let reply: Reply = serde_json::from_slice(&read(&view, "wasm", &key(b'r')?)?)?;
+    assert_eq!(reply.id, 9);
+    assert_eq!(
+        reply.result,
+        SubMsgResult::Err("codespace: wasm, code: 5".into())
+    );
+    assert_eq!(dispatch.changes.iter().count(), 1);
+    Ok(())
+}

@@ -70,55 +70,70 @@ struct RedelegationRecord {
 }
 
 impl RedelegationRecord {
-    fn load(
+    fn prepare(
         store: &impl OrderedStore,
         sender: &tx::Authenticated,
-        source: &Position,
-        target: &Position,
+        source: &str,
+        target: &str,
         params: &Params,
-    ) -> Result<Self> {
-        ensure!(
-            source.operator != target.operator,
-            "same redelegation validator"
-        );
+    ) -> Result<(Position, Position, Self)> {
+        use keys::{RedelegationCheck as Check, RedelegationError as Error};
+
         let owner = length_prefixed(&sender.address)?;
-        let src = length_prefixed(&source.operator)?;
-        let dst = length_prefixed(&target.operator)?;
-        let receiving = keys::receiving_redelegations(&owner, &src);
-        // HasReceivingRedelegation only inspects the first key in this
-        // prefix. Pending moves elsewhere need no reverse iteration.
-        let end = cosmos_sdk_store::prefix_end(&receiving).context("invalid receiving prefix")?;
-        ensure!(
-            store
-                .first_in_range(STORE, &receiving, &end, false)?
-                .is_none(),
-            "transitive redelegation"
-        );
+        let src = length_prefixed(&operator(source)?)?;
+        let dst = length_prefixed(&operator(target)?)?;
         let keys = keys::redelegation_keys(&owner, &src, &dst);
-        let record = if let Some(bytes) = store.get(STORE, &keys.primary)? {
-            ensure!(bytes.len() <= MAX_BYTES, "redelegation record too large");
-            let existing: Redelegation = decode(&bytes)?;
-            ensure!(
-                existing.delegator_address == sender.sender
-                    && existing.validator_src_address == source.validator.operator_address
-                    && existing.validator_dst_address == target.validator.operator_address,
-                "redelegation address mismatch"
-            );
-            existing
-        } else {
-            Redelegation {
-                delegator_address: sender.sender.clone(),
-                validator_src_address: source.validator.operator_address.clone(),
-                validator_dst_address: target.validator.operator_address.clone(),
-                entries: Vec::new(),
+        let checked = keys::check_redelegation(
+            crate::SDK_VERSION,
+            &mut (),
+            [source, target],
+            |(), address| Position::lookup(store, sender.into(), address),
+            |()| {
+                let prefix = keys::receiving_redelegations(&owner, &src);
+                let end =
+                    cosmos_sdk_store::prefix_end(&prefix).context("invalid receiving prefix")?;
+                Ok(store.first_in_range(STORE, &prefix, &end, false)?.is_some())
+            },
+            |()| {
+                let Some(bytes) = store.get(STORE, &keys.primary)? else {
+                    return Ok(None);
+                };
+                ensure!(bytes.len() <= MAX_BYTES, "redelegation record too large");
+                let record: Redelegation = decode(&bytes)?;
+                ensure!(
+                    record.delegator_address == sender.sender
+                        && record.validator_src_address == source
+                        && record.validator_dst_address == target,
+                    "redelegation address mismatch"
+                );
+                let count = record.entries.len();
+                ensure!(count < MAX_RECORDS, "redelegation replay limit");
+                Ok(Some((record, count)))
+            },
+            |()| Ok(params.max_entries),
+        )?;
+        match checked {
+            Check::Allowed {
+                source,
+                destination,
+                existing,
+            } => {
+                let record = existing.unwrap_or_else(|| Redelegation {
+                    delegator_address: sender.sender.clone(),
+                    validator_src_address: source.validator.operator_address.clone(),
+                    validator_dst_address: destination.validator.operator_address.clone(),
+                    entries: Vec::new(),
+                });
+                Ok((source, destination, Self { keys, record }))
             }
-        };
-        ensure!(
-            record.entries.len() < usize::try_from(params.max_entries)?
-                && record.entries.len() < MAX_RECORDS,
-            "too many redelegations"
-        );
-        Ok(Self { keys, record })
+            Check::Rejected(reason) => anyhow::bail!(match reason {
+                Error::SameValidator => "same redelegation validator",
+                Error::MissingDestination => "missing destination validator",
+                Error::MissingSource => "missing source validator",
+                Error::Transitive => "transitive redelegation",
+                Error::TooManyEntries => "too many redelegations",
+            }),
+        }
     }
 
     fn enqueue(
@@ -190,8 +205,13 @@ pub(in crate::replay) fn redelegate(
 
     let msg: MsgBeginRedelegate = decode(bytes)?;
     let (value, params) = request(store, sender.into(), &msg.delegator_address, msg.amount)?;
-    let source = Position::load(store, sender.into(), &msg.validator_src_address)?;
-    let target = Position::load(store, sender.into(), &msg.validator_dst_address)?;
+    let (source, target, movement) = RedelegationRecord::prepare(
+        store,
+        sender,
+        &msg.validator_src_address,
+        &msg.validator_dst_address,
+        &params,
+    )?;
     // Position::redeem rejects removal of the validator, so its status
     // is unchanged when getBeginInfo looks it up after the share transfer.
     let (status, pool) = match (source.validator.status(), source.validator.jailed) {
@@ -202,7 +222,6 @@ pub(in crate::replay) fn redelegate(
         ),
         _ => anyhow::bail!("unsupported redelegation source"),
     };
-    let movement = RedelegationRecord::load(store, sender, &source, &target, &params)?;
     let mut debit = Changes::default();
     let payout = source.redeem(store, &mut debit, header.height, sender, &value)?;
     let mut credit = Changes::default();
