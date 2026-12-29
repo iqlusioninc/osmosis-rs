@@ -375,3 +375,69 @@ fn validator_queue_requires_both_time_and_height_and_removes_the_last_address() 
     assert!(complete(&db, Time::from_unix(2, 0), 17, &mut Changes::default()).is_err());
     Ok(())
 }
+
+#[test]
+fn inherited_deadline_includes_new_and_appended_redelegations_this_block() -> Result<()> {
+    let due = keys::redelegation_queue(b"1970-01-01T00:00:00.000000000");
+    let future = keys::redelegation_queue(b"1970-01-01T00:00:00.000000001");
+    let del = length_prefixed(&balances::address(DELEGATOR)?)?;
+    let src = length_prefixed(&operator(VALIDATOR)?)?;
+    // A queued redelegation can be the first at this timestamp, or it
+    // can follow one already present when the block began.
+    for existing in [false, true] {
+        let mut db = records();
+        let mut writes = Changes::default();
+        let mut batch = DvvTriplets::default();
+        let mut removed = vec![due.clone()];
+        for id in (if existing { 1 } else { 2 })..=2_u64 {
+            let dst = [u8::try_from(id)?; 20];
+            let destination = bech32::encode("osmovaloper", dst.to_base32(), Variant::Bech32)?;
+            batch.triplets.push(DvvTriplet {
+                delegator_address: DELEGATOR.into(),
+                validator_src_address: VALIDATOR.into(),
+                validator_dst_address: destination.clone(),
+            });
+            let record = Redelegation {
+                delegator_address: DELEGATOR.into(),
+                validator_src_address: VALIDATOR.into(),
+                validator_dst_address: destination,
+                entries: vec![RedelegationEntry {
+                    initial_balance: "25".into(),
+                    unbonding_id: id,
+                    completion_time: Some(Default::default()),
+                    ..Default::default()
+                }],
+            };
+            let keys = keys::redelegation_keys(&del, &src, &length_prefixed(&dst)?);
+            let index = keys::unbonding_index(id);
+            let reference = keys.primary.clone();
+            let rows = keys
+                .into_writes(record.encode_to_vec())
+                .chain([(index, reference), (due.clone(), batch.encode_to_vec())]);
+            for (key, value) in rows {
+                if key != due {
+                    removed.push(key.clone());
+                }
+                if id == 1 {
+                    db.0.insert(key, value);
+                } else {
+                    writes.set(STORE, key, value);
+                }
+            }
+        }
+        writes.set(STORE, future.clone(), batch.encode_to_vec());
+        complete(&db, Time::from_unix(0, 0), 20, &mut writes)?;
+        for key in removed {
+            assert!(
+                writes.get(&db, STORE, &key)?.is_none(),
+                "remaining key {} (appended {existing})",
+                hex::encode(key)
+            );
+        }
+        assert_eq!(
+            writes.get(&db, STORE, &future)?,
+            Some(batch.encode_to_vec())
+        );
+    }
+    Ok(())
+}
