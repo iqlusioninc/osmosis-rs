@@ -617,8 +617,12 @@ extension. Replay checks the on-chain AllOf configuration, verifies the
 delegated signature over the original sign bytes and requires an AnyOf
 list of type-only message filters. It discards writes from authentication,
 tracks the fee and confirms execution after protocol arbitrage. The
-supported configuration uses the account's existing key, one native fee
-coin and a CosmWasm authenticator with no submessages.
+supported configuration uses the account's existing key, a single native
+or registered fee token and a CosmWasm authenticator with no submessages.
+The hook receives the original amount and denomination. At 79,269,756
+the non-native fee collector received 2,240 units of the IBC token
+before the split swap. Recreate the signed fixture with
+`scripts/record_smart_fee.py`.
 
 If the first taker fee debit fails, confirmation sees the ante state. If
 a native GAMM hop rounds its output to zero or the final GAMM hop

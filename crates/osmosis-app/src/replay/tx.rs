@@ -115,7 +115,30 @@ fn fee_collector(store: &impl Store, denom: &str) -> Result<&'static str> {
     Ok("non_native_fee_collector")
 }
 
+// Resolve the registered token once, before invoking an authenticator.
+// The hook and the subsequent bank debit use the same checked payment.
+struct FeePayment<'a> {
+    collector: &'static str,
+    denom: &'a str,
+    amount: cosmos_sdk_math::Int,
+}
+
 impl Fee {
+    fn payment(&self, store: &impl Store) -> Result<Option<FeePayment<'_>>> {
+        ensure!(self.amount.len() <= 1, "multiple fee tokens unsupported");
+        let Some(coin) = self.amount.first() else {
+            return Ok(None);
+        };
+        let collector = fee_collector(store, &coin.denom)?;
+        let value = amount(&coin.amount)?;
+        ensure!(value.is_positive(), "nonpositive transaction fee");
+        Ok(Some(FeePayment {
+            collector,
+            denom: &coin.denom,
+            amount: value,
+        }))
+    }
+
     fn check_payer(&self, signer: &str) -> Result<()> {
         ensure!(
             self.payer.is_empty() || self.payer == signer,
@@ -474,7 +497,7 @@ fn admit(
 
     super::restrictions::check_signer(header, &address)?;
     fee.check_payer(&account.address)?;
-    ensure!(fee.amount.len() <= 1, "multiple fee tokens unsupported");
+    let payment = fee.payment(store)?;
     // The Wasm keeper counts delivered transactions per height even if the
     // tx has no contract messages.
     changes.set(
@@ -492,7 +515,7 @@ fn admit(
                 &account,
                 &header.chain_id,
                 &body,
-                &fee,
+                payment.as_ref().context("expected one smart account fee")?,
                 sign_bytes,
                 &raw.signatures[0],
             )
@@ -507,17 +530,14 @@ fn admit(
             index,
         )?;
     }
-    if let Some(coin) = fee.amount.first() {
-        let collector = fee_collector(store, &coin.denom)?;
-        let value = amount(&coin.amount)?;
-        ensure!(value.is_positive(), "nonpositive transaction fee");
+    if let Some(payment) = payment {
         balances::transfer(
             store,
             changes,
             &address,
-            &balances::module(collector),
-            &coin.denom,
-            &value,
+            &balances::module(payment.collector),
+            payment.denom,
+            &payment.amount,
         )?;
     }
     #[cfg(feature = "wasm")]
