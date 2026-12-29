@@ -53,6 +53,7 @@ fn check(
         receipts: vec![delivery.receipt],
     };
     candidate.check_results(next.previous_results())?;
+    assert_eq!(candidate.metered_txs(), 1);
     let mut wrong = next.previous_results().to_vec();
     assert_eq!(wrong[0].gas_used, used);
     wrong[0].gas_used -= 1;
