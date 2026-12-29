@@ -107,6 +107,17 @@ impl std::fmt::Display for InsufficientBalance {
 
 impl std::error::Error for InsufficientBalance {}
 
+fn after_debit(denom: &str, balance: &Int, value: &Int) -> Result<Int> {
+    use cosmos_sdk_coins::bank::{DebitError, debit_unlocked};
+
+    debit_unlocked(crate::SDK_VERSION, denom, balance, &Int::zero(), value).map_err(|error| {
+        match error {
+            DebitError::InsufficientFunds(_) => InsufficientBalance.into(),
+            other => other.into(),
+        }
+    })
+}
+
 pub(crate) fn transfer(
     store: &impl Store,
     changes: &mut Changes,
@@ -128,8 +139,9 @@ pub(crate) fn transfer(
         stored_amount(&raw)
     };
     let start = balance(&debit)?;
-    let left = start.checked_sub(value)?;
-    ensure!(!left.is_negative(), InsufficientBalance);
+    // Supported transfer sources have no vesting lock. Unsupported
+    // vesting signers remain excluded at admission.
+    let left = after_debit(denom, &start, value)?;
     if from == to {
         // Go debits and then credits the same account. Validate the debit
         // first and keep the write even when the final amount is unchanged.
@@ -155,8 +167,11 @@ pub(crate) fn adjust(
         .map(stored_amount)
         .transpose()?
         .unwrap_or_else(Int::zero);
-    let next = current.checked_add(delta)?;
-    ensure!(!next.is_negative(), "insufficient balance");
+    let next = if delta.is_negative() {
+        after_debit(denom, &current, &delta.neg())?
+    } else {
+        current.checked_add(delta)?
+    };
     write(changes, owner, denom, next)
 }
 
