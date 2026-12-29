@@ -21,21 +21,7 @@ struct Params {
     minimum: Vec<u8>,
 }
 
-#[derive(Clone, Message)]
-struct SigningInfo {
-    #[prost(string, tag = "1")]
-    address: String,
-    #[prost(int64, tag = "2")]
-    start: i64,
-    #[prost(int64, tag = "3")]
-    offset: i64,
-    #[prost(bytes, required, tag = "4")]
-    jailed_until: Vec<u8>,
-    #[prost(bool, tag = "5")]
-    tombstoned: bool,
-    #[prost(int64, tag = "6")]
-    missed: i64,
-}
+type SigningInfo = cosmos_sdk_slashing::SigningInfo<prost_types::Timestamp>;
 
 struct Limits {
     window: i64,
@@ -124,17 +110,17 @@ fn update(
     ensure!(signing == address, "signing address mismatch");
     ensure!(!info.tombstoned, "tombstoned validator");
     ensure!(
-        (0..=height).contains(&info.start),
+        (0..=height).contains(&info.start_height),
         "invalid validator start height"
     );
     ensure!(
-        (0..=limits.window).contains(&info.missed),
+        (0..=limits.window).contains(&info.missed_blocks_counter),
         "bad missed vote count"
     );
     // Osmosis indexes by height relative to bonding, without incrementing
     // the legacy IndexOffset field each block.
     let vote = MISSED
-        .position(limits.window, height, info.start, info.offset)
+        .position(limits.window, height, info.start_height, info.index_offset)
         .context("invalid signing window")?;
     let chunk = MISSED.key(address, vote.index)?;
     let stored = store.get(STORE, &chunk)?;
@@ -144,7 +130,8 @@ fn update(
         .transpose()
         .context("malformed vote bitmap")?
         .unwrap_or_default();
-    let update = MISSED.record_bitmap(&mut bitmap, vote.index, info.missed, absent)?;
+    let update =
+        MISSED.record_bitmap(&mut bitmap, vote.index, info.missed_blocks_counter, absent)?;
     ensure!(
         (0..=limits.window).contains(&update.counter),
         "inconsistent missed vote counter"
@@ -153,12 +140,11 @@ fn update(
         changes.set(STORE, chunk, bitmap.encode());
     }
     if update.write_signing_info {
-        info.offset = vote.next_offset;
-        info.missed = update.counter;
+        info.record_vote(vote, update);
         changes.set(STORE, key, info.encode_to_vec());
     }
     let signing = SigningWindow {
-        start_height: info.start,
+        start_height: info.start_height,
         size: limits.window,
         min_signed: limits.min_signed,
     };
@@ -211,8 +197,12 @@ mod tests {
             key: [&[1, 20][..], &address].concat(),
             info: SigningInfo {
                 address: bech32::encode("osmovalcons", address.to_base32(), Variant::Bech32)?,
-                start: 100,
-                offset: 7,
+                start_height: 100,
+                index_offset: 7,
+                jailed_until: prost_types::Timestamp {
+                    seconds: 1_723_445_600,
+                    nanos: 12,
+                },
                 ..Default::default()
             },
             chunk: MISSED.key(&address, 1025)?,
@@ -230,8 +220,14 @@ mod tests {
             .get(&state, STORE, &state.key)?
             .context("no signing info")?;
         let info = SigningInfo::decode(next.as_slice())?;
-        assert_eq!(info.missed, 1);
-        assert_eq!(info.offset, 7);
+        assert_eq!(info.missed_blocks_counter, 1);
+        assert_eq!(info.index_offset, 7);
+        assert_eq!(info.start_height, state.info.start_height);
+        assert_eq!(info.jailed_until, state.info.jailed_until);
+        let proto = celestia_proto::cosmos::slashing::v1beta1::ValidatorSigningInfo::decode(
+            next.as_slice(),
+        )?;
+        assert_eq!(proto.encode_to_vec(), next);
         let bitmap = changes
             .get(&state, STORE, &state.chunk)?
             .context("no bitmap")?;
