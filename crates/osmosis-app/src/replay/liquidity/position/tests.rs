@@ -31,6 +31,32 @@ fn check_writes(
 }
 
 #[test]
+fn initial_deposit_restores_a_price_and_records_the_observation() -> Result<()> {
+    let changes = replay(
+        include_str!("../../../../../osmosis-verify/tests/fixtures/position-79290262.json"),
+        79_290_262,
+        "81DA3AE6DFB7D7C68477DE254361C0A58D79D8465D3D43164F108CF0061A471F",
+        1_798_412_400,
+        5,
+    )?;
+    let (_, _, raw) = changes
+        .iter()
+        .find(|(s, k, _)| *s == STORE && *k == b"\x032634")
+        .context("missing initialized pool")?;
+    let pool: Concentrated = decode(raw.context("deleted pool")?)?;
+    assert_eq!(pool.current_tick, -34_947_800);
+    assert_eq!(
+        pool.current_sqrt_price,
+        "14325637179442142000000000000000000"
+    );
+    assert_eq!(pool.current_tick_liquidity, "15357083056361976224022000");
+    assert_eq!(changes.iter().filter(|(s, _, _)| *s == "twap").count(), 2);
+    // The same pool already owned the pair before its price was restored.
+    assert!(!changes.iter().any(|(s, _, _)| s == "protorev"));
+    Ok(())
+}
+
+#[test]
 fn opens_an_active_position_with_two_new_ticks() -> Result<()> {
     let changes = replay(
         include_str!("../../../../../osmosis-verify/tests/fixtures/position-79259425.json"),
@@ -123,6 +149,13 @@ fn replay(
     transition.check_results(next.previous_results())?;
     let after = State::new(&rpc, &next);
     if tx.messages[0].type_url == create::CREATE {
+        if !delivery.touched.prices.is_empty() {
+            for prices in delivery.touched.prices.into_values() {
+                crate::replay::twap::update(&parent, &mut transition.changes, header, prices)?;
+            }
+            check_writes(&after, &transition.changes, balances, 24)?;
+            return Ok(transition.changes);
+        }
         check_writes(&after, &transition.changes, balances, 23)?;
         rejected_openings(&parent, header.time, &tx)?;
         one_asset_openings(&parent, header.time, &tx)?;
@@ -175,6 +208,7 @@ fn rejected_openings(store: &impl OrderedStore, now: Time, tx: &tx::Authenticate
             tx,
             &msg.encode_to_vec(),
             &mut writes,
+            &mut swaps::Activity::default(),
         )
         .err()
         .context("accepted invalid position")?;
@@ -229,7 +263,14 @@ fn one_asset_openings(store: &impl OrderedStore, now: Time, tx: &tx::Authenticat
         shadow.set(STORE, key.to_vec(), pool.encode_to_vec());
         let parent = shadow.overlay(store);
         let mut writes = Changes::default();
-        create::apply(&parent, now, tx, &msg.encode_to_vec(), &mut writes)?;
+        create::apply(
+            &parent,
+            now,
+            tx,
+            &msg.encode_to_vec(),
+            &mut writes,
+            &mut swaps::Activity::default(),
+        )?;
         let after: Concentrated = decode(&read(&writes.overlay(&parent), STORE, key)?)?;
         assert_eq!(after.current_tick_liquidity, pool.current_tick_liquidity);
         assert!(
@@ -261,8 +302,15 @@ fn one_asset_openings(store: &impl OrderedStore, now: Time, tx: &tx::Authenticat
         }
         let mut rejected = Changes::default();
         assert!(
-            create::apply(&parent, now, tx, &msg.encode_to_vec(), &mut rejected)
-                .is_err_and(|e| e.to_string().contains("minimum"))
+            create::apply(
+                &parent,
+                now,
+                tx,
+                &msg.encode_to_vec(),
+                &mut rejected,
+                &mut swaps::Activity::default()
+            )
+            .is_err_and(|e| e.to_string().contains("minimum"))
         );
         assert_eq!(rejected.iter().count(), 0);
     }

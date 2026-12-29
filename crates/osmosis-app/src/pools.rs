@@ -13,7 +13,7 @@ mod contract;
 pub(crate) use contract::{CosmWasmPool, stargate_estimate, stargate_pool};
 
 mod ranking;
-pub(crate) use ranking::candidate;
+pub(crate) use ranking::{candidate, comparable, within_pair_cap};
 mod settlement;
 pub(crate) use settlement::{Gamm, LiquidityChange, settle_liquidity, update_gamm};
 mod quotes;

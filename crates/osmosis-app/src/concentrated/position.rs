@@ -25,6 +25,31 @@ fn quotient(value: BigUint, difference: BigUint) -> Result<BigUint> {
     Ok(Precision::Double.quotient_unsigned(&value, &difference)? / &*DEC)
 }
 
+/// The first position prices the pool from the desired amounts, before
+/// either side is rounded for transfer. Go computes the square root at
+/// 18 places, promotes it to BigDec, then rounds only the tick to spacing.
+pub(crate) fn initialize(pool: &mut Concentrated, desired: &[Int; 2]) -> Result<()> {
+    ensure!(
+        desired.iter().all(Int::is_positive),
+        "initial position needs both assets"
+    );
+    let spacing = i64::try_from(pool.tick_spacing)?;
+    ensure!(spacing > 0, "invalid initial tick spacing");
+    let spot = desired[1]
+        .to_legacy_dec()
+        .checked_quo(&desired[0].to_legacy_dec())?;
+    let root = math::sqrt_ceil(spot.as_scaled().magnitude() * &*DEC) * &*DEC;
+    let tick = math::tick_at(&root)?;
+    let rounded = tick - tick.rem_euclid(spacing);
+    ensure!(
+        rounded >= math::MIN_TICK,
+        "initial tick below supported range"
+    );
+    pool.current_tick = rounded;
+    pool.current_sqrt_price = root.to_string();
+    Ok(())
+}
+
 impl Range {
     pub(crate) fn for_deposit(pool: &Concentrated, lo: i64, hi: i64) -> Result<Self> {
         let range = Self::for_exit(pool, lo, hi)?;
@@ -127,6 +152,33 @@ impl Range {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_deposit_rounds_the_tick_down_but_keeps_the_price() -> Result<()> {
+        let mut pool = Concentrated {
+            tick_spacing: 100,
+            current_sqrt_price: "0".into(),
+            ..Default::default()
+        };
+        let desired = [1_072_000_000, 220_000].map(Int::from_u64);
+        for provided in [[1, 0], [0, 1], [0, 0]] {
+            assert!(initialize(&mut pool, &provided.map(Int::from_u64)).is_err());
+            assert_eq!(pool.current_sqrt_price, "0");
+        }
+        pool.tick_spacing = 0;
+        assert!(initialize(&mut pool, &desired).is_err());
+        pool.tick_spacing = 100;
+        initialize(&mut pool, &desired)?;
+        assert_eq!(pool.current_tick, -34_947_800);
+        assert_eq!(
+            pool.current_sqrt_price,
+            "14325637179442142000000000000000000"
+        );
+        let raw_tick = math::tick_at(&pool.current_sqrt_price.parse()?)?;
+        assert!(raw_tick > pool.current_tick);
+        assert!(raw_tick < pool.current_tick + 100);
+        Ok(())
+    }
 
     #[test]
     fn pool_1267_rounds_token_zero_up_past_the_liquidity_input() -> Result<()> {

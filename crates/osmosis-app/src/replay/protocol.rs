@@ -154,6 +154,46 @@ fn best_route(
     Ok(best)
 }
 
+/// AfterInitialPoolPositionCreated runs after the bank transfer. The
+/// first pool claims an empty pair. An incumbent wins ties and stays
+/// indexed if either balance product cannot be compared.
+pub(super) fn initial_pool(
+    store: &impl osmosis_state::Store,
+    pool: &pools::Concentrated,
+) -> Result<Changes> {
+    let mut updates = Changes::default();
+    let spread = crate::fees::LegacyDec::unmarshal(pool.spread_factor.as_bytes())?;
+    if !pools::within_pair_cap(&spread)? {
+        return Ok(updates);
+    }
+    let bases = Config::bases(store)?;
+    for (base, other) in [(&pool.token0, &pool.token1), (&pool.token1, &pool.token0)] {
+        if !bases.iter().any(|(denom, _)| denom == base) {
+            continue;
+        }
+        if let Some(stored) = lookup(store, base, other)? {
+            if stored == pool.id {
+                continue;
+            }
+            let Some(new) = pools::comparable(store, pool.id)? else {
+                continue;
+            };
+            let Some(old) = pools::comparable(store, stored)? else {
+                continue;
+            };
+            if new <= old {
+                continue;
+            }
+        }
+        updates.set(
+            STORE,
+            routes::pair_key(base, other),
+            pool.id.to_be_bytes().to_vec(),
+        );
+    }
+    Ok(updates)
+}
+
 pub(super) fn daily_bases(store: &impl osmosis_state::Store) -> Result<Vec<String>> {
     Config::load(store)?.daily_bases()
 }

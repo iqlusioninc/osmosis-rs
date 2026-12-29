@@ -83,13 +83,16 @@ fn step(bytes: &[u8]) -> Result<Int> {
     Ok(n)
 }
 
+pub(super) fn pair_key(base: &str, other: &str) -> Vec<u8> {
+    format!("\x02\x02{base}|{other}").into_bytes()
+}
+
 pub(in crate::replay) fn lookup(
     store: &impl Store,
     base: &str,
     other: &str,
 ) -> Result<Option<u64>> {
-    let key = format!("\x02\x02{base}|{other}");
-    let Some(value) = store.get(STORE, key.as_bytes())? else {
+    let Some(value) = store.get(STORE, &pair_key(base, other))? else {
         return Ok(None);
     };
     let id = u64::from_be_bytes(value.as_slice().try_into()?);
@@ -123,14 +126,7 @@ impl Config {
         Ok(bases)
     }
 
-    pub(super) fn load(store: &impl Store) -> Result<Self> {
-        let raw = read(store, STORE, &[15, 15])?;
-        ensure!(raw.len() <= MAX_CONFIG_BYTES, "oversized pool weights");
-        let weights: Weights = decode(&raw)?;
-        ensure!(
-            (1..=10).contains(&weights.concentrated.ticks),
-            "invalid protocol tick cap"
-        );
+    pub(super) fn bases(store: &impl Store) -> Result<Vec<(String, Int)>> {
         let raw = read(store, STORE, &[19])?;
         ensure!(raw.len() <= MAX_CONFIG_BYTES, "oversized base denoms");
         let entries = decode::<Bases>(&raw)?.entries;
@@ -140,6 +136,18 @@ impl Config {
             validate_denom(&entry.denom)?;
             bases.push((entry.denom, step(&entry.amount)?));
         }
+        Ok(bases)
+    }
+
+    pub(super) fn load(store: &impl Store) -> Result<Self> {
+        let raw = read(store, STORE, &[15, 15])?;
+        ensure!(raw.len() <= MAX_CONFIG_BYTES, "oversized pool weights");
+        let weights: Weights = decode(&raw)?;
+        ensure!(
+            (1..=10).contains(&weights.concentrated.ticks),
+            "invalid protocol tick cap"
+        );
+        let bases = Self::bases(store)?;
         Ok(Self { weights, bases })
     }
 
@@ -251,5 +259,110 @@ impl Hot {
             input = &trade.output;
         }
         Ok(hops)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pools::Concentrated;
+    use crate::replay::protocol::initial_pool;
+    use osmosis_state::Changes;
+
+    struct Empty;
+
+    impl Store for Empty {
+        fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    fn balances(state: &mut Changes, pool: &Concentrated, values: [u64; 2]) -> Result<()> {
+        let raw = crate::bank::address(&pool.address)?;
+        for (denom, amount) in [&pool.token0, &pool.token1].into_iter().zip(values) {
+            let mut key = crate::bank::prefix(&raw)?;
+            key.extend_from_slice(denom.as_bytes());
+            if amount == 0 {
+                state.remove("bank", key);
+            } else {
+                state.set("bank", key, amount.to_string().into_bytes());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn initial_pair_index_uses_post_transfer_products_and_keeps_ties() -> Result<()> {
+        let mut state = Changes::default();
+        let bases = Bases {
+            entries: ["uatom", "uosmo"]
+                .map(|denom| Coin {
+                    denom: denom.into(),
+                    amount: b"1".to_vec(),
+                })
+                .to_vec(),
+        };
+        state.set(STORE, vec![19], bases.encode_to_vec());
+        let old = Concentrated {
+            id: 17,
+            address: "osmo1xzphwrc9aahmq7smwaggukwx5w2w8mmtqf5mk0ky0v6hh75paxsszfnlu5".into(),
+            token0: "uatom".into(),
+            token1: "uosmo".into(),
+            current_sqrt_price: format!("1{}", "0".repeat(36)),
+            current_tick_liquidity: "0".into(),
+            spread_factor: "50000000000000001".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            initial_pool(&state.overlay(&Empty), &old)?.iter().count(),
+            0
+        );
+        let new = Concentrated {
+            id: 18,
+            address: "osmo147h5x9pcj7lm0cttlaefx6sqq5vdfnmwfcqxkmjd7exqm9gc7grqhr75m0".into(),
+            spread_factor: "50000000000000000".into(),
+            ..old.clone()
+        };
+        // Both directions have a base denom. Empty pairs need no balance comparison.
+        let first = initial_pool(&state.overlay(&Empty), &new)?;
+        assert_eq!(first.iter().count(), 2);
+        assert_eq!(lookup(&first.overlay(&Empty), "uosmo", "uatom")?, Some(18));
+        assert_eq!(lookup(&first.overlay(&Empty), "uatom", "uosmo")?, Some(18));
+
+        state.set(
+            STORE,
+            pair_key("uosmo", "uatom"),
+            old.id.to_be_bytes().to_vec(),
+        );
+        state.set(
+            STORE,
+            pair_key("uatom", "uosmo"),
+            new.id.to_be_bytes().to_vec(),
+        );
+        assert!(initial_pool(&state.overlay(&Empty), &new).is_err());
+        for pool in [&old, &new] {
+            state.set("poolmanager", pools::route_key(pool.id), vec![8, 2]);
+            state.set(
+                "concentratedliquidity",
+                pools::concentrated_key(pool.id),
+                pool.encode_to_vec(),
+            );
+        }
+        balances(&mut state, &old, [4, 6])?;
+        for values in [[0, 30], [1, 23], [3, 8]] {
+            balances(&mut state, &new, values)?;
+            assert_eq!(
+                initial_pool(&state.overlay(&Empty), &new)?.iter().count(),
+                0
+            );
+        }
+        balances(&mut state, &new, [5, 5])?;
+        let changed = initial_pool(&state.overlay(&Empty), &new)?;
+        assert_eq!(changed.iter().count(), 1);
+        assert_eq!(
+            lookup(&changed.overlay(&Empty), "uosmo", "uatom")?,
+            Some(18)
+        );
+        Ok(())
     }
 }

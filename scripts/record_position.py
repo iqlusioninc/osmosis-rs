@@ -30,7 +30,7 @@ def keys(pool_id, owner, denoms, ticks, positions):
 
 
 def capture(height, checkpoint, *, pool_id, owner, account_number, pool, spread,
-            denoms, ticks, positions, incentives=None):
+            denoms, ticks, positions, incentives=None, initial_time=None):
     record.RESULTS.clear()
     record.HEIGHT, record.HASH = height, checkpoint
     record.record_chain()
@@ -68,6 +68,18 @@ def capture(height, checkpoint, *, pool_id, owner, account_number, pool, spread,
         for account, assets in balances:
             for denom in assets:
                 record.query("bank", bytes([2, len(account)]) + account + denom, h)
+    if initial_time:
+        # Initial positions also trigger ProtoRev's pair listener and an
+        # end-block observation, even if the pool previously held liquidity.
+        record.query("protorev", b"\x13")
+        pair = b"|".join(denoms)
+        for h in (height, height + 1):
+            record.query("protorev", b"\x02\x02" + denoms[1] + b"|" + denoms[0], h)
+            record.query("twap", f"recent_twap|{pool_id:020}|".encode() + pair, h)
+        record.query(
+            "twap", f"historical_pool_index|{pool_id}|".encode() + pair + b"|" + initial_time,
+            height + 1,
+        )
     dest = record.CRATE / f"tests/fixtures/position-{height}.json"
     dest.write_text(json.dumps(record.RESULTS, sort_keys=True, separators=(",", ":")) + "\n")
 
@@ -127,9 +139,28 @@ def opening():
     )
 
 
+def initial():
+    capture(
+        79_290_262, "81DA3AE6DFB7D7C68477DE254361C0A58D79D8465D3D43164F108CF0061A471F",
+        pool_id=2634,
+        owner=bytes.fromhex("c3ab5e6218666713da78f159240ef253c9b058d3"),
+        account_number=4_714_560,
+        pool=bytes.fromhex("d65b83c2d09598ebc1fe28b0c9105a661fcbafb5a6552b23ae8920ef20e0ad7c"),
+        spread=bytes.fromhex("f83ac3de0d42dcb461714b7febd9ac54a37be9cd023d2c27fd1f1ad058f8c25e"),
+        denoms=(
+            b"ibc/C12C353A83CD1005FC38943410B894DBEC5F2ABC97FC12908F0FB03B970E8E1B",
+            b"uosmo",
+        ),
+        ticks=(-108_000_000, 342_000_000),
+        positions=(15_546_149,),
+        initial_time=b"2026-12-27T22:24:56.345358975",
+    )
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2 or not sys.argv[1].startswith("https://"):
         sys.exit("Usage: python3 scripts/record_position.py HTTPS_RPC_URL")
     active()
     full_range()
     opening()
+    initial()

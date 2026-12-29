@@ -1,4 +1,4 @@
-//! Open a position in an initialized concentrated-liquidity pool.
+//! Open a concentrated position and run the first deposit listeners.
 
 use super::*;
 use crate::replay::Coin;
@@ -92,6 +92,7 @@ pub(in crate::replay) fn apply(
     tx: &tx::Authenticated,
     bytes: &[u8],
     changes: &mut Changes,
+    touched: &mut swaps::Activity,
 ) -> Result<Vec<u8>> {
     let msg: Create = decode(bytes)?;
     ensure!(msg.sender == tx.sender, "liquidity signer mismatch");
@@ -106,15 +107,20 @@ pub(in crate::replay) fn apply(
         joined: now.to_proto().encode_to_vec(),
         liquidity: Vec::new(),
     };
-    check_pool(store, &position)?;
-    let (pool_key, pool) = pool_record(store, &position)?;
+    check_hooks(store, msg.pool)?;
+    let (pool_key, mut pool) = pool_record(store, &position)?;
     let remaining = decimal(pool.current_tick_liquidity.as_bytes())?;
-    ensure!(
-        remaining.is_positive(),
-        "opening in a pool without active liquidity unsupported"
-    );
+    ensure!(!remaining.is_negative(), "negative active liquidity");
+    let provided = desired(&pool, &msg.provided)?;
+    // PoolHasPosition checks the two price fields. Active liquidity can
+    // be zero even in an initialized pool with out-of-range positions.
+    let initial = pool.current_tick == 0 && pool.current_sqrt_price == "0";
+    if initial {
+        ensure!(remaining.is_zero(), "unpriced pool with active liquidity");
+        crate::concentrated::initialize(&mut pool, &provided)?;
+    }
     let range = Range::for_deposit(&pool, msg.lower, msg.upper)?;
-    let (fresh, paid) = range.deposit(&desired(&pool, &msg.provided)?)?;
+    let (fresh, paid) = range.deposit(&provided)?;
     ensure!(paid[0] >= amount(&msg.minimum0)?, "token0 minimum");
     ensure!(paid[1] >= amount(&msg.minimum1)?, "token1 minimum");
     for (denom, value) in [&pool.token0, &pool.token1].into_iter().zip(&paid) {
@@ -125,7 +131,7 @@ pub(in crate::replay) fn apply(
     position.liquidity = fresh.marshal();
     let mut pending = Changes::default();
     accumulators::open(store, &mut pending, &pool, now, &position)?;
-    Deposit {
+    let updated = Deposit {
         position: &position,
         paid: &paid,
         keys,
@@ -138,6 +144,12 @@ pub(in crate::replay) fn apply(
         (pool_key, pool),
         &remaining,
     )?;
+    if initial {
+        let prices = crate::replay::twap::Prices::concentrated(&updated)?;
+        let pairs = crate::replay::protocol::initial_pool(&pending.overlay(store), &updated)?;
+        pending.extend(pairs);
+        touched.prices.insert(msg.pool, prices);
+    }
     changes.extend(pending);
     Ok(Created {
         id,

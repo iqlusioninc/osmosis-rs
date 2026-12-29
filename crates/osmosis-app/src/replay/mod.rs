@@ -646,6 +646,7 @@ fn run_messages_after_epoch(
                     tx,
                     &message.value,
                     &mut writes,
+                    &mut touched,
                 )?,
                 liquidity::position::ADD => liquidity::position::apply(
                     &parent,

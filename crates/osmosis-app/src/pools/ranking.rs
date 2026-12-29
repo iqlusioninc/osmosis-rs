@@ -12,9 +12,29 @@ pub(crate) struct Candidate {
 }
 
 pub(crate) fn candidate(store: &impl Store, id: u64) -> Result<Option<Candidate>> {
+    rank(store, id, Selection::Daily)
+}
+
+/// The spread cap applies to new candidates, never to the current
+/// holder of a pair. Its balance product still decides a replacement.
+pub(crate) fn comparable(store: &impl Store, id: u64) -> Result<Option<Int>> {
+    Ok(rank(store, id, Selection::Compare)?.map(|pool| pool.product))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Selection {
+    Daily,
+    Compare,
+}
+
+fn rank(store: &impl Store, id: u64, selection: Selection) -> Result<Option<Candidate>> {
     let (a, b, first, second, spread) = match pool_fields(store, id)? {
         Fields::Balancer(pool) => {
             let [a, b] = pool.pool_assets.as_slice() else {
+                ensure!(
+                    selection == Selection::Daily,
+                    "expected two assets in indexed pool"
+                );
                 return Ok(None);
             };
             let a = &a.token;
@@ -29,6 +49,10 @@ pub(crate) fn candidate(store: &impl Store, id: u64) -> Result<Option<Candidate>
         }
         Fields::Stableswap(pool) => {
             let [a, b] = pool.pool_liquidity.as_slice() else {
+                ensure!(
+                    selection == Selection::Daily,
+                    "expected two assets in indexed pool"
+                );
                 return Ok(None);
             };
             (
@@ -46,12 +70,19 @@ pub(crate) fn candidate(store: &impl Store, id: u64) -> Result<Option<Candidate>
             (pool.token0, pool.token1, first, second, pool.spread_factor)
         }
         // The caller has ruled out weighted CosmWasm pools.
-        Fields::Cosmwasm {} => return Ok(None),
+        Fields::Cosmwasm {} => {
+            ensure!(
+                selection == Selection::Daily,
+                "contract pair liquidity unsupported"
+            );
+            return Ok(None);
+        }
     };
     validate_denom(&a)?;
     validate_denom(&b)?;
     ensure!(a != b, "duplicate pool denomination");
-    let Some(product) = liquidity(&first, &second, &spread)? else {
+    let filter = (selection == Selection::Daily).then_some(spread.as_str());
+    let Some(product) = liquidity(&first, &second, filter)? else {
         return Ok(None);
     };
     Ok(Some(Candidate {
@@ -60,12 +91,20 @@ pub(crate) fn candidate(store: &impl Store, id: u64) -> Result<Option<Candidate>
     }))
 }
 
-fn liquidity(a: &Int, b: &Int, spread: &str) -> Result<Option<Int>> {
-    let spread: LegacyDec = spread.parse()?;
+pub(crate) fn within_pair_cap(spread: &LegacyDec) -> Result<bool> {
     ensure!(!spread.is_negative(), "negative pool spread");
+    Ok(spread <= &"0.05".parse()?)
+}
+
+fn liquidity(a: &Int, b: &Int, spread: Option<&str>) -> Result<Option<Int>> {
+    if let Some(value) = spread
+        && !within_pair_cap(&value.parse()?)?
+    {
+        return Ok(None);
+    }
     // Zero balances are dropped by sdk.NewCoins. A product outside the
     // SDK Int range causes the Go keeper to skip just this pool.
-    if a.is_zero() || b.is_zero() || spread > "0.05".parse()? {
+    if a.is_zero() || b.is_zero() {
         return Ok(None);
     }
     match a.checked_mul(b) {
@@ -83,11 +122,14 @@ mod tests {
     fn rank_requires_two_balances_and_includes_exactly_five_percent() -> Result<()> {
         let four = Int::from_u64(4);
         let huge = Int::from_bigint(num_bigint::BigInt::from(1) << 128usize)?;
-        assert_eq!(liquidity(&four, &four, "0.05")?, Some(Int::from_u64(16)));
-        assert_eq!(liquidity(&four, &four, "0.050000000000000001")?, None);
-        assert_eq!(liquidity(&Int::zero(), &four, "0")?, None);
-        assert_eq!(liquidity(&huge, &huge, "0.001")?, None);
-        assert!(liquidity(&four, &four, "invalid").is_err());
+        assert_eq!(
+            liquidity(&four, &four, Some("0.05"))?,
+            Some(Int::from_u64(16))
+        );
+        assert_eq!(liquidity(&four, &four, Some("0.050000000000000001"))?, None);
+        assert_eq!(liquidity(&Int::zero(), &four, Some("0"))?, None);
+        assert_eq!(liquidity(&huge, &huge, Some("0.001"))?, None);
+        assert!(liquidity(&four, &four, Some("invalid")).is_err());
         Ok(())
     }
 }

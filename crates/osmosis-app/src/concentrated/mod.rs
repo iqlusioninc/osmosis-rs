@@ -8,7 +8,7 @@ mod math;
 mod position;
 mod tick;
 
-pub(crate) use position::Range;
+pub(crate) use position::{Range, initialize};
 pub(crate) use tick::key as tick_key;
 
 use anyhow::{Result, bail, ensure};
