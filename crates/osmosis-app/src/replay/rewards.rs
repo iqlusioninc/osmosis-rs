@@ -173,18 +173,30 @@ pub(super) fn allocate(
     }
     ensure!(total > 0, "allocation with no voting power");
     let fees = collect(store, changes)?;
-    let mut remaining = fees.clone();
     let params = Params::decode(read(store, STORE, &[9])?.as_slice())?;
     let tax = fraction(&params.community_tax)?;
     let allocation = Allocation::new(&fees, &tax, total)?;
     let mut operators = std::collections::BTreeSet::new();
-    for v in &previous.validators {
-        let (operator, rate) = validator(store, &v.address)?;
-        let reward = allocation.reward(v.voting_power)?;
-        credit(store, changes, &operator, &rate, &reward)?;
-        ensure!(operators.insert(operator), "duplicate validator operator");
-        remaining = subtract(&remaining, &reward)?;
-    }
+    let votes = previous
+        .validators
+        .iter()
+        .map(|v| (v.address.as_slice(), v.voting_power));
+    let remaining = allocation
+        .distribute(
+            changes,
+            fees,
+            votes,
+            |_, address| validator(store, address),
+            |changes, (operator, rate), reward| {
+                credit(store, changes, &operator, &rate, reward)?;
+                ensure!(operators.insert(operator), "duplicate validator operator");
+                Ok(())
+            },
+        )
+        .map_err(|error| match error {
+            distribution::AllocationError::Keeper(source) => source,
+            other => anyhow::Error::new(other),
+        })?;
     let mut pool: FeePool = decode(&read(store, STORE, &[0])?)?;
     pool.community_pool = accrue(&pool.community_pool, &remaining)?;
     changes.set(STORE, vec![0], pool.encode_to_vec());
