@@ -19,6 +19,7 @@ import (
 	cl "github.com/osmosis-labs/osmosis/v33/x/concentrated-liquidity/types"
 	gamm "github.com/osmosis-labs/osmosis/v33/x/gamm/types"
 	pm "github.com/osmosis-labs/osmosis/v33/x/poolmanager/types"
+	pref "github.com/osmosis-labs/osmosis/v33/x/valset-pref/types"
 )
 
 func main() {
@@ -29,6 +30,7 @@ func main() {
 	gamm.RegisterInterfaces(registry)
 	pm.RegisterInterfaces(registry)
 	cl.RegisterInterfaces(registry)
+	pref.RegisterInterfaces(registry)
 	cfg := tx.NewTxConfig(codec.NewProtoCodec(registry), tx.DefaultSignModes)
 	const sender = "osmo1mc36ksav9622w3taareeeqsqzp348rysk4e507"
 	input := sdk.NewInt64Coin("uosmo", 123)
@@ -82,6 +84,10 @@ func main() {
 		&cl.MsgCreatePosition{Sender: sender, PoolId: 9007199254740993, LowerTick: 0, UpperTick: 100, TokensProvided: sdk.NewCoins(input), TokenMinAmount0: minimum, TokenMinAmount1: math.ZeroInt()},
 		&cl.MsgAddToPosition{Sender: sender, PositionId: 15545153, Amount0: cap, Amount1: math.NewInt(7), TokenMinAmount0: minimum, TokenMinAmount1: math.ZeroInt()},
 		&cl.MsgCollectSpreadRewards{Sender: sender, PositionIds: []uint64{1, 9007199254740993}},
+		&pref.MsgSetValidatorSetPreference{Delegator: sender, Preferences: []pref.ValidatorPreference{
+			{ValOperAddress: "osmovaloper130r77dtdgz3yjyyskhrr3j2c90aqezugkhr3rs", Weight: math.LegacyOneDec()},
+		}},
+		&pref.MsgDelegateToValidatorSet{Delegator: sender, Coin: input},
 	} {
 		wire, err := proto.Marshal(msg)
 		if err != nil {

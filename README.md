@@ -400,6 +400,21 @@ root=$PWD
   cmp - crates/osmosis-app/tests/fixtures/vesting-refunds.tsv
 ```
 
+Osmosis validator preferences use `MsgSetValidatorSetPreference` and
+`MsgDelegateToValidatorSet`. Replay rounds each stored weight with the
+v33 significant-digit rule. It splits native stake among bonded, unjailed
+validators in keeper order and gives the last eligible validator the
+remainder. Without stored preferences it derives the weights from existing
+delegations at their fractional token values. Replay supports up to 256
+preferences or fallback delegations and stops on unsupported inputs.
+
+At height 79,280,846 a single transaction replaced a preference and
+delegated 12,000 OSMO. The offline test verifies both signed message
+responses, the new preference, the stake, the rewards and the balances.
+Refresh the proofs with `python3 scripts/record_valsetpref.py "$RPC"`.
+From the v33 Go checkout, run `scripts/valsetpref.go` from this repository
+to regenerate the 17 keeper comparisons in `valsetpref.tsv`.
+
 Replay handles native MsgDelegate transactions to bonded, unjailed
 validators that stay in the active set. It settles rewards
 on the old stake, transfers the new principal and initializes the next
