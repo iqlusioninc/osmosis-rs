@@ -1,6 +1,6 @@
-//! SDK gas for direct ICS-20 voucher returns. The burn, contract and
-//! channel keeper share one transaction meter. Repeated reads and the
-//! temporary transfer-module balance still cost gas in the SDK.
+//! SDK gas for direct ICS-20 sends. Escrow and burns share the same
+//! rate limiter and packet path. Charge intermediate writes even if
+//! they leave the final state unchanged.
 
 use super::{KV, Meter, balances};
 use crate::replay::ibc::transfer::SendRoute;
@@ -10,7 +10,7 @@ use celestia_proto::ibc::core::channel::v1::Packet;
 use cosmos_sdk_gas::TransactionGas;
 use cosmos_sdk_ibc::{
     host,
-    transfer::{self, PORT_ID},
+    transfer::{self, PORT_ID, SendAction, SendAmount},
 };
 use cosmos_sdk_math::Int;
 use cosmos_sdk_store::{bank, wasmd};
@@ -19,15 +19,16 @@ use osmosis_state::{Changes, Store};
 impl Meter {
     // Only enter after the debit is valid. A missing proof or malformed
     // amount remains a replay error, never a contract rejection.
-    pub(in crate::replay) fn burn(
+    pub(in crate::replay) fn begin_transfer(
         mut self,
         store: &impl Store,
         debits: &Changes,
         msg: &MsgTransfer,
         value: &Int,
+        action: SendAction,
         limiter: &str,
     ) -> Result<TransactionGas> {
-        let result = self.before_sudo(store, debits, msg, value, limiter);
+        let result = self.before_sudo(store, debits, msg, value, action, limiter);
         if self.0.first_out_of_gas().is_some() {
             return Err(crate::wasm::TransferOutOfGas(Some(self.0.consumed())).into());
         }
@@ -92,15 +93,12 @@ impl Meter {
         debits: &Changes,
         msg: &MsgTransfer,
         value: &Int,
+        action: SendAction,
         limiter: &str,
     ) -> Result<()> {
-        let denom = &msg.token.as_ref().context("missing voucher")?.denom;
-        let hash = transfer::voucher_hash(denom)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .context("expected a voucher")?;
+        let token = msg.token.as_ref().context("missing transfer token")?;
+        let denom = &token.denom;
         let owner = balances::address(&msg.sender)?;
-        let module = balances::module(PORT_ID);
-        ensure!(owner != module, "expected a user voucher return");
         self.read(store, PORT_ID, transfer::PARAMS_KEY)?;
         self.send_enabled(store, denom)?;
         self.read(
@@ -112,28 +110,79 @@ impl Meter {
         let cap = cosmos_sdk_capability::rev_capability_key(PORT_ID, &path);
         // The verified owners populate an in-memory big-endian uint64.
         self.cached(&cap, &[0; 8])?;
-        self.read(store, PORT_ID, &crate::IBC_HOST.denom_key(&hash))?;
+        if let Some(hash) =
+            transfer::voucher_hash(denom).map_err(|err| anyhow::Error::msg(err.to_string()))?
+        {
+            self.read(store, PORT_ID, &crate::IBC_HOST.denom_key(&hash))?;
+        }
+        if crate::IBC_HOST.send_amount(&token.amount) == SendAmount::TotalBalance {
+            let key = bank::balance_key(
+                &cosmos_sdk_store::length_prefixed(&owner)?,
+                denom.as_bytes(),
+            );
+            self.read(store, "bank", &key)?;
+        }
+        let after = debits.overlay(store);
+        match action {
+            SendAction::Burn => self.burn_voucher(store, &after, &owner, denom, value)?,
+            SendAction::Escrow(address) => self.escrow(store, &after, &owner, &address, denom)?,
+        }
+        self.limiter_setup(store, limiter)
+    }
+
+    fn escrow(
+        &mut self,
+        store: &impl Store,
+        after: &impl Store,
+        owner: &[u8],
+        address: &[u8],
+        denom: &str,
+    ) -> Result<()> {
+        ensure!(owner != address, "expected a user escrow transfer");
+        self.denom_hooks(store, denom)?;
+        self.account(store, owner)?;
+        self.denom_balance(store, after, owner, denom)?;
+        self.denom_balance(store, after, address, denom)?;
+        self.recipient_account(store, after, address)?;
+
+        let key = transfer::total_escrow_for_denom_key(denom);
+        self.get(store, PORT_ID, &key)?;
+        self.set(&key, &crate::replay::read(after, PORT_ID, &key)?)
+    }
+
+    fn burn_voucher(
+        &mut self,
+        store: &impl Store,
+        after: &impl Store,
+        owner: &[u8],
+        denom: &str,
+        value: &Int,
+    ) -> Result<()> {
+        let module = balances::module(PORT_ID);
+        ensure!(owner != module, "expected a user voucher return");
         self.account(store, &module)?;
         self.denom_hooks(store, denom)?;
-        self.account(store, &owner)?;
+        self.account(store, owner)?;
 
         let mut credit = Changes::default();
         balances::adjust(store, &mut credit, &module, denom, value)?;
         let middle = credit.overlay(store);
-        let after = debits.overlay(store);
-        self.denom_balance(store, &after, &owner, denom)?;
+        self.denom_balance(store, after, owner, denom)?;
         self.denom_balance(store, &middle, &module, denom)?;
         self.charge(KV.has())?;
         self.account(store, &module)?;
         self.account(store, &module)?;
-        self.denom_balance(&middle, &after, &module, denom)?;
+        self.denom_balance(&middle, after, &module, denom)?;
         let supply = bank::denom_key(bank::SUPPLY, denom.as_bytes());
         self.read(store, "bank", &supply)?;
         match after.get("bank", &supply)? {
             Some(raw) => self.set(&supply, &raw)?,
             None => self.charge(KV.delete())?,
         }
+        Ok(())
+    }
 
+    fn limiter_setup(&mut self, store: &impl Store, limiter: &str) -> Result<()> {
         self.read(store, "params", b"rate-limited-ibc/contract")?;
         let addr = balances::address(limiter)?;
         self.read(store, wasmd::STORE, &wasmd::contract_key(&addr))?;
@@ -219,15 +268,92 @@ mod tests {
             &denom,
             &value,
         )?;
-        let run = |pinned, limit| {
+        let run = |msg: &MsgTransfer, pinned, limit| {
             let mut meter = Meter(TransactionGas::new(limit));
             assert!(meter.0.consume(75_046, "ante").is_ok());
-            meter.burn(&Parent { pinned }, &debits, &msg, &value, LIMITER)
+            meter.begin_transfer(
+                &Parent { pinned },
+                &debits,
+                msg,
+                &value,
+                SendAction::Burn,
+                LIMITER,
+            )
         };
-        assert_eq!(run(true, 121_282)?.consumed(), 121_282);
-        assert!(run(true, 121_281).is_err_and(|e| e.is::<crate::wasm::TransferOutOfGas>()));
-        assert_eq!(run(false, 179_282)?.consumed(), 179_282);
-        assert!(run(false, 179_281).is_err_and(|e| e.is::<crate::wasm::TransferOutOfGas>()));
+        assert_eq!(run(&msg, true, 121_282)?.consumed(), 121_282);
+        assert!(run(&msg, true, 121_281).is_err_and(|e| e.is::<crate::wasm::TransferOutOfGas>()));
+        assert_eq!(run(&msg, false, 179_282)?.consumed(), 179_282);
+        assert!(run(&msg, false, 179_281).is_err_and(|e| e.is::<crate::wasm::TransferOutOfGas>()));
+        // Sending the entire balance reads the 90-byte balance key and
+        // seven-byte value once more before burning the same amount.
+        let mut all = msg;
+        all.token.as_mut().context("missing token")?.amount =
+            "115792089237316195423570985008687907853269984665640564039457584007913129639935".into();
+        assert_eq!(run(&all, true, 122_573)?.consumed(), 122_573);
+        Ok(())
+    }
+
+    // Store lengths and gas boundaries from the native escrow send at
+    // 79,267,171. Both accounts already exist and retain nonzero balances.
+    #[test]
+    fn native_escrow_charges_the_aggregate_and_existing_recipient() -> Result<()> {
+        const DENOM: &str = "uosmo";
+        const CHANNEL: &str = "channel-216";
+
+        struct EscrowState;
+        impl Store for EscrowState {
+            fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+                let owner = balances::address(USER)?;
+                let escrow = transfer::escrow_address(PORT_ID, CHANNEL);
+                Ok(match (store, key.len()) {
+                    ("bank", 6) if key[0] == bank::SEND_ENABLED => None,
+                    ("bank", 27) if key[2..22] == owner => Some(b"12345678".to_vec()),
+                    ("bank", 27) if key[2..22] == escrow => Some(b"123456789012".to_vec()),
+                    ("transfer", 25) if key == transfer::total_escrow_for_denom_key(DENOM) => {
+                        Some(vec![0; 15])
+                    }
+                    ("tokenfactory", 27) => None,
+                    ("ibc", 47) => Some(vec![0; 54]),
+                    ("acc", _) if key == auth::account_key(&owner) => Some(vec![0; 160]),
+                    ("acc", _) if key == auth::account_key(&escrow) => Some(vec![0; 81]),
+                    _ => return Parent { pinned: true }.get(store, key),
+                })
+            }
+        }
+        let owner = balances::address(USER)?;
+        let address = transfer::escrow_address(PORT_ID, CHANNEL);
+        let value = Int::from_u64(1);
+        let msg = MsgTransfer {
+            source_port: PORT_ID.into(),
+            source_channel: CHANNEL.into(),
+            token: Some(Coin {
+                denom: DENOM.into(),
+                amount: value.to_string(),
+            }),
+            sender: USER.into(),
+            ..Default::default()
+        };
+        let mut debits = Changes::default();
+        balances::transfer(&EscrowState, &mut debits, &owner, &address, DENOM, &value)?;
+        debits.set(
+            PORT_ID,
+            transfer::total_escrow_for_denom_key(DENOM),
+            vec![1; 15],
+        );
+        let run = |limit| {
+            let mut meter = Meter(TransactionGas::new(limit));
+            assert!(meter.0.consume(106_916, "ante").is_ok());
+            meter.begin_transfer(
+                &EscrowState,
+                &debits,
+                &msg,
+                &value,
+                SendAction::Escrow(address),
+                LIMITER,
+            )
+        };
+        assert_eq!(run(142_629)?.consumed(), 142_629);
+        assert!(run(142_628).is_err_and(|e| e.is::<crate::wasm::TransferOutOfGas>()));
         Ok(())
     }
 

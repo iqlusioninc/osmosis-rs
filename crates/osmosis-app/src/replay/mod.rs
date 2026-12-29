@@ -432,7 +432,7 @@ fn run_admitted(
         index,
     )?;
     // The keeper carries the meter across the rate limiter for direct
-    // voucher returns. It records the total only on fully metered paths.
+    // ICS-20 sends. It records the total only on fully metered paths.
     #[cfg(feature = "wasm")]
     if transfer_meter.is_some() {
         return Ok(delivery);

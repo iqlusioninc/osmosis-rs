@@ -1,9 +1,9 @@
 //! Charge the v33 SDK operations that the optimized replay combines.
 //! A state proof can supply several keeper reads. Each still costs gas.
 
-#[cfg(feature = "wasm")]
-mod burn;
 mod delegation;
+#[cfg(feature = "wasm")]
+mod outgoing;
 mod payment;
 
 use anyhow::{Context as _, Result, ensure};
@@ -39,9 +39,7 @@ pub(super) fn covers(
         #[cfg(feature = "wasm")]
         super::ibc::TRANSFER if fee.pool.is_none() => {
             let transfer = super::ibc::decode_transfer(&msg.value)?;
-            Ok(transfer
-                .token
-                .is_some_and(|coin| coin.denom.starts_with("ibc/")))
+            Ok(transfer.token.is_some())
         }
         send::MSG_SEND => {
             let msg: send::Send = decode(&msg.value)?;
