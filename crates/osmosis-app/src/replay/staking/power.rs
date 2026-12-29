@@ -1,4 +1,4 @@
-//! Apply power changes to existing bonded validators at EndBlock. The
+//! Stage the final power index and settle validator updates at EndBlock. The
 //! header at H + 1 commits the new set for H + 2 in next_validators_hash.
 
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use celestia_proto::cosmos::staking::v1beta1::{Validator, ValidatorUpdates};
 use cosmos_sdk_coins::staking::{BondStatus, LastPower, PowerDelta, PowerReduction};
 use cosmos_sdk_store::{address_key, length_prefixed, staking as keys};
 use ctypes::{Header, PubKey, ValidatorSet, proto::abci::ValidatorUpdate};
-use osmosis_state::{Changes, Store};
+use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
 use super::{STORE, operator};
@@ -41,16 +41,29 @@ fn consensus(val: &Validator) -> Result<ctypes::Validator> {
     Ok(ctypes::Validator::new(key, power))
 }
 
-pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Result<()> {
-    // Several transactions can change the stake of the same validator. Compare
-    // only the final record against the committed parent, once per operator.
-    let mut writes = Changes::default();
-    let mut ranked = BTreeMap::new();
-    let mut powers = PowerDelta::default();
-    for (name, key, value) in changes.iter() {
-        if name != STORE || key.first() != Some(&keys::VALIDATORS) {
-            continue;
+// The SDK updates the power index on each stake change. Replay stages
+// the final rank of each touched validator once, before selecting the set.
+#[derive(Default)]
+struct Index {
+    ranks: Changes,
+    stable: Changes,
+    updates: BTreeMap<Vec<u8>, ValidatorUpdate>,
+    powers: PowerDelta,
+    rescan: bool,
+}
+
+impl Index {
+    fn stage(store: &impl Store, changes: &Changes) -> Result<Self> {
+        let mut index = Self::default();
+        for (name, key, value) in changes.iter() {
+            if name == STORE && key.first() == Some(&keys::VALIDATORS) {
+                index.replace(store, key, value)?;
+            }
         }
+        Ok(index)
+    }
+
+    fn replace(&mut self, store: &impl Store, key: &[u8], value: Option<&[u8]>) -> Result<()> {
         let old: Validator = decode(&read(store, STORE, key)?)?;
         let op = operator(&old.operator_address)?;
         let field = length_prefixed(&op)?;
@@ -58,104 +71,141 @@ pub(in crate::replay) fn finish(store: &impl Store, changes: &mut Changes) -> Re
             key == address_key(keys::VALIDATORS, &field),
             "wrong validator key"
         );
-        let new = value.map(decode::<Validator>).transpose()?;
-        if let Some(updated) = &new {
-            ensure!(
-                old.operator_address == updated.operator_address
-                    && old.consensus_pubkey == updated.consensus_pubkey,
-                "validator identity change"
-            );
-        }
+        let status = BondStatus::from_i32(old.status);
+        ensure!(
+            status != BondStatus::Unspecified,
+            "unexpected validator status"
+        );
         let last_key = keys::last_validator_power(&field);
-        if old.jailed
-            && matches!(
-                BondStatus::from_i32(old.status),
-                BondStatus::Unbonded | BondStatus::Unbonding
-            )
-        {
-            // A jailed validator leaves no consensus or power-index entry.
-            ensure!(
-                match &new {
-                    Some(updated) => updated.jailed && updated.status == old.status,
-                    None => old.status == BondStatus::Unbonded as i32,
-                },
-                "unsupported validator transition"
-            );
-            ensure!(
-                store.get(STORE, &last_key)?.is_none(),
-                "jailed validator has voting power"
-            );
-            let power = PowerReduction::default()
-                .potential(&amount(old.tokens.as_bytes())?)
-                .context("validator power overflow")?;
-            let rank = keys::power_index(power, &field);
+        let previous = store.get(STORE, &last_key)?;
+        let reduction = PowerReduction::default();
+        let power = reduction.potential(&amount(old.tokens.as_bytes())?)?;
+        let rank = keys::power_index(power, &field);
+        if old.jailed {
+            ensure!(previous.is_none(), "jailed validator has voting power");
             ensure!(
                 store.get(STORE, &rank)?.is_none(),
                 "jailed validator is ranked"
             );
-            writes.remove(STORE, rank);
-            continue;
-        }
-        let new = new.context("cannot remove an active validator")?;
-        let previous =
-            LastPower::from_store(crate::SDK_VERSION, read(store, STORE, &last_key)?)?.indexed()?;
-        let last = previous.value();
-        ensure!(
-            last == consensus(&old)?.voting_power,
-            "inconsistent last validator power"
-        );
-        let old_rank = keys::power_index(last, &field);
-        ensure!(
-            read(store, STORE, &old_rank)? == op,
-            "wrong validator in power index"
-        );
-        let validator = consensus(&new)?;
-        let power = validator.voting_power;
-        let rank = keys::power_index(power, &field);
-        if power != last {
+        } else {
             ensure!(
-                store.get(STORE, &rank)?.is_none(),
+                read(store, STORE, &rank)? == op,
+                "wrong validator in power index"
+            );
+        }
+        ensure!(
+            previous.is_some() == (status == BondStatus::Bonded),
+            "inconsistent previous validator set"
+        );
+        self.ranks.remove(STORE, rank.clone());
+        let Some(value) = value else {
+            ensure!(
+                status == BondStatus::Unbonded,
+                "cannot remove an active validator"
+            );
+            return Ok(());
+        };
+        let new: Validator = decode(value)?;
+        ensure!(
+            new.operator_address == old.operator_address
+                && new.consensus_pubkey == old.consensus_pubkey,
+            "validator identity change"
+        );
+        ensure!(
+            new.status == old.status,
+            "status changed before validator selection"
+        );
+        if new.jailed {
+            // A newly jailed member keeps its last power until the keeper
+            // starts unbonding it in the removal pass.
+            self.rescan |= previous.is_some();
+            return Ok(());
+        }
+        let next = reduction.potential(&amount(new.tokens.as_bytes())?)?;
+        let next_rank = keys::power_index(next, &field);
+        if old.jailed || next_rank != rank {
+            ensure!(
+                store.get(STORE, &next_rank)?.is_none(),
                 "duplicate validator in power index"
             );
-            writes.remove(STORE, old_rank);
         }
-        // Even an unchanged rank is reinserted. The SDK separately
-        // compares the previous record bytes before emitting an update.
-        writes.set(STORE, rank.clone(), op);
-        let Some(encoded) = powers.replace(&previous, power)? else {
-            continue;
+        self.ranks.set(STORE, next_rank.clone(), op);
+        let Some(bytes) = previous else {
+            // Only a standby whose power rose or whose jail ended can
+            // displace an incumbent when no member lost power.
+            self.rescan |= next > 0 && (old.jailed || next > power);
+            return Ok(());
         };
-        writes.set(STORE, last_key, encoded);
-        ranked.insert(
-            rank,
-            ValidatorUpdate {
-                pub_key: Some(validator.pub_key.to_proto()),
-                power,
-            },
+        let previous = LastPower::from_store(crate::SDK_VERSION, bytes)?.indexed()?;
+        ensure!(
+            previous.value() == power && power > 0,
+            "inconsistent last validator power"
         );
+        self.rescan |= next < power;
+        if let Some(encoded) = self.powers.replace(&previous, next)? {
+            self.stable.set(STORE, last_key, encoded);
+            self.updates.insert(
+                next_rank,
+                ValidatorUpdate {
+                    pub_key: Some(consensus_key(&new)?.to_proto()),
+                    power: next,
+                },
+            );
+        }
+        Ok(())
     }
-    if let Some(delta) = powers.finish() {
-        let mut total: IntProto = decode(&read(store, STORE, keys::LAST_TOTAL_POWER)?)?;
-        total.int = amount(total.int.as_bytes())?
-            .checked_add(&delta)?
-            .to_string();
-        writes.set(
+
+    // When membership is fixed, only the changed operators contribute
+    // to the delta. Even offsetting changes require a total-power write.
+    fn fixed(mut self, store: &impl Store) -> Result<Changes> {
+        if let Some(delta) = self.powers.finish() {
+            let mut total: IntProto = decode(&read(store, STORE, keys::LAST_TOTAL_POWER)?)?;
+            total.int = amount(total.int.as_bytes())?
+                .checked_add(&delta)?
+                .to_string();
+            self.stable.set(
+                STORE,
+                keys::LAST_TOTAL_POWER.to_vec(),
+                total.encode_to_vec(),
+            );
+        }
+        let updates = ValidatorUpdates {
+            updates: self.updates.into_values().rev().collect(),
+        };
+        self.stable.set(
             STORE,
-            keys::LAST_TOTAL_POWER.to_vec(),
-            total.encode_to_vec(),
+            keys::VALIDATOR_UPDATES.to_vec(),
+            updates.encode_to_vec(),
         );
+        self.ranks.extend(self.stable);
+        Ok(self.ranks)
     }
-    // SDK iterates the power index in reverse, including complemented
-    // operator bytes for ties. Even an empty update is stored.
-    let updates = ValidatorUpdates {
-        updates: ranked.into_values().rev().collect(),
+}
+
+pub(in crate::replay) fn finish_block(
+    store: &impl OrderedStore,
+    header: &Header,
+    changes: &mut Changes,
+) -> Result<()> {
+    let mut index = Index::stage(store, changes)?;
+    let writes = if index.rescan {
+        let state = changes.overlay(store);
+        let ranked = index.ranks.overlay(&state);
+        let selected = super::rotation::apply(&ranked, header)?;
+        index.ranks.extend(selected);
+        index.ranks
+    } else {
+        index.fixed(store)?
     };
-    writes.set(
-        STORE,
-        keys::VALIDATOR_UPDATES.to_vec(),
-        updates.encode_to_vec(),
-    );
     changes.extend(writes);
+    Ok(())
+}
+
+// Sparse signed message fixtures establish unchanged membership separately.
+// They contain point proofs for touched operators, without a full index.
+#[cfg(test)]
+pub(super) fn finish(store: &impl Store, changes: &mut Changes) -> Result<()> {
+    changes.extend(Index::stage(store, changes)?.fixed(store)?);
     Ok(())
 }
 

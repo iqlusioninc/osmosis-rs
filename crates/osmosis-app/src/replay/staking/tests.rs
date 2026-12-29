@@ -454,3 +454,5 @@ fn complete(
     let mut budget = crate::replay::rewards::removal::Removals::new(height, time.seconds);
     super::complete(store, time, height, writes, &mut budget)
 }
+
+mod rotation;

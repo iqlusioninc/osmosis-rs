@@ -1,0 +1,202 @@
+// Run from the Osmosis v33.0.0 module. Compare the complete staking and
+// slashing stores before and after ApplyAndReturnValidatorSetUpdates.
+// Capture the single transfer from the staking keeper at the bank boundary.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"time"
+
+	"cosmossdk.io/core/address"
+	"cosmossdk.io/math"
+	store "cosmossdk.io/store/types"
+	"github.com/cosmos/cosmos-sdk/codec"
+	addr "github.com/cosmos/cosmos-sdk/codec/address"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	crypto "github.com/cosmos/cosmos-sdk/crypto/codec"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
+	"github.com/cosmos/cosmos-sdk/runtime"
+	"github.com/cosmos/cosmos-sdk/testutil"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	slashkeeper "github.com/cosmos/cosmos-sdk/x/slashing/keeper"
+	slashing "github.com/cosmos/cosmos-sdk/x/slashing/types"
+	"github.com/cosmos/cosmos-sdk/x/staking/keeper"
+	staking "github.com/cosmos/cosmos-sdk/x/staking/types"
+)
+
+type accounts struct{ staking.AccountKeeper }
+
+func (accounts) AddressCodec() address.Codec { return addr.NewBech32Codec("osmo") }
+func (accounts) GetModuleAddress(string) sdk.AccAddress {
+	return sdk.AccAddress(bytes.Repeat([]byte{20}, 20))
+}
+
+type bank struct {
+	staking.BankKeeper
+	bonded int64
+}
+
+func (b *bank) SendCoinsFromModuleToModule(_ context.Context, from, to string, coins sdk.Coins) error {
+	if b.bonded != 0 || len(coins) != 1 || coins[0].Denom != "uosmo" {
+		panic("unexpected staking transfer")
+	}
+	n := coins[0].Amount.Int64()
+	switch {
+	case from == staking.NotBondedPoolName && to == staking.BondedPoolName:
+		b.bonded = n
+	case from == staking.BondedPoolName && to == staking.NotBondedPoolName:
+		b.bonded = -n
+	default:
+		panic("unexpected staking pools")
+	}
+	return nil
+}
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+type records map[string]string
+
+func snapshot(ctx sdk.Context, keys map[string]*store.KVStoreKey) records {
+	rows := records{}
+	for name, key := range keys {
+		it := ctx.KVStore(key).Iterator(nil, nil)
+		for ; it.Valid(); it.Next() {
+			rows[fmt.Sprintf("%s/%x", name, it.Key())] = hex.EncodeToString(it.Value())
+		}
+		must(it.Close())
+	}
+	return rows
+}
+
+// A dash denotes a deletion. An empty string is a stored empty value.
+func changes(before, after records) records {
+	out := records{}
+	for k, v := range after {
+		if old, ok := before[k]; !ok || old != v {
+			out[k] = v
+		}
+	}
+	for k := range before {
+		if _, ok := after[k]; !ok {
+			out[k] = "-"
+		}
+	}
+	return out
+}
+
+type rotation struct {
+	Name    string
+	Pending records
+	Final   records
+	Bonded  int64
+}
+type fixture struct {
+	Parent records
+	Cases  []rotation
+}
+
+func main() {
+	cfg := sdk.GetConfig()
+	cfg.SetBech32PrefixForAccount("osmo", "osmopub")
+	cfg.SetBech32PrefixForValidator("osmovaloper", "osmovaloperpub")
+	cfg.SetBech32PrefixForConsensusNode("osmovalcons", "osmovalconspub")
+	keys := store.NewKVStoreKeys("staking", "slashing")
+	ctx := testutil.DefaultContextWithKeys(keys, nil, nil).WithBlockHeight(42).WithBlockTime(time.Unix(1750000000, 123456789).UTC())
+	registry := codectypes.NewInterfaceRegistry()
+	crypto.RegisterInterfaces(registry)
+	cdc := codec.NewProtoCodec(registry)
+	authority := accounts{}.GetModuleAddress("").String()
+	pools := &bank{}
+	k := keeper.NewKeeper(cdc, runtime.NewKVStoreService(keys["staking"]), accounts{}, pools, authority, addr.NewBech32Codec("osmovaloper"), addr.NewBech32Codec("osmovalcons"))
+	sk := slashkeeper.NewKeeper(cdc, codec.NewLegacyAmino(), runtime.NewKVStoreService(keys["slashing"]), k, authority)
+	k.SetHooks(sk.Hooks())
+	params := staking.DefaultParams()
+	params.MaxValidators = 2
+	params.BondDenom = "uosmo"
+	params.UnbondingTime = 4 * time.Hour
+	must(k.SetParams(ctx, params))
+	var validators []staking.Validator
+	var queued []string
+	end := ctx.BlockTime().Add(2 * time.Hour)
+	// Two active operators, one rejoining and one unbonded candidate,
+	// and a second queued operator tied on power with the unbonded one.
+	for i, n := range []int64{9000003, 8000002, 7000009, 6000004, 6000100} {
+		op := sdk.ValAddress(bytes.Repeat([]byte{byte(i + 1)}, 20))
+		pub := &ed25519.PubKey{Key: bytes.Repeat([]byte{byte(10 + i)}, 32)}
+		pk, err := codectypes.NewAnyWithValue(pub)
+		must(err)
+		v := staking.Validator{OperatorAddress: op.String(), ConsensusPubkey: pk, Status: staking.Unbonded, MinSelfDelegation: math.NewInt(1), Tokens: math.NewInt(n), DelegatorShares: math.LegacyNewDec(n)}
+		switch i {
+		case 0, 1:
+			v.Status = staking.Bonded
+			must(k.SetLastValidatorPower(ctx, op, n/1000000))
+		case 2, 4:
+			v.Status = staking.Unbonding
+			v.UnbondingHeight = 35
+			v.UnbondingTime = end
+			id, err := k.IncrementUnbondingID(ctx)
+			must(err)
+			v.UnbondingIds = []uint64{id}
+			must(k.SetValidatorByUnbondingID(ctx, v, id))
+			queued = append(queued, v.OperatorAddress)
+			cons := sdk.ConsAddress(pub.Address())
+			info := slashing.NewValidatorSigningInfo(cons, 4, time.Unix(0, 0).UTC(), false, 3)
+			info.IndexOffset = 17
+			must(sk.SetValidatorSigningInfo(ctx, cons, info))
+		}
+		must(k.SetValidator(ctx, v))
+		must(k.SetValidatorByPowerIndex(ctx, v))
+		validators = append(validators, v)
+	}
+	must(k.SetUnbondingValidatorsQueue(ctx, end, 35, queued))
+	must(k.SetLastTotalPower(ctx, math.NewInt(17)))
+	result := fixture{Parent: snapshot(ctx, keys)}
+	for _, tc := range []struct {
+		name   string
+		tokens []int64
+		jailed bool
+	}{
+		{"stable", []int64{10000003}, false},
+		{"retained_tie", []int64{7000003}, false},
+		{"two_departures", []int64{4000001, 5000000}, false},
+		{"higher_standby", []int64{9000003, 8000002, 7000009, 10000057}, false},
+		{"jail", []int64{9000000}, true},
+		{"equal_pools", []int64{7000009}, true},
+		{"zero_power", []int64{999999}, false},
+	} {
+		branch, _ := ctx.CacheContext()
+		pools.bonded = 0
+		for i, n := range tc.tokens {
+			v := validators[i]
+			v.Tokens = math.NewInt(n)
+			v.DelegatorShares = math.LegacyNewDec(n)
+			v.Jailed = tc.jailed
+			must(k.SetValidator(branch, v))
+		}
+		pending := changes(result.Parent, snapshot(branch, keys))
+		for i := range tc.tokens {
+			v := validators[i]
+			must(k.DeleteValidatorByPowerIndex(branch, v))
+			op, err := sdk.ValAddressFromBech32(v.OperatorAddress)
+			must(err)
+			next, err := k.GetValidator(branch, op)
+			must(err)
+			must(k.SetValidatorByPowerIndex(branch, next))
+		}
+		_, err := k.ApplyAndReturnValidatorSetUpdates(branch)
+		must(err)
+		result.Cases = append(result.Cases, rotation{tc.name, pending, changes(result.Parent, snapshot(branch, keys)), pools.bonded})
+	}
+	output := json.NewEncoder(os.Stdout)
+	output.SetIndent("", "  ")
+	must(output.Encode(result))
+}

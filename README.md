@@ -430,8 +430,24 @@ fields at the next height after two small synthetic withdrawals.
 When the parent has a validator rotation, history follows its committed
 updates. A removed key must belong to the prior set and have no last-power
 entry. A joining key must resolve to a bonded operator with matching power.
-Replay checks both validator hashes before publishing the history. Creating
-a new rotation during end-block execution remains unsupported.
+Replay checks both validator hashes before publishing the history.
+
+When a stake change can affect membership, EndBlock reads the last
+powers and scans the updated power index in descending order. It stops
+at zero power or the configured validator limit. Replay supports up to
+256 validators in each set. The shared SDK selects new bonds, orders
+departures by operator address and nets the pools using whole token
+balances, including the remainder below one voting-power unit. The node
+updates the queue, unbonding IDs and signing records in the same cache.
+Any failure discards that cache. Power increases confined to existing
+members use a delta against the committed total.
+
+The seven examples in `staking/tests/rotation.json` use synthetic
+validator records. They include a returning validator, two departures
+at one height, a tie and a rotation with no net bank transfer. Run
+`go run /path/to/osmosis-rs/scripts/record_rotation.go` in the Osmosis
+v33.0.0 checkout to reproduce the staking and slashing store changes
+and the staking keeper's calls to the bank.
 
 To refresh the extra
 parent proofs, run `python3 scripts/record_validators.py HTTPS_RPC_URL`
@@ -1232,14 +1248,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,278,001. The 5,266 transactions and block handlers produced
-324,751 writes across 23,000 consecutive blocks. Each commit matched the
+reached 79,279,001. The 5,422 transactions and block handlers produced
+335,582 writes across 24,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,278,001 all 39 reopened store roots matched proofs from a
+through 79,279,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 3000` with
 `https://rpc.lavenderfive.com/osmosis`. The final app hash was
-`AA8E60E6E31D9E0AB3AAB518FB25436A15E3572E26EEF5260F6B308CAAEF8C41`.
+`D08852E805001A7532CF20171A3570729A49BCBC7192348F21C268DE0022E948`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -1407,7 +1423,7 @@ Each invocation reserves up to 140 billion VM gas and returns unused gas to a sh
 4.48 trillion VM gas budget. Replay also caps host traffic at 64 MiB
 per block. These local limits do not determine the on-chain gas charge.
 
-Validator changes and many other transitions are outside this subset. An unsupported block
+Creating validators and processing evidence remain outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
 response bytes and gas wanted with authenticated transaction results.
 Each replay JSON line includes `metered_txs`, the number of transactions

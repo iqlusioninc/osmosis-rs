@@ -10,7 +10,7 @@ use celestia_proto::cosmos::staking::v1beta1::{
 use cosmos_sdk_types::time::{duration_from_proto, unix_nanos};
 use ctypes::{Header, Time};
 
-pub(super) fn completion(time: Time, params: &Params) -> Result<Time> {
+pub(in crate::replay::staking) fn completion(time: Time, params: &Params) -> Result<Time> {
     let duration = params
         .unbonding_time
         .as_ref()

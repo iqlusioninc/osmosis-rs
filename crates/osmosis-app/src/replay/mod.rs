@@ -239,7 +239,7 @@ fn execute_inner(
         receipts.push(delivered.receipt);
     }
 
-    staking::power::finish(store, &mut changes)?;
+    staking::power::finish_block(store, &block.header, &mut changes)?;
     staking::complete(
         store,
         block.header.time,

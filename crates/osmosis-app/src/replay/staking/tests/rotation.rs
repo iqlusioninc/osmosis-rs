@@ -1,0 +1,179 @@
+//! Compare the net staking and slashing writes and both pool balances with
+//! the v33 keepers in scripts/record_rotation.go.
+
+use super::*;
+use cosmos_sdk_coins::staking::{BONDED_POOL, NOT_BONDED_POOL};
+use cosmos_sdk_store::bank::balance_key;
+use serde::Deserialize;
+
+type Rows = BTreeMap<String, String>;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Fixture {
+    parent: Rows,
+    cases: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Case {
+    name: String,
+    pending: Rows,
+    #[serde(rename = "Final")]
+    expected: Rows,
+    bonded: i64,
+}
+
+struct Empty;
+
+impl Store for Empty {
+    fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+}
+
+impl OrderedStore for Empty {
+    fn first_in_range(&self, _: &str, _: &[u8], _: &[u8], _: bool) -> Result<Option<Leaf>> {
+        Ok(None)
+    }
+
+    fn neighbors(&self, _: &str, _: &[u8]) -> Result<Neighbors> {
+        Ok(Neighbors {
+            left: None,
+            right: None,
+        })
+    }
+}
+
+fn records(rows: &Rows) -> Result<Changes> {
+    let mut writes = Changes::default();
+    for (path, value) in rows {
+        let (name, raw) = path.split_once('/').context("invalid keeper path")?;
+        writes.set(name, hex::decode(raw)?, hex::decode(value)?);
+    }
+    Ok(writes)
+}
+
+fn delta(base: &impl Store, writes: &Changes) -> Result<Rows> {
+    let mut net = Rows::new();
+    for (name, key, value) in writes.iter() {
+        if name == "bank" || base.get(name, key)?.as_deref() == value {
+            continue;
+        }
+        net.insert(
+            format!("{name}/{}", hex::encode(key)),
+            value.map(hex::encode).unwrap_or_else(|| "-".into()),
+        );
+    }
+    Ok(net)
+}
+
+fn sample() -> Result<Fixture> {
+    Ok(serde_json::from_str(include_str!("rotation.json"))?)
+}
+
+fn balance(pool: &str) -> Result<Vec<u8>> {
+    Ok(balance_key(
+        &length_prefixed(&balances::module(pool))?,
+        b"uosmo",
+    ))
+}
+
+fn finish(parent: &impl OrderedStore, pending: &mut Changes) -> Result<()> {
+    let header = ctypes::Header {
+        height: 42,
+        time: Time::from_unix(1_750_000_000, 123_456_789),
+        ..Default::default()
+    };
+    power::finish_block(parent, &header, pending)
+}
+
+#[test]
+fn keeper_rank_and_membership_changes() -> Result<()> {
+    const INITIAL: i64 = 100_000_000;
+    let fixture = sample()?;
+    let mut state = records(&fixture.parent)?;
+    for pool in [BONDED_POOL, NOT_BONDED_POOL] {
+        state.set("bank", balance(pool)?, INITIAL.to_string().into_bytes());
+    }
+    let parent = state.overlay(&Empty);
+    assert_eq!(fixture.cases.len(), 7);
+    for case in fixture.cases {
+        let mut writes = records(&case.pending)?;
+        finish(&parent, &mut writes).with_context(|| case.name.clone())?;
+        assert_eq!(delta(&parent, &writes)?, case.expected, "{}", case.name);
+        for (pool, change) in [(BONDED_POOL, case.bonded), (NOT_BONDED_POOL, -case.bonded)] {
+            let actual = read(&writes.overlay(&parent), "bank", &balance(pool)?)?;
+            assert_eq!(
+                actual,
+                (INITIAL + change).to_string().as_bytes(),
+                "{}",
+                case.name
+            );
+        }
+        if case.bonded == 0 {
+            assert!(!writes.iter().any(|(name, _, _)| name == "bank"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn no_partial_membership_update_when_the_pool_transfer_fails() -> Result<()> {
+    let fixture = sample()?;
+    let state = records(&fixture.parent)?;
+    let parent = state.overlay(&Empty);
+    let pair = fixture
+        .cases
+        .iter()
+        .find(|c| c.name == "two_departures")
+        .context("missing rotation")?;
+    let mut writes = records(&pair.pending)?;
+    let before = delta(&parent, &writes)?;
+    let err = finish(&parent, &mut writes)
+        .err()
+        .context("accepted insufficient pool funds")?;
+    assert!(format!("{err:#}").contains("insufficient"), "{err:#}");
+    assert_eq!(delta(&parent, &writes)?, before);
+    Ok(())
+}
+
+#[test]
+fn inconsistent_rank_and_oversized_set_stop_before_writes() -> Result<()> {
+    let fixture = sample()?;
+    let pair = fixture
+        .cases
+        .iter()
+        .find(|c| c.name == "two_departures")
+        .context("missing rotation")?;
+    let mut base = records(&fixture.parent)?;
+    let mut pending = records(&pair.pending)?;
+    let before = delta(&base.overlay(&Empty), &pending)?;
+    let mut params: Params = decode(&read(&base.overlay(&Empty), STORE, keys::PARAMS)?)?;
+    let limit = params.max_validators;
+    params.max_validators = u32::try_from(MAX_RECORDS + 1)?;
+    base.set(STORE, keys::PARAMS.to_vec(), params.encode_to_vec());
+    let error = finish(&base.overlay(&Empty), &mut pending)
+        .err()
+        .context("accepted unsupported validator count")?;
+    assert_eq!(error.to_string(), "unsupported validator count");
+    assert_eq!(delta(&base.overlay(&Empty), &pending)?, before);
+
+    params.max_validators = limit;
+    base.set(STORE, keys::PARAMS.to_vec(), params.encode_to_vec());
+    // The unbonding candidate has seven units of power. A stale extra
+    // rank must fail before the keeper touches its signing record.
+    let op = [3; 20];
+    base.set(
+        STORE,
+        keys::power_index(10, &length_prefixed(&op)?),
+        op.to_vec(),
+    );
+    let error = finish(&base.overlay(&Empty), &mut pending)
+        .err()
+        .context("accepted stale rank")?;
+    assert_eq!(error.to_string(), "incorrect power index");
+    assert_eq!(delta(&base.overlay(&Empty), &pending)?, before);
+    Ok(())
+}

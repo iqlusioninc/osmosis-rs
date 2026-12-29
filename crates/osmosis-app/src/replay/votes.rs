@@ -23,6 +23,30 @@ struct Params {
 
 type SigningInfo = cosmos_sdk_slashing::SigningInfo<prost_types::Timestamp>;
 
+// The slashing hook resets the starting height on a rebond but
+// preserves the vote cursor, jail and missed-block history.
+pub(super) fn after_bond(
+    store: &impl Store,
+    writes: &mut Changes,
+    address: &[u8],
+    height: i64,
+) -> Result<()> {
+    use bech32::{ToBase32 as _, Variant};
+
+    let key = address_key(slashing::SIGNING_INFO, &length_prefixed(address)?);
+    let previous = store
+        .get(STORE, &key)?
+        .as_deref()
+        .map(decode::<SigningInfo>)
+        .transpose()?;
+    let info =
+        SigningInfo::after_bond(previous, height, prost_types::Timestamp::default(), || {
+            bech32::encode("osmovalcons", address.to_base32(), Variant::Bech32)
+        })?;
+    writes.set(STORE, key, info.encode_to_vec());
+    Ok(())
+}
+
 struct Limits {
     window: i64,
     min_signed: i64,
