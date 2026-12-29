@@ -1351,14 +1351,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,286,001. The 6,717 transactions and block handlers produced
-421,542 writes across 31,000 consecutive blocks. Each commit matched the
+reached 79,287,001. The 6,907 transactions and block handlers produced
+434,123 writes across 32,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,286,001 all 39 reopened store roots matched proofs from a
+through 79,287,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`9862B0B26B880A576447E3FCF8558352962E5BF8B69CF1C2929E990EA25473FB`.
+`0B0B7FF2F128D0CE07877F97208B8C34CFA8CC143FBE3E9C19A8F4562ABF9B7F`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -1456,9 +1456,22 @@ Replay stops beyond 128 native swap hooks or 256 route searches in a
 transaction. Weighted CosmWasm arbitrage routes and profitable repeated-pool routes
 are outside this subset.
 
-For legacy Amino signatures, the inline message must use integers that
-survive Go's JSON number conversion. The test at
-79,255,003 checks a recorded signature and a modified payload. Replay supports replies to
+Legacy Amino signing normalizes inline contract JSON with the shared SDK.
+Go decodes generic numbers as `float64`, sorts object keys and keeps the
+last value for a repeated key. The signed copy follows these rules while
+execution keeps the original message bytes. Incoming Wasm hooks pass the
+normalized `wasm.msg` object to the contract. The test at 79,255,003
+checks a recorded signature and a modified payload.
+
+Compare the complete sign documents with the v33.0.0 Go module.
+
+```sh
+root=$PWD
+(cd ../osmosis && GOWORK=off GOEXPERIMENT=nojsonv2 go run -mod=readonly "$root/scripts/legacy_wasm.go") |
+  cmp - crates/osmosis-app/tests/fixtures/legacy-wasm.tsv
+```
+
+Replay supports replies to
 successful bank sends, ICS-20 sends, exact-input swaps and Wasm executions. SDK
 replies include both the original protobuf data and its typed response. A Wasm reply
 can carry up to 1,024 events, 8,192 attributes and 1 MiB of event text.

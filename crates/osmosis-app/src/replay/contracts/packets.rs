@@ -20,12 +20,11 @@ use cosmwasm_std::{Binary, Coin, ContractResult, Response};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Dispatch;
 use crate::bank;
 use crate::fees::validate_denom;
-use crate::replay::tx::amino::hook_message;
 use crate::replay::{
     amount, decode,
     ibc::{alias, decode_transfer, limiter::Limit, relay},
@@ -41,20 +40,6 @@ struct Transfer {
     receiver: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     memo: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Memo {
-    wasm: Hook,
-}
-
-// ValidateAndParseMemo reads only contract and msg from the wasm object.
-// Axelar adds source_chain and source_address to that same object.
-#[derive(Deserialize)]
-struct Hook {
-    contract: String,
-    msg: Value,
 }
 
 // A direct packet must have no routing instruction. Accept the Axelar
@@ -75,6 +60,39 @@ struct Call {
     message: Vec<u8>,
 }
 
+// ValidateAndParseMemo decodes the entire memo as a Go map, then
+// marshals just wasm.msg. Use its normalized span so the numbers never
+// pass through another serializer. Axelar may add fields inside wasm.
+fn wasm_call(memo: &str) -> Result<Call> {
+    use cosmos_sdk_json::decode::{Kind, parse};
+
+    let text = cosmos_sdk_json::normalize(memo.as_bytes()).map_err(anyhow::Error::msg)?;
+    let doc = parse(text.as_bytes()).map_err(anyhow::Error::msg)?;
+    let Kind::Object(routes) = &doc.kind else {
+        bail!("expected an object as a transfer memo")
+    };
+    let [(key, wasm)] = routes.as_slice() else {
+        bail!("expected a single transfer hook")
+    };
+    ensure!(key == "wasm", "unknown transfer hook");
+    let Kind::Object(fields) = &wasm.kind else {
+        bail!("missing Wasm hook envelope")
+    };
+    let field = |name: &str| fields.iter().find(|(key, _)| key == name).map(|(_, v)| v);
+    let Kind::String(contract) = &field("contract").context("missing hook contract")?.kind else {
+        bail!("expected a Wasm hook contract address")
+    };
+    let msg = field("msg").context("missing Wasm hook message")?;
+    ensure!(
+        matches!(msg.kind, Kind::Object(_)),
+        "expected an object as Wasm hook message"
+    );
+    Ok(Call {
+        contract: contract.clone(),
+        message: text.as_bytes()[msg.span.clone()].to_vec(),
+    })
+}
+
 impl Transfer {
     // The limiter and the transfer module see the intermediary only
     // for a Wasm hook. The packet proof always covers the original data.
@@ -93,17 +111,13 @@ impl Transfer {
             );
             return Ok(None);
         }
-        let Memo { wasm } = serde_json::from_str(&self.memo)?;
+        let call = wasm_call(&self.memo)?;
         ensure!(
-            self.receiver == wasm.contract,
+            self.receiver == call.contract,
             "transfer hook contract mismatch"
         );
-        let message = hook_message(wasm.msg)?;
         self.receiver = intermediary(channel, &self.sender)?;
-        Ok(Some(Call {
-            contract: wasm.contract,
-            message,
-        }))
+        Ok(Some(call))
     }
 
     /// Credit the packet in a private batch. A failed aggregate escrow

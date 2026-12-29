@@ -80,8 +80,7 @@ impl Callback {
             Remote::Axelar { kind, .. } => ensure!(*kind == 2, "unsupported Axelar transfer type"),
             Remote::Forward { .. } | Remote::Orbiter { .. } => {}
         }
-        let bytes = crate::replay::tx::amino::hook_message(serde_json::to_value(self.remote)?)?;
-        Ok(String::from_utf8(bytes)?)
+        cosmos_sdk_json::normalize(&serde_json::to_vec(&self.remote)?).map_err(anyhow::Error::msg)
     }
 }
 

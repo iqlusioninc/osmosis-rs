@@ -30,30 +30,21 @@ pub(in crate::replay) struct Execute {
     pub(in crate::replay) funds: Vec<Coin>,
 }
 
-// x/tx v0.13.7 uses Go's JSON decoder, which passes numbers through
-// float64. Support integer literals only when the decimal string is
-// preserved by that round trip. Amounts are normally strings.
+// Only the inline field is decoded into a generic Go object. Preserve
+// the original contract bytes for delivery and sign the normalized copy.
 #[cfg(feature = "wasm")]
-fn validate_numbers(value: &Value) -> Result<()> {
-    let mut stack = vec![value];
-    while let Some(node) = stack.pop() {
-        match node {
-            Value::Number(n) => {
-                anyhow::ensure!(
-                    n.is_u64() || n.is_i64(),
-                    "fractional contract number unsupported"
-                );
-                anyhow::ensure!(
-                    n.as_f64().is_some_and(|v| v.to_string() == n.to_string()),
-                    "lossy contract number"
-                );
-            }
-            Value::Array(values) => stack.extend(values),
-            Value::Object(fields) => stack.extend(fields.values()),
-            _ => {}
-        }
-    }
-    Ok(())
+fn sign_execute(exec: &Execute) -> Result<String> {
+    let inline = cosmos_sdk_json::normalize(&exec.msg).map_err(anyhow::Error::msg)?;
+    let mut text = String::from(r#"{"type":"wasm/MsgExecuteContract","value":{"contract":"#);
+    json_string(&mut text, &exec.contract);
+    text.push_str(r#","funds":"#);
+    text.push_str(&sorted_text(Value::Array(coins(&exec.funds)?))?);
+    text.push_str(r#","msg":"#);
+    text.push_str(&inline);
+    text.push_str(r#","sender":"#);
+    json_string(&mut text, &exec.sender);
+    text.push_str("}}");
+    Ok(text)
 }
 
 pub(in crate::replay) fn coins(input: &[Coin]) -> Result<Vec<Value>> {
@@ -113,17 +104,8 @@ pub(super) fn sign_bytes(
             #[cfg(feature = "wasm")]
             EXECUTE => {
                 let exec: Execute = decode(&entry.value)?;
-                let inline: Value = serde_json::from_slice(&exec.msg)?;
-                validate_numbers(&inline)?;
-                json!({
-                    "type":"wasm/MsgExecuteContract",
-                    "value":{
-                        "contract":exec.contract,
-                        "funds":coins(&exec.funds)?,
-                        "msg":inline,
-                        "sender":exec.sender,
-                    }
-                })
+                messages.push(sign_execute(&exec)?);
+                continue;
             }
             send::multi::MULTI_SEND => send::multi::legacy(&entry.value)?,
             send::MSG_SEND => {
@@ -231,32 +213,6 @@ pub(super) fn sign_bytes(
         || Ok::<_, anyhow::Error>(Extensions::default()),
     )?;
     Ok(text.into_bytes())
-}
-
-// The Go hook decodes the memo into an interface{} before re-encoding
-// the message. Whole numbers pass through float64, including timestamps.
-// This replay path supports unsigned integer literals in the u64 range.
-#[cfg(feature = "wasm")]
-pub(in crate::replay) fn hook_message(mut msg: Value) -> Result<Vec<u8>> {
-    anyhow::ensure!(msg.is_object(), "expected an object as Wasm hook message");
-    let mut stack = vec![&mut msg];
-    while let Some(node) = stack.pop() {
-        match node {
-            Value::Number(n) => {
-                anyhow::ensure!(n.is_u64(), "unsupported Wasm hook number");
-                let rounded = n
-                    .as_f64()
-                    .ok_or_else(|| anyhow::anyhow!("invalid hook number"))?
-                    .to_string()
-                    .parse::<u64>()?;
-                *n = rounded.into();
-            }
-            Value::Array(values) => stack.extend(values),
-            Value::Object(fields) => stack.extend(fields.values_mut()),
-            _ => {}
-        }
-    }
-    Ok(sorted_text(msg)?.into_bytes())
 }
 
 pub(in crate::replay) fn sorted_text(mut doc: Value) -> Result<String> {
@@ -758,10 +714,43 @@ mod tests {
 
     #[cfg(feature = "wasm")]
     #[test]
-    fn inline_json_rejects_numbers_changed_by_go_normalization() -> Result<()> {
-        validate_numbers(&json!({"n":[1,1798466402152643800_u64]}))?;
-        assert!(validate_numbers(&json!({"n":[9007199254740993_u64]})).is_err());
-        assert!(validate_numbers(&json!(1.5)).is_err());
+    fn only_the_signed_copy_of_inline_json_is_normalized() -> Result<()> {
+        let wire = br#"{ "n" : [1,1798466402152643800,9007199254740993,1.5] }"#;
+        let msg = Execute {
+            msg: wire.to_vec(),
+            ..Execute::default()
+        };
+        let text = sign_execute(&msg)?;
+        assert!(text.contains(r#""msg":{"n":[1,1798466402152643800,9007199254740992,1.5]}"#));
+        assert_eq!(msg.msg, wire);
+        Ok(())
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn legacy_contract_sign_documents_match_osmosis_v33() -> Result<()> {
+        let cases = include_str!("../../../tests/fixtures/legacy-wasm.tsv");
+        assert_eq!(cases.lines().count(), 6);
+        let fee = Fee {
+            gas_limit: 400_000,
+            ..Fee::default()
+        };
+        for (index, line) in cases.lines().enumerate() {
+            let (wire, expected) = line.split_once('\t').context("missing sign document")?;
+            let body = Body {
+                messages: vec![Any {
+                    type_url: EXECUTE.into(),
+                    value: hex::decode(wire)?,
+                }],
+                ..Body::default()
+            };
+            let doc = sign_bytes("osmosis-1", 123, 4, &body, &fee);
+            if expected == "-" {
+                assert!(doc.is_err(), "case {index}");
+            } else {
+                assert_eq!(doc?, expected.as_bytes(), "case {index}");
+            }
+        }
         Ok(())
     }
 
