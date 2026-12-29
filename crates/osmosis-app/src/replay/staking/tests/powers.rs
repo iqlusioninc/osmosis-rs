@@ -133,28 +133,130 @@ fn history_rotates_operators_and_binds_both_sets() -> Result<()> {
     };
     db.0.insert(keys::VALIDATOR_UPDATES.to_vec(), updates.encode_to_vec());
     let mut history = original.clone();
-    power::refresh(&db, &header, &mut history)?;
+    power::refresh(&db, &header, &mut history, None)?;
     assert_eq!(history, expected);
 
     history.clone_from(&original);
     db.0.insert(last.clone(), 6i64.encode_to_vec());
-    assert!(power::refresh(&db, &header, &mut history).is_err());
+    assert!(power::refresh(&db, &header, &mut history, None).is_err());
     assert_eq!(history, original);
     db.0.remove(&last);
 
     let joined = keys::last_validator_power(&length_prefixed(&[3; 20])?);
     db.0.insert(joined.clone(), 9i64.encode_to_vec());
-    assert!(power::refresh(&db, &header, &mut history).is_err());
+    assert!(power::refresh(&db, &header, &mut history, None).is_err());
     assert_eq!(history, original);
     db.0.insert(joined, 7i64.encode_to_vec());
 
     header.next_validators_hash = history_hash(&[(1, 8), (3, 9)])?;
-    assert!(power::refresh(&db, &header, &mut history).is_err());
+    assert!(power::refresh(&db, &header, &mut history, None).is_err());
     assert_eq!(history, original);
     header.next_validators_hash = history_hash(&[(1, 8), (3, 7)])?;
     updates.updates.push(history_update(4, 0));
     db.0.insert(keys::VALIDATOR_UPDATES.to_vec(), updates.encode_to_vec());
-    assert!(power::refresh(&db, &header, &mut history).is_err());
+    assert!(power::refresh(&db, &header, &mut history, None).is_err());
     assert_eq!(history, original);
+    Ok(())
+}
+
+// A prior slash can change stored tokens before the committed power
+// changes. The signed set supplies the old power only for a jailed row.
+#[test]
+fn history_binds_slashed_members_to_the_signed_power_and_key() -> Result<()> {
+    let mut db = Records::default();
+    let mut writes = Changes::default();
+    for (id, n) in [(1, 8), (2, 6)] {
+        stake(&mut db, &mut writes, id, n, n)?;
+    }
+    let mut leaving: Validator = decode(&history_row(&db, 1)?)?;
+    leaving.jailed = true;
+    leaving.tokens = "5000000".into();
+    let row = leaving.encode_to_vec();
+    let initial = vec![history_row(&db, 2)?, row.clone()];
+    let first = ctypes::Validator::new(ctypes::PubKey::Ed25519([1; 32]), 8);
+    let second = ctypes::Validator::new(ctypes::PubKey::Ed25519([2; 32]), 6);
+    let current = ctypes::ValidatorSet::new(&[first, second])?;
+    let header = ctypes::Header {
+        validators_hash: current.hash(),
+        next_validators_hash: history_hash(&[(2, 6)])?,
+        ..Default::default()
+    };
+    let op = length_prefixed(&[1; 20])?;
+    db.0.remove(&keys::last_validator_power(&op));
+    db.0.insert(
+        keys::VALIDATOR_UPDATES.to_vec(),
+        ValidatorUpdates {
+            updates: vec![history_update(1, 0)],
+        }
+        .encode_to_vec(),
+    );
+    let mut history = initial.clone();
+    assert!(power::refresh(&db, &header, &mut history, None).is_err());
+    assert_eq!(history, initial);
+    let wrong =
+        ctypes::ValidatorSet::new(&[ctypes::Validator::new(ctypes::PubKey::Ed25519([1; 32]), 5)])?;
+    assert!(power::refresh(&db, &header, &mut history, Some(&wrong)).is_err());
+    assert_eq!(history, initial);
+    for (jailed, tokens) in [(false, "5000000"), (true, "9000000")] {
+        let mut invalid = leaving.clone();
+        invalid.jailed = jailed;
+        invalid.tokens = tokens.into();
+        let mut bad = vec![history_row(&db, 2)?, invalid.encode_to_vec()];
+        assert!(power::refresh(&db, &header, &mut bad, Some(&current)).is_err());
+    }
+    power::refresh(&db, &header, &mut history, Some(&current))?;
+    assert_eq!(history, vec![history_row(&db, 2)?]);
+    Ok(())
+}
+
+// A penalty may reorder the history at the current height, but it cannot
+// replace the owner of a validator slot or add stake.
+#[test]
+fn history_resorts_after_penalties_and_rejects_identity_changes() -> Result<()> {
+    let mut db = Records::default();
+    let mut writes = Changes::default();
+    for (id, n) in [(1, 8), (2, 6)] {
+        stake(&mut db, &mut writes, id, n, n)?;
+    }
+    let initial = vec![history_row(&db, 1)?, history_row(&db, 2)?];
+    let key = address_key(keys::VALIDATORS, &length_prefixed(&[1; 20])?);
+    let mut penalty: Validator = decode(&initial[0])?;
+    penalty.jailed = true;
+    penalty.tokens = "5000000".into();
+    let mut changes = Changes::default();
+    let mut rows = initial.clone();
+    changes.remove(STORE, key.clone());
+    assert!(power::apply_penalties(&mut rows, &changes).is_err());
+    assert_eq!(rows, initial);
+    let other: Validator = decode(&initial[1])?;
+    for invalid in [
+        Validator {
+            status: BondStatus::Unbonding as i32,
+            ..penalty.clone()
+        },
+        Validator {
+            jailed: false,
+            ..penalty.clone()
+        },
+        Validator {
+            tokens: "8000001".into(),
+            ..penalty.clone()
+        },
+        Validator {
+            operator_address: other.operator_address,
+            ..penalty.clone()
+        },
+        Validator {
+            consensus_pubkey: other.consensus_pubkey,
+            ..penalty.clone()
+        },
+    ] {
+        changes.set(STORE, key.clone(), invalid.encode_to_vec());
+        assert!(power::apply_penalties(&mut rows, &changes).is_err());
+        assert_eq!(rows, initial);
+    }
+    changes.set(STORE, key, penalty.encode_to_vec());
+    power::apply_penalties(&mut rows, &changes)?;
+    assert_eq!(rows, vec![initial[1].clone(), penalty.encode_to_vec()]);
     Ok(())
 }

@@ -21,7 +21,8 @@ pub(super) fn apply(
     store: &impl OrderedStore,
     block: &Block,
     changes: &mut Changes,
-) -> Result<Vec<ctypes::Validator>> {
+    current: Option<&ctypes::ValidatorSet>,
+) -> Result<History> {
     let header = &block.header;
     // Distribution records the proposer on every block. The address uses
     // the BytesValue wire encoding.
@@ -30,10 +31,10 @@ pub(super) fn apply(
         vec![1],
         header.proposer_address.encode_to_vec(),
     );
-    let current = downtime::record(store, header.time, changes)?;
-    super::authz::prune(store, current.as_bytes(), changes)?;
+    let stamp = downtime::record(store, header.time, changes)?;
+    super::authz::prune(store, stamp.as_bytes(), changes)?;
 
-    history(store, header, changes)
+    prepare_history(store, header, changes, current)
 }
 
 #[derive(Clone, Message)]
@@ -54,11 +55,39 @@ fn history_key(height: i64) -> Vec<u8> {
     cosmos_sdk_store::staking::historical_info(crate::SDK_VERSION.store_layout(), height)
 }
 
-pub(super) fn history(
+// Signatures and rewards need the set before the current penalties.
+// TrackHistoricalInfo stores the same members after the jail and slash
+// hooks, while their EndBlock replacements are still pending.
+pub(super) struct History {
+    active: Vec<ctypes::Validator>,
+    entry: Option<(Vec<u8>, HistoricalInfo)>,
+}
+
+impl History {
+    pub(super) fn active(&self) -> &[ctypes::Validator] {
+        &self.active
+    }
+
+    pub(super) fn persist(self, changes: &mut Changes) -> Result<()> {
+        if let Some((key, mut info)) = self.entry {
+            super::staking::power::apply_penalties(&mut info.validators, changes)?;
+            changes.set("staking", key, info.encode_to_vec());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(super) fn history(store: &impl Store, header: &Header, changes: &mut Changes) -> Result<()> {
+    prepare_history(store, header, changes, None)?.persist(changes)
+}
+
+pub(super) fn prepare_history(
     store: &impl Store,
     header: &Header,
     changes: &mut Changes,
-) -> Result<Vec<ctypes::Validator>> {
+    current: Option<&ctypes::ValidatorSet>,
+) -> Result<History> {
     let params =
         Params::decode(read(store, "staking", cosmos_sdk_store::staking::PARAMS)?.as_slice())?;
     let height = header.height;
@@ -79,7 +108,10 @@ pub(super) fn history(
     )?;
     let Some(key) = key else {
         changes.extend(staged);
-        return Ok(Vec::new());
+        return Ok(History {
+            active: Vec::new(),
+            entry: None,
+        });
     };
     let prior = read(store, "staking", &history_key(height - 1))?;
     let mut info: HistoricalInfo = decode(&prior)?;
@@ -100,7 +132,7 @@ pub(super) fn history(
     // History at H+1 includes the staking records after H. Consensus
     // applies power changes at H+2, and a small stake change may never
     // change power at all.
-    let active = super::staking::power::refresh(store, header, &mut info.validators)?;
+    let active = super::staking::power::refresh(store, header, &mut info.validators, current)?;
     // The SDK's FinalizeBlock context supplies just these header fields.
     let summary = Header {
         chain_id: header.chain_id.clone(),
@@ -112,9 +144,11 @@ pub(super) fn history(
         ..Header::default()
     };
     info.header = summary.to_proto().encode_to_vec();
-    staged.set("staking", key, info.encode_to_vec());
     changes.extend(staged);
-    Ok(active)
+    Ok(History {
+        active,
+        entry: Some((key, info)),
+    })
 }
 
 #[cfg(test)]

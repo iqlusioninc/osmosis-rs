@@ -10,12 +10,13 @@ pub use changes::{Candidate, Changes, Overlay, Preview, Retained};
 pub use local::Local;
 pub use restore::{Restored, read_contract, restore};
 
-use cosmos_sdk_version::{IbcVersion, ModuleVersions, SdkVersion, WasmdVersion};
+use cosmos_sdk_version::{EvidenceVersion, IbcVersion, ModuleVersions, SdkVersion, WasmdVersion};
 
 /// Effective Go modules from the Osmosis v33.0.0 binary.
 pub const MODULES: ModuleVersions = ModuleVersions {
     sdk: SdkVersion::OsmosisV0_50_14V30,
     ibc: IbcVersion::UpstreamV8_8_0,
+    evidence: EvidenceVersion::UpstreamV0_1_1,
     wasmd: Some(WasmdVersion::V0_54_12),
 };
 

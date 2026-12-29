@@ -112,6 +112,11 @@ impl Follower {
         self.0.trusted_header()
     }
 
+    /// Current signed set, including the power before delayed staking updates.
+    pub fn trusted_validators(&self) -> &ValidatorSet {
+        self.0.trusted_validators()
+    }
+
     /// Verify one block, leaving the checkpoint unchanged on error.
     pub fn advance(&mut self, source: &dyn Source, now: Time) -> Result<Verified> {
         let checked = self.0.advance(source, now)?;

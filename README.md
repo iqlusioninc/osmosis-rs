@@ -438,6 +438,12 @@ When the parent has a validator rotation, history follows its committed
 updates. A removed key must belong to the prior set and have no last-power
 entry. A joining key must resolve to a bonded operator with matching power.
 Replay checks both validator hashes before publishing the history.
+BeginBlock uses the signed set for voting and records the last bonded
+operators after penalties. An operator jailed at this height still appears
+in that history with the jail flag set. At the following height replay
+uses the signed voting power to check the prior set before applying the
+delayed removal. A changed power in an ordinary, unjailed history record
+must still agree with the signed header.
 
 When a stake change can affect membership, EndBlock reads the last
 powers and scans the updated power index in descending order. It stops
@@ -455,7 +461,7 @@ at one height, a tie and a rotation with no net bank transfer. Run
 `go run /path/to/osmosis-rs/scripts/record_rotation.go` in the Osmosis
 v33.0.0 checkout to reproduce the staking and slashing store changes
 and the staking keeper's calls to the bank. Add the argument `downtime`
-to reproduce the six vote-window cases in
+to reproduce six vote-window cases and their pre-EndBlock staking history in
 `staking/tests/rotation/downtime.json`. The `unjail` argument records eleven
 `MsgUnjail` cases in `staking/tests/rotation/unjail.json`. These compare
 the Amino message, handler gas, ABCI code, end-block writes and staking
@@ -1291,14 +1297,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,282,001. The 5,737 transactions and block handlers produced
-366,802 writes across 27,000 consecutive blocks. Each commit matched the
+reached 79,283,001. The 5,897 transactions and block handlers produced
+379,390 writes across 28,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,282,001 all 39 reopened store roots matched proofs from a
+through 79,283,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`7442010AC1277B21AB1FAA89929E523433D7067C49F334AC0F5E9551248C7367`.
+`D309246E0BDCDB96EF09BCCF5F0A2EB394D6115FF3C8042BF7B2EDA6190BED6C`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

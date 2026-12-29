@@ -118,7 +118,7 @@ pub fn execute(
     block: &Block,
     previous: &ctypes::ValidatorSet,
 ) -> Result<Transition> {
-    execute_inner(store, block, previous, None)
+    execute_inner(store, block, previous, None, None)
 }
 
 /// Replay a block with code read from the verified state directory.
@@ -130,7 +130,24 @@ pub fn execute_with_contracts(
     previous: &ctypes::ValidatorSet,
     dir: &std::path::Path,
 ) -> Result<Transition> {
-    execute_inner(store, block, previous, Some(dir))
+    execute_inner(store, block, previous, None, Some(dir))
+}
+
+/// Replay with the authenticated set for this height as well as the
+/// previous commit. The current set also binds the original voting power
+/// of validators penalized before the prior staking snapshot was recorded.
+pub fn execute_with_validators(
+    store: &impl OrderedStore,
+    block: &Block,
+    previous: &ctypes::ValidatorSet,
+    current: &ctypes::ValidatorSet,
+    dir: Option<&std::path::Path>,
+) -> Result<Transition> {
+    ensure!(
+        current.hash() == block.header.validators_hash,
+        "current validator set does not match block"
+    );
+    execute_inner(store, block, previous, Some(current), dir)
 }
 
 fn check_block_txs(txs: &[ctypes::Tx]) -> Result<()> {
@@ -158,6 +175,7 @@ fn execute_inner(
     store: &impl OrderedStore,
     block: &Block,
     previous: &ctypes::ValidatorSet,
+    current: Option<&ctypes::ValidatorSet>,
     dir: Option<&std::path::Path>,
 ) -> Result<Transition> {
     #[cfg(not(feature = "wasm"))]
@@ -179,7 +197,7 @@ fn execute_inner(
         &mut changes,
         &mut epoch,
     )?;
-    let active = begin::apply(store, block, &mut changes)?;
+    let history = begin::apply(store, block, &mut changes, current)?;
     let mut allocation = Changes::default();
     rewards::allocate(
         &changes.overlay(store),
@@ -188,8 +206,9 @@ fn execute_inner(
         previous,
     )?;
     changes.extend(allocation);
-    let votes = votes::apply(&changes.overlay(store), block, previous, &active)?;
+    let votes = votes::apply(&changes.overlay(store), block, previous, history.active())?;
     changes.extend(votes);
+    history.persist(&mut changes)?;
     #[cfg(feature = "wasm")]
     let mut vm = dir
         .map(|path| crate::wasm::Runtime::new(path, &block.header))
