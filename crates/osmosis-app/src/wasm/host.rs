@@ -1,7 +1,10 @@
 //! A bounded view of one contract's storage. All VM requests are handled
 //! on the caller's thread, which owns the borrowed block state.
 
+mod scan;
 mod staking;
+
+use scan::Cursor;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::cosmos::bank::v1beta1::QuerySupplyOfRequest;
@@ -9,7 +12,7 @@ use cosmos_sdk_gas::{ChargeError, GasConfig, StoreCharge, TransactionGas};
 use cosmos_sdk_store::wasmd;
 use cosmos_sdk_wasmd::bank::{AllBalances, single_coin};
 use cosmwasm_std::{
-    BankQuery, Binary, ContractResult, Empty, Order, QueryRequest, Record, SystemResult, WasmQuery,
+    BankQuery, Binary, ContractResult, Empty, QueryRequest, SystemResult, WasmQuery,
 };
 use osmosis_state::{Changes, OrderedStore};
 
@@ -17,7 +20,6 @@ use crate::{bank, codec};
 
 const MAX_OPERATIONS: usize = 32_768;
 const MAX_HOST_BYTES: usize = 32 << 20;
-const MAX_CURSORS: usize = 1024;
 
 // A transfer can run out of SDK gas before, during or after sudo. Keep
 // this separate from VM traps, missing proofs and local replay limits.
@@ -41,12 +43,6 @@ fn storage_result(result: Result<(), ChargeError>) -> Result<()> {
         Err(ChargeError::OutOfGas { .. }) => Err(TransferOutOfGas.into()),
         Err(ChargeError::Overflow) => bail!("contract storage charge overflow"),
     }
-}
-
-struct Cursor {
-    start: Vec<u8>,
-    end: Vec<u8>,
-    reverse: bool,
 }
 
 type SmartQuery<'a> = dyn FnMut(&dyn OrderedStore, &str, &[u8]) -> Result<Vec<u8>> + 'a;
@@ -87,6 +83,10 @@ impl<'a> Host<'a> {
     }
 
     pub(super) fn charge(&mut self, bytes: usize) -> Result<()> {
+        self.reserve(1, bytes)
+    }
+
+    fn reserve(&mut self, calls: usize, bytes: usize) -> Result<()> {
         ensure!(self.failed.is_none(), "contract host already failed");
         // A nested VM can start while the caller is suspended. Charge
         // host traffic as it arrives, including across those nested calls.
@@ -100,7 +100,7 @@ impl<'a> Host<'a> {
         }
         self.remaining_calls = self
             .remaining_calls
-            .checked_sub(1)
+            .checked_sub(calls)
             .context("too many contract calls")?;
         self.remaining_bytes = self
             .remaining_bytes
@@ -141,62 +141,6 @@ impl<'a> Host<'a> {
             None => self.changes.remove(wasmd::STORE, full),
         }
         Ok(())
-    }
-
-    pub(super) fn scan(
-        &mut self,
-        start: Option<&[u8]>,
-        end: Option<&[u8]>,
-        order: Order,
-    ) -> Result<u32> {
-        ensure!(
-            self.cursors.len() < MAX_CURSORS,
-            "too many contract iterators"
-        );
-        let lower = self.key(start.unwrap_or_default());
-        let upper = match end {
-            Some(bound) => self.key(bound),
-            None => cosmos_sdk_store::prefix_end(&self.prefix).context("unbounded store prefix")?,
-        };
-        self.cursors.push(Cursor {
-            start: lower,
-            end: upper,
-            reverse: order == Order::Descending,
-        });
-        Ok(u32::try_from(self.cursors.len())?)
-    }
-
-    pub(super) fn next(&mut self, id: u32) -> Result<Option<Record>> {
-        let index = usize::try_from(id.checked_sub(1).context("bad iterator ID")?)?;
-        let cursor = self
-            .cursors
-            .get_mut(index)
-            .context("unknown contract iterator")?;
-        if cursor.start >= cursor.end {
-            return Ok(None);
-        }
-        let row = self.changes.overlay(self.base).first_in_range(
-            wasmd::STORE,
-            &cursor.start,
-            &cursor.end,
-            cursor.reverse,
-        )?;
-        let Some(row) = row else {
-            cursor.start.clone_from(&cursor.end);
-            return Ok(None);
-        };
-        ensure!(
-            row.key.starts_with(&self.prefix) && row.key >= cursor.start && row.key < cursor.end,
-            "contract iterator escaped its bounds"
-        );
-        if cursor.reverse {
-            cursor.end.clone_from(&row.key);
-        } else {
-            cursor.start.clone_from(&row.key);
-            cursor.start.push(0);
-        }
-        self.charge(row.key.len() + row.value.len())?;
-        Ok(Some((row.key[self.prefix.len()..].to_vec(), row.value)))
     }
 
     // AllBalances has no pagination. Each row costs a host operation

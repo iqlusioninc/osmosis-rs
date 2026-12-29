@@ -89,11 +89,12 @@ impl Meter {
         let id = crate::wasm::contract_code_id(store, &addr)?;
         self.read(store, wasmd::STORE, &wasmd::code_key(id))?;
         self.charge(KV.has())?;
-        // wasmd v0.54.12 DefaultInstanceCostDiscount is the minimum
-        // setup charge, including for a pinned or previously used code.
+        // Osmosis v33 does not install wasmd's TxContractsDecorator.
+        // The keeper's pin index alone determines the setup discount.
+        let pinned = store.get(wasmd::STORE, &wasmd::pin_key(id))?.is_some();
         self.0
             .consume(
-                cosmos_sdk_wasmd::events::setup_cost(true),
+                cosmos_sdk_wasmd::events::setup_cost(pinned),
                 "Loading CosmWasm module: sudo",
             )
             .map_err(|e| anyhow::anyhow!("contract setup gas: {e:?}"))?;
@@ -112,7 +113,9 @@ mod tests {
     const USER: &str = "osmo1g32lq8few2695px392lfm2z76dux7t2ym0hj56";
     const LIMITER: &str = "osmo17r7qdw2zk6jyw62cvwm6flmhtj9q7zd26r8zc6sqyf0pnaq46cfss8hgxg";
 
-    struct Parent;
+    struct Parent {
+        pinned: bool,
+    }
 
     impl Store for Parent {
         fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
@@ -137,6 +140,7 @@ mod tests {
                     Some(record)
                 }
                 ("wasm", _) if key == wasmd::code_key(1905) => Some(vec![0; 83]),
+                ("wasm", _) if key == wasmd::pin_key(1905) => self.pinned.then(|| vec![1]),
                 _ => anyhow::bail!("unexpected {store} key {key:?}"),
             })
         }
@@ -158,19 +162,21 @@ mod tests {
         };
         let mut debits = Changes::default();
         balances::burn(
-            &Parent,
+            &Parent { pinned: true },
             &mut debits,
             &balances::address(USER)?,
             &denom,
             &value,
         )?;
-        let run = |limit| {
+        let run = |pinned, limit| {
             let mut meter = Meter(TransactionGas::new(limit));
             assert!(meter.0.consume(75_046, "ante").is_ok());
-            meter.burn(&Parent, &debits, &msg, &value, LIMITER)
+            meter.burn(&Parent { pinned }, &debits, &msg, &value, LIMITER)
         };
-        assert_eq!(run(121_282)?.consumed(), 121_282);
-        assert!(run(121_281).is_err_and(|e| e.is::<crate::wasm::TransferOutOfGas>()));
+        assert_eq!(run(true, 121_282)?.consumed(), 121_282);
+        assert!(run(true, 121_281).is_err_and(|e| e.is::<crate::wasm::TransferOutOfGas>()));
+        assert_eq!(run(false, 179_282)?.consumed(), 179_282);
+        assert!(run(false, 179_281).is_err_and(|e| e.is::<crate::wasm::TransferOutOfGas>()));
         Ok(())
     }
 }

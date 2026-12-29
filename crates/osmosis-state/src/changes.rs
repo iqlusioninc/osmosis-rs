@@ -62,6 +62,25 @@ impl Changes {
         }
     }
 
+    /// Pending entries in the half-open interval, including tombstones.
+    /// An inverted interval is empty. No committed state is loaded.
+    pub fn pending_range<'a>(
+        &'a self,
+        store: &str,
+        start: &'a [u8],
+        end: &'a [u8],
+    ) -> impl Iterator<Item = (&'a [u8], Option<&'a [u8]>)> + 'a {
+        use std::ops::Bound::{Excluded, Included};
+
+        self.0
+            .get(store)
+            .into_iter()
+            .flat_map(move |writes| {
+                writes.range::<[u8], _>((Included(start), Excluded(end.max(start))))
+            })
+            .map(|(key, value)| (key.as_slice(), value.as_deref()))
+    }
+
     /// The final set of changed keys, including deletions.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &[u8], Option<&[u8]>)> {
         self.0.iter().flat_map(|(name, entries)| {
