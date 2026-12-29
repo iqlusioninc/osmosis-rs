@@ -84,7 +84,8 @@ impl Transition {
             if let Some(used) = receipt.gas_used {
                 ensure!(
                     result.gas_used == used,
-                    "gas used mismatch for transaction {index}"
+                    "gas used mismatch for transaction {index}, computed {used}, signed {}",
+                    result.gas_used
                 );
             }
             ensure!(
@@ -349,7 +350,11 @@ impl Delivery {
         // An explicit contract error unwinds the entire message cache.
         // Reply handlers that might recover it stop dispatch earlier.
         if let Some(code) = contracts::rejection_code(&error) {
-            return Ok(Self::failed(tx, code));
+            let mut failed = Self::failed(tx, code);
+            if let Some(exhausted) = error.downcast_ref::<crate::wasm::TransferOutOfGas>() {
+                failed.receipt.gas_used = exhausted.0.map(i64::try_from).transpose()?;
+            }
+            return Ok(failed);
         }
         Self::failed_swap(tx, error)
     }
@@ -426,8 +431,8 @@ fn run_admitted(
         #[cfg(feature = "wasm")]
         index,
     )?;
-    // A direct voucher return accounts for a lower bound inside the
-    // limiter. Only the complete meters below report exact gas used.
+    // The keeper carries the meter across the rate limiter for direct
+    // voucher returns. It records the total only on fully metered paths.
     #[cfg(feature = "wasm")]
     if transfer_meter.is_some() {
         return Ok(delivery);
@@ -475,6 +480,10 @@ fn run_messages_after_epoch(
     let mut changes = Changes::default();
     let mut touched = swaps::Activity::default();
     let mut responses = Vec::with_capacity(tx.messages.len());
+    #[cfg(feature = "wasm")]
+    let mut gas_used = None;
+    #[cfg(not(feature = "wasm"))]
+    let gas_used = None;
     for message in &tx.messages {
         let mut writes = Changes::default();
         let value = {
@@ -595,7 +604,10 @@ fn run_messages_after_epoch(
                     );
                     dispatcher.transfer_meter = transfer_meter.cloned();
                     match dispatcher.apply_message(tx, message) {
-                        Ok(contracts::Outcome::Data(data)) => data,
+                        Ok(contracts::Outcome::Data(data)) => {
+                            gas_used = dispatcher.transfer_gas_used;
+                            data
+                        }
                         Ok(contracts::Outcome::CallbackOutOfGas) => {
                             return Ok(Delivery::failed(tx, 11));
                         }
@@ -712,7 +724,7 @@ fn run_messages_after_epoch(
         receipt: Receipt {
             code: 0,
             gas_wanted: tx.gas_wanted,
-            gas_used: None,
+            gas_used,
             data: Responses { responses }.encode_to_vec(),
         },
     })
@@ -986,6 +998,34 @@ mod tests {
             )
             .is_err()
         );
+        Ok(())
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn reverted_voucher_keeps_the_settled_gas_charge() -> Result<()> {
+        use crate::wasm::TransferOutOfGas;
+
+        let tx = tx::Authenticated {
+            sender: String::new(),
+            address: Vec::new(),
+            messages: vec![Any {
+                type_url: ibc::TRANSFER.to_owned(),
+                value: Vec::new(),
+            }],
+            gas_wanted: 176_171,
+        };
+        for total in [Some(181_331), None] {
+            let error = anyhow::Error::new(TransferOutOfGas(total)).context("authorizing transfer");
+            let reverted = Delivery::failed_execution(&tx, error)?;
+            assert_eq!(reverted.receipt.code, 11);
+            assert_eq!(
+                reverted.receipt.gas_used,
+                total.map(i64::try_from).transpose()?
+            );
+            assert!(reverted.receipt.data.is_empty());
+            assert!(reverted.changes.iter().next().is_none());
+        }
         Ok(())
     }
 

@@ -1,12 +1,12 @@
-//! A lower bound for a direct ICS-20 return. The rate limiter runs on
-//! the message gas meter after the voucher burn. Count the SDK store
-//! operations, including the transient transfer-module balance, even when
-//! the final state cancels a write. VM instructions and nested queries
-//! are outside this bound, so it can prove exhaustion but not final gas.
+//! SDK gas for direct ICS-20 voucher returns. The burn, contract and
+//! channel keeper share one transaction meter. Repeated reads and the
+//! temporary transfer-module balance still cost gas in the SDK.
 
 use super::{KV, Meter, balances};
+use crate::replay::ibc::transfer::SendRoute;
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
+use celestia_proto::ibc::core::channel::v1::Packet;
 use cosmos_sdk_gas::TransactionGas;
 use cosmos_sdk_ibc::{
     host,
@@ -29,10 +29,61 @@ impl Meter {
     ) -> Result<TransactionGas> {
         let result = self.before_sudo(store, debits, msg, value, limiter);
         if self.0.first_out_of_gas().is_some() {
-            return Err(crate::wasm::TransferOutOfGas.into());
+            return Err(crate::wasm::TransferOutOfGas(Some(self.0.consumed())).into());
         }
         result?;
         Ok(self.0)
+    }
+
+    pub(in crate::replay) fn finish_send(
+        gas: TransactionGas,
+        store: &impl Store,
+        packet: &Packet,
+        route: &SendRoute,
+    ) -> Result<i64> {
+        let mut meter = Self(gas);
+        let result = meter.send_packet(store, packet, route);
+        if meter.0.first_out_of_gas().is_some() {
+            return Err(crate::wasm::TransferOutOfGas(Some(meter.0.consumed())).into());
+        }
+        result?;
+        Ok(i64::try_from(meter.0.consumed())?)
+    }
+
+    fn send_packet(
+        &mut self,
+        store: &impl Store,
+        packet: &Packet,
+        route: &SendRoute,
+    ) -> Result<()> {
+        let channel = &packet.source_channel;
+        self.read(store, "ibc", &host::channel_key(PORT_ID, channel))?;
+        let forward = cosmos_sdk_capability::fwd_capability_key("ibc", route.capability);
+        self.cached(
+            &forward,
+            host::channel_capability_path(PORT_ID, channel).as_bytes(),
+        )?;
+        let seq = host::next_sequence_send_key(PORT_ID, channel);
+        self.read(store, "ibc", &seq)?;
+        self.read(store, "ibc", &host::connection_key(&route.connection_id))?;
+
+        // GetClientStatus reads the parameters and latest consensus state.
+        // GetTimestampAtHeight then reads the client and the same state again.
+        let client = host::full_client_state_key(&route.client_id);
+        let consensus = host::full_consensus_state_key(&route.client_id, route.latest);
+        let raw_client = self.read(store, "ibc", &client)?;
+        self.read(store, "ibc", cosmos_sdk_ibc::client::PARAMS_KEY)?;
+        let raw_consensus = self.read(store, "ibc", &consensus)?;
+        self.cached(&client, &raw_client)?;
+        self.cached(&consensus, &raw_consensus)?;
+
+        self.set(&seq, &packet.sequence.wrapping_add(1).to_be_bytes())?;
+        let commitment = host::packet_commitment_key(PORT_ID, channel, packet.sequence);
+        // The commitment is always a SHA-256 digest. We already computed
+        // and stored its value when executing the send.
+        self.set(&commitment, &[0; 32])?;
+        self.read(store, "params", super::SMART_ACTIVE)?;
+        Ok(())
     }
 
     fn before_sudo(
@@ -177,6 +228,59 @@ mod tests {
         assert!(run(true, 121_281).is_err_and(|e| e.is::<crate::wasm::TransferOutOfGas>()));
         assert_eq!(run(false, 179_282)?.consumed(), 179_282);
         assert!(run(false, 179_281).is_err_and(|e| e.is::<crate::wasm::TransferOutOfGas>()));
+        Ok(())
+    }
+
+    // Record sizes and intermediate totals come from the v33 keeper
+    // at 79,270,134. Six more bytes in the consensus value cost 36 gas
+    // because the status and timestamp paths each read that record.
+    #[test]
+    fn send_packet_charge_includes_both_client_lookups_and_the_post_handler() -> Result<()> {
+        use cosmos_sdk_ibc::Height;
+
+        struct PacketState {
+            extra: usize,
+        }
+        impl Store for PacketState {
+            fn get(&self, name: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+                let size = match (name, key) {
+                    ("ibc", b"channelEnds/ports/transfer/channels/channel-0") => 52,
+                    ("ibc", b"nextSequenceSend/ports/transfer/channels/channel-0") => 8,
+                    ("ibc", b"connections/connection-1") => 100,
+                    ("ibc", b"clients/07-tendermint-1/clientState") => 180,
+                    ("ibc", b"clientParams") => 31,
+                    ("ibc", b"clients/07-tendermint-1/consensusStates/4-34528793") => {
+                        133 + self.extra
+                    }
+                    ("params", b"smartaccount/IsSmartAccountActive") => 4,
+                    _ => anyhow::bail!("unexpected store key {name} {key:?}"),
+                };
+                Ok(Some(vec![1; size]))
+            }
+        }
+        let packet = Packet {
+            sequence: 4_667_921,
+            source_port: "transfer".into(),
+            source_channel: "channel-0".into(),
+            ..Packet::default()
+        };
+        let route = SendRoute {
+            connection_id: "connection-1".into(),
+            client_id: "07-tendermint-1".into(),
+            latest: Height::new(4, 34_528_793),
+            capability: 2,
+            callback: false,
+        };
+        let run = |limit, extra| -> Result<i64> {
+            let mut gas = TransactionGas::new(limit);
+            assert_eq!(gas.consume(216_811, "through contract events"), Ok(()));
+            Meter::finish_send(gas, &PacketState { extra }, &packet, &route)
+        };
+        assert_eq!(run(239_076, 0)?, 239_076);
+        assert_eq!(run(239_112, 6)?, 239_112);
+        for limit in [216_812, 229_375, 237_964, 239_075] {
+            assert!(run(limit, 0).is_err_and(|e| e.is::<crate::wasm::TransferOutOfGas>()));
+        }
         Ok(())
     }
 }

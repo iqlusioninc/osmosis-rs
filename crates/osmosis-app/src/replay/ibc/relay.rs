@@ -101,7 +101,7 @@ fn verify(
     };
     ensure!(local_port == PORT, "wrong local transfer port");
     let seq = packet.sequence;
-    let (remote, connection, _) = endpoint(store, local)?;
+    let (remote, connection, _, _) = endpoint(store, local)?;
     ensure!(
         remote.port_id == *remote_port && remote.channel_id == *remote_channel,
         "packet counterparty mismatch"

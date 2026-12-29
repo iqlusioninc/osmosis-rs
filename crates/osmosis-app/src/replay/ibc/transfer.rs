@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod escrow_tests;
 
+use super::limiter::Limit;
 use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::{
     capability::v1::CapabilityOwners,
@@ -25,7 +26,7 @@ use cosmos_sdk_store::wasmd;
 use ctypes::Time;
 use osmosis_state::{Changes, Store};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{
     Any, CLIENT, Client, Consensus, STORE, decode, nanos, packet_commitment, read, wire_height,
@@ -238,7 +239,7 @@ fn channel_owned(store: &impl Store, path: &str, index: u64) -> Result<bool> {
     Ok(owns(PORT) && owns(STORE))
 }
 
-fn check_owners(store: &impl Store, channel: &str) -> Result<()> {
+fn check_owners(store: &impl Store, channel: &str) -> Result<u64> {
     let path = host::channel_capability_path(PORT, channel);
     let end = u64_at(store, capability::STORE_KEY, capability::KEY_INDEX)?;
     if let Some(index) = store.transfer_capability_hint(&path)? {
@@ -250,12 +251,12 @@ fn check_owners(store: &impl Store, channel: &str) -> Result<()> {
             channel_owned(store, &path, index)?,
             "channel ownership mismatch"
         );
-        return Ok(());
+        return Ok(index);
     }
     // Point-proof readers cannot iterate the whole tree.
     for index in 1..end.min(MAX_CAPABILITIES + 1) {
         if channel_owned(store, &path, index)? {
-            return Ok(());
+            return Ok(index);
         }
     }
     bail!("transfer and IBC channel capability missing or outside replay limit")
@@ -291,16 +292,27 @@ pub(super) fn active_client(store: &impl Store, now: Time, id: &str) -> Result<(
     Ok((client, trusted))
 }
 
+/// Already verified keeper identifiers used to account for the SDK's
+/// channel lookups after the rate limiter returns.
+pub(in crate::replay) struct SendRoute {
+    pub connection_id: String,
+    pub client_id: String,
+    pub latest: cosmos_sdk_ibc::Height,
+    pub capability: u64,
+    pub callback: bool,
+}
+
 fn counterparty(
     store: &impl Store,
     now: Time,
     msg: &MsgTransfer,
-) -> Result<(Counterparty, String)> {
+    callback: bool,
+) -> Result<(Counterparty, SendRoute)> {
     ensure!(msg.source_port == PORT, "wrong transfer port");
     let id = &msg.source_channel;
     let params: Params = decode(&read(store, PORT, transfer::PARAMS_KEY)?)?;
     ensure!(params.send_enabled, "IBC sends disabled");
-    let (cp, connection, connection_id) = endpoint(store, id)?;
+    let (cp, connection, connection_id, capability) = endpoint(store, id)?;
     let (client, trusted) = active_client(store, now, &connection.client_id)?;
     ensure!(
         !packet::timeout_elapsed(
@@ -314,13 +326,22 @@ fn counterparty(
         ),
         "IBC timeout elapsed"
     );
-    Ok((cp, connection_id))
+    Ok((
+        cp,
+        SendRoute {
+            connection_id,
+            client_id: connection.client_id,
+            latest: wire_height(&client.latest),
+            capability,
+            callback,
+        },
+    ))
 }
 
 pub(super) fn endpoint(
     store: &impl Store,
     id: &str,
-) -> Result<(Counterparty, ConnectionEnd, String)> {
+) -> Result<(Counterparty, ConnectionEnd, String, u64)> {
     let n = id.strip_prefix("channel-").context("invalid channel")?;
     ensure!(n.parse::<u64>()?.to_string() == n, "invalid channel number");
     ensure!(
@@ -353,8 +374,8 @@ pub(super) fn endpoint(
         connection.state == ConnectionState::Open as i32,
         "connection closed"
     );
-    check_owners(store, id)?;
-    Ok((cp, connection, hop.clone()))
+    let capability = check_owners(store, id)?;
+    Ok((cp, connection, hop.clone(), capability))
 }
 
 // The send hook looks for a top-level callback only. Retain the original
@@ -393,29 +414,6 @@ fn sender_and_memo(
     Ok((owner, Some(hook.remote_memo()?)))
 }
 
-// x/ibc-rate-limit receives numeric Height fields. Its Go JSON omits
-// zero height components and a zero timestamp, but keeps the height object.
-fn limiter_packet(msg: &MsgTransfer, data: &Data<'_>) -> Result<Vec<u8>> {
-    let height = msg.timeout_height.unwrap_or_default();
-    let mut packet = json!({
-        "sequence": 0, "source_port": PORT, "source_channel": msg.source_channel,
-        "destination_port": "omitted", "destination_channel": "omitted",
-        "timeout_height": {}, "data": data,
-    });
-    if height.revision_number != 0 {
-        packet["timeout_height"]["revision_number"] = json!(height.revision_number);
-    }
-    if height.revision_height != 0 {
-        packet["timeout_height"]["revision_height"] = json!(height.revision_height);
-    }
-    if msg.timeout_timestamp != 0 {
-        packet["timeout_timestamp"] = json!(msg.timeout_timestamp);
-    }
-    Ok(serde_json::to_vec(
-        &json!({"send_packet": {"packet": packet}}),
-    )?)
-}
-
 /// No writes escape until the configured rate limiter has accepted this
 /// exact transfer. It sees the updated balances and supply.
 pub(in crate::replay) fn send(
@@ -424,7 +422,7 @@ pub(in crate::replay) fn send(
     signer: &str,
     outgoing: Outgoing<'_>,
     authorize: impl FnOnce(&Changes, &str, &[u8]) -> Result<Changes>,
-) -> Result<(Changes, Packet, String)> {
+) -> Result<(Changes, Packet, SendRoute)> {
     let Outgoing {
         msg,
         path,
@@ -432,7 +430,7 @@ pub(in crate::replay) fn send(
         value,
     } = outgoing;
     let (owner, forwarded) = sender_and_memo(msg, signer, store)?;
-    let (cp, connection) = counterparty(store, header.time, msg)?;
+    let (cp, route) = counterparty(store, header.time, msg, forwarded.is_some())?;
     let channel = &msg.source_channel;
     let coin = msg.token.as_ref().context("missing transfer token")?;
     let quantity = value.to_string();
@@ -479,7 +477,7 @@ pub(in crate::replay) fn send(
         bank::address(&limiter)?;
         // x/ibc-rate-limit authorizes the packet before the channel keeper
         // assigns a sequence or supplies the counterparty.
-        let body = limiter_packet(msg, &data)?;
+        let body = Limit::Send.message(&packet, &data)?;
         let writes = authorize(&delta, &limiter, &body)?;
         delta.extend(writes);
     }
@@ -490,12 +488,50 @@ pub(in crate::replay) fn send(
     }
     delta.set(STORE, next, following.to_be_bytes().to_vec());
     delta.set(STORE, commitment, packet_commitment(&packet).to_vec());
-    Ok((delta, packet, connection))
+    Ok((delta, packet, route))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Key order changes the instructions executed by the rate limiter.
+    // Compare the bytes supplied by the Go middleware before the ICS-04
+    // keeper has assigned the outgoing sequence or destination.
+    #[test]
+    fn send_limiter_uses_the_go_packet_bytes() -> Result<()> {
+        let packet = Packet {
+            sequence: 32,
+            destination_port: "transfer".into(),
+            destination_channel: "channel-9".into(),
+            source_channel: "channel-0".into(),
+            source_port: "transfer".into(),
+            timeout_height: Some(super::super::Height {
+                revision_number: 4,
+                revision_height: 23,
+            }),
+            ..Packet::default()
+        };
+        let data = Data {
+            denom: "transfer/channel-0/uatom".to_owned(),
+            amount: "5",
+            sender: "s",
+            receiver: "r<&>",
+            memo: "",
+        };
+        let expected = concat!(
+            r#"{"send_packet":{"packet":{"sequence":0,"source_port":"transfer","#,
+            r#""source_channel":"channel-0","destination_port":"omitted","#,
+            r#""destination_channel":"omitted","data":{"denom":"transfer/channel-0/uatom","#,
+            r#""amount":"5","sender":"s","receiver":"r\u003c\u0026\u003e"},"#,
+            r#""timeout_height":{"revision_number":4,"revision_height":23}}}}"#,
+        );
+        assert_eq!(
+            String::from_utf8(Limit::Send.message(&packet, &data)?)?,
+            expected
+        );
+        Ok(())
+    }
 
     #[test]
     fn the_remote_chain_defines_receiver_syntax() -> Result<()> {
