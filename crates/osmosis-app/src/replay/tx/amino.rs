@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result};
 use celestia_proto::cosmos::distribution::v1beta1::{
     MsgWithdrawDelegatorReward, MsgWithdrawValidatorCommission,
 };
+#[cfg(test)]
 use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
 use cosmos_sdk_signing::{Extensions, SignDoc, json_string};
 use serde_json::{Value, json};
@@ -71,7 +72,7 @@ pub(in crate::replay) fn coins(input: &[Coin]) -> Result<Vec<Value>> {
 // transfers. As for other Amino uint64 fields, zero components are
 // omitted and nonzero components are strings.
 fn transfer(bytes: &[u8]) -> Result<Value> {
-    let msg: MsgTransfer = decode(bytes)?;
+    let msg = crate::replay::ibc::decode_transfer(bytes)?;
     let coin = msg.token.context("missing transfer token")?;
     let height = msg.timeout_height.unwrap_or_default();
     let mut value = json!({
@@ -381,6 +382,42 @@ mod tests {
             assert!(bad.is_err_and(|e| e.to_string().contains("invalid legacy Amino signature")));
             assert_eq!(writes.iter().count(), 0);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_explicit_height_zeros_keep_the_original_direct_signature() -> Result<()> {
+        let before = Before {
+            sender: "osmo1qtua3vkru4xcydy4zyy0k46u90ck4qy2tq7eg6",
+            number: 4_735_083,
+            sequence: 62,
+        };
+        let bytes =
+            hex::decode(include_str!("../../../tests/fixtures/direct-79267743.hex").trim())?;
+        let header = Header {
+            height: 79_267_743,
+            chain_id: "osmosis-1".into(),
+            ..Default::default()
+        };
+        let tx = authenticate(&before, &header, &bytes, 1, &mut Changes::default())?;
+        assert_eq!(tx.sender, before.sender);
+        let value = &tx.messages[0].value;
+        let amino = transfer(value)?;
+        assert_eq!(amino["value"]["timeout_height"], json!({}));
+
+        // Both fields of the timeout height are present with value zero.
+        // Re-encoding that message drops them but preserves its meaning.
+        let normalized = MsgTransfer::decode(value.as_slice())?.encode_to_vec();
+        assert_ne!(value, &normalized);
+        assert_eq!(transfer(&normalized)?, amino);
+        let mut raw: Raw = decode(&bytes)?;
+        let mut body: Body = decode(&raw.body)?;
+        body.messages[0].value = normalized;
+        raw.body = body.encode_to_vec();
+        let mut writes = Changes::default();
+        let bad = authenticate(&before, &header, &raw.encode_to_vec(), 1, &mut writes);
+        assert!(bad.is_err_and(|e| e.to_string().contains("invalid direct signature")));
+        assert_eq!(writes.iter().count(), 0);
         Ok(())
     }
 

@@ -28,7 +28,7 @@ use crate::fees::validate_denom;
 use crate::replay::tx::amino::hook_message;
 use crate::replay::{
     amount, decode,
-    ibc::{alias, relay},
+    ibc::{alias, decode_transfer, relay},
     read, swaps, tx,
 };
 
@@ -399,7 +399,9 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         let data = match url {
             tx::amino::EXECUTE => self.apply(sender, msg)?,
             super::EXEC => self.exec(sender, msg)?,
-            crate::replay::ibc::TRANSFER => self.transfer(sender, &decode(msg)?)?.encode_to_vec(),
+            crate::replay::ibc::TRANSFER => self
+                .transfer(sender, &decode_transfer(msg)?)?
+                .encode_to_vec(),
             relay::RECV => self.receive(sender, msg)?,
             relay::ACK => return self.acknowledge(sender, msg, gas_wanted),
             _ => bail!("unsupported contract message"),
