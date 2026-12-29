@@ -661,6 +661,51 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn direct_transfer_meter_covers_escrow_and_burn_with_native_fees() -> Result<()> {
+        use crate::replay::{ibc, meter};
+        use celestia_proto::cosmos::base::v1beta1::Coin as Token;
+        use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
+
+        struct Unused;
+        impl Store for Unused {
+            fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+                anyhow::bail!("the message does not need a pool lookup")
+            }
+        }
+        let mut fee = FeePayment {
+            pool: None,
+            denom: "uosmo",
+            amount: cosmos_sdk_math::Int::one(),
+        };
+        for denom in [
+            "uosmo",
+            "factory/osmo1issuer/usdx",
+            &format!("ibc/{}", "AB".repeat(32)),
+        ] {
+            let transfer = MsgTransfer {
+                token: Some(Token {
+                    denom: denom.to_owned(),
+                    amount: "1".to_owned(),
+                }),
+                ..MsgTransfer::default()
+            };
+            let message = Any {
+                type_url: ibc::TRANSFER.into(),
+                value: transfer.encode_to_vec(),
+            };
+            fee.pool = None;
+            assert!(
+                meter::covers(&Unused, &fee, std::slice::from_ref(&message), true)?,
+                "{denom}"
+            );
+            fee.pool = Some(1);
+            assert!(!meter::covers(&Unused, &fee, &[message], true)?);
+        }
+        Ok(())
+    }
+
     #[test]
     fn single_signer_must_pay_its_own_fee() -> Result<()> {
         let mut fee = Fee::default();

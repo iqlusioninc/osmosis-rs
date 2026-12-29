@@ -1036,11 +1036,14 @@ signed result for sequence 167,904 and the next header's app hash.
 The offline signature fixture also checks that changing the destination
 or height invalidates the signature.
 
-A direct voucher return with classic authentication and a native fee
-can run out of gas inside the rate limiter. Replay charges the ante
-handler, the voucher burn including the temporary module balance,
-contract setup using the on-chain pin index, then reads, writes and
-scans under the full contract storage prefix. The Stargate supply
+A direct ICS-20 send with classic authentication and a native fee
+can run out of gas inside the rate limiter. After ante, a return burns
+vouchers through the temporary module balance. A send in the other
+direction charges for both bank balances, the recipient account and
+the aggregate escrow record. Sending the full balance costs an extra
+bank read. Both paths charge for contract setup using the on-chain
+pin index, then reads, writes and scans under the full contract storage
+prefix. The Stargate supply
 query reads the pending total and signed offset on a separate meter.
 The parent pays for both lookups even when the offset is absent.
 Replay then charges internal VM execution and the raw response
@@ -1051,15 +1054,16 @@ next header's app hash.
 
 The rate limiter receives Go's field order and string escaping on
 send, receive and undo. Even a different order for the same fields
-changes the Wasm instruction count. On a metered return, replay charges
+changes the Wasm instruction count. On a metered send, replay charges
 for raw contract events, channel and client reads, sequence and
 commitment writes, and the smart-account post handler. The status and
 timestamp checks read the same client and consensus state twice.
 
-For a direct voucher burn with a native fee, classic signer, rate
+For a direct ICS-20 send with a native fee, classic signer, rate
 limiter and no callback, replay checks gas used against the signed
 result when all queries were metered. Only the Stargate supply query
-is covered. Other queries leave the total unchecked. At 79,270,134
+is covered. Other queries leave the total unchecked. The native escrow
+send at 79,267,171 used 247,874 gas. At 79,270,134
 the transfer used 239,076 gas. At 79,270,125 and 79,274,835 the
 keeper charged 181,331 and 181,367 gas respectively, including the
 final VM charge after a storage write exhausted the transaction budget.
@@ -1193,14 +1197,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,276,001. The 5,015 transactions and block handlers produced
-303,532 writes across 21,000 consecutive blocks. Each commit matched the
+reached 79,277,001. The 5,118 transactions and block handlers produced
+313,308 writes across 22,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,276,001 all 39 reopened store roots matched proofs from a
+through 79,277,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 3000` with
 `https://rpc.lavenderfive.com/osmosis`. The final app hash was
-`2CC7FBAD353F2E70142D9262D951E7C92FDB403649F8EF831F7D7C743FC206AA`.
+`1B12E26624C7E6EF9E4BB094DB35628913592103FF94A13CF4050C2F8CD69D11`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -1371,8 +1375,8 @@ per block. These local limits do not determine the on-chain gas charge.
 Validator changes and many other transitions are outside this subset. An unsupported block
 may fail during execution or at the final root check. Replay compares codes,
 response bytes and gas wanted with authenticated transaction results. Gas used
-is checked for the metered bank sends, delegations and direct voucher
-returns above. Other gas charges and full transaction admission rules
+is checked for the metered bank sends, delegations and direct ICS-20
+sends above. Other gas charges and full transaction admission rules
 remain outside this replay subset.
 Only use it to reproduce blocks already finalized by the chain.
 

@@ -82,19 +82,20 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             let outgoing = transfer::Outgoing::resolve(&state, msg)?;
             self.events
                 .outbound(msg, outgoing.action, &outgoing.value)?;
-            let burn = self
+            let charge = self
                 .transfer_meter
                 .take()
-                .filter(|_| matches!(outgoing.action, cosmos_sdk_ibc::transfer::SendAction::Burn))
-                .map(|gas| (gas, outgoing.value.clone()));
+                .map(|meter| (meter, outgoing.value.clone(), outgoing.action));
             transfer::send(
                 &state,
                 self.header,
                 sender,
                 outgoing,
                 |debits, limiter, body| {
-                    metered = burn
-                        .map(|(meter, value)| meter.burn(&state, debits, msg, &value, limiter))
+                    metered = charge
+                        .map(|(meter, value, action)| {
+                            meter.begin_transfer(&state, debits, msg, &value, action, limiter)
+                        })
                         .transpose()?
                         .map(crate::wasm::SudoGas::new);
                     let (writes, response) = self

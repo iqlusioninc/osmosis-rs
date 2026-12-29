@@ -74,12 +74,22 @@ impl Meter {
             self.balance(store, &after, &to)?;
         }
 
+        self.recipient_account(store, &after, &to)
+    }
+
+    // Escrow and direct sends both create a base account on first receipt.
+    pub(super) fn recipient_account(
+        &mut self,
+        store: &impl Store,
+        after: &impl Store,
+        to: &[u8],
+    ) -> Result<()> {
         self.charge(KV.has())?;
-        let key = auth::account_key(&to);
+        let key = auth::account_key(to);
         if store.get("acc", &key)?.is_none() {
             let allocation = tx::allocate(|k| self.get(store, "acc", k))?;
             self.set(allocation.key, &allocation.value)?;
-            self.write_account(&to, allocation.number, None, read(&after, "acc", &key)?)?;
+            self.write_account(to, allocation.number, None, read(after, "acc", &key)?)?;
         }
         Ok(())
     }
