@@ -1,3 +1,5 @@
+mod supply;
+
 use std::collections::BTreeMap;
 
 use cosmwasm_std::{Addr, Order};
@@ -180,7 +182,7 @@ fn bank_query_reads_a_legacy_coin_with_the_denom_from_the_key() -> Result<()> {
 }
 
 #[test]
-fn bank_and_stargate_supply_return_the_same_go_coin_bytes() -> Result<()> {
+fn bank_and_stargate_supply_agree_without_an_offset() -> Result<()> {
     let mut state = State::default();
     state.0.insert(
         ("bank".into(), b"\x00uosmo".to_vec()),

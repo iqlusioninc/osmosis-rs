@@ -257,7 +257,7 @@ impl<'a> Host<'a> {
             {
                 ensure!(data.len() <= 131, "oversized SupplyOf request");
                 let request: QuerySupplyOfRequest = codec::decode(&data)?;
-                let value = bank::supply(self.base, &request.denom)?;
+                let value = bank::supply_of(self.base, &request.denom)?;
                 single_coin(request.denom.as_bytes(), &value.to_string())
             }
             QueryRequest::Staking(cosmwasm_std::StakingQuery::Delegation {

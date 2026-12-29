@@ -289,8 +289,13 @@ bytes and does not query the contract. Replay of the trigger at
 The VM uses the local staking history for the block height and time. It
 checks the Wasm file against the checksum in the code record before
 compiling it. The host supports contract storage, Osmosis addresses and
-bounded bank balance and supply queries. The v33 Stargate bank
-SupplyOf route is available to the IBC rate limiter. Contracts can also
+bounded bank balance and supply queries. Native Wasm bank queries and the
+CLI report raw supply. The v33 Stargate bank `SupplyOf` route adds the signed
+supply offset and floors the result at zero. The IBC rate limiter uses this
+route to refresh channel quotas. At 79,267,171 the daily OSMO quota used
+793,680,965,763,634 uosmo. The parent proofs contain 845,203,111,893,063
+uosmo of raw supply and an offset of −51,522,146,129,429 uosmo. Regenerate
+the fixture with `scripts/record_supply_offset.py`. Contracts can also
 read Balancer, Stableswap, concentrated and CosmWasm pool records, compute an
 arithmetic TWAP to the current block time and estimate exact input or
 exact output routes in base units. The quote uses at most eight distinct
