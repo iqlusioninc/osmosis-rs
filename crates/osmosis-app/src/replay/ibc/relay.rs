@@ -88,6 +88,8 @@ fn verify(
     proof_height: &Height,
     evidence: Evidence<'_>,
 ) -> Result<()> {
+    let timeout = packet.timeout_height.unwrap_or_default();
+    super::validate_packet(packet)?;
     // The transfer module owns the local endpoint. The remote end can be
     // an ICS-20 contract, so bind both identifiers to the channel before
     // constructing the proof key from the authenticated counterparty.
@@ -98,15 +100,6 @@ fn verify(
         Evidence::Acknowledgement { .. } => (src, dst),
     };
     ensure!(local_port == PORT, "wrong local transfer port");
-    ensure!(
-        packet.sequence != 0 && !packet.data.is_empty(),
-        "invalid packet"
-    );
-    let timeout = packet.timeout_height.unwrap_or_default();
-    ensure!(
-        timeout.revision_height > 0 || packet.timeout_timestamp > 0,
-        "missing packet timeout"
-    );
     let seq = packet.sequence;
     let (remote, connection, _) = endpoint(store, local)?;
     ensure!(
@@ -261,4 +254,58 @@ pub(in crate::replay) fn acknowledge(
         changes.remove(HOOKS, hook);
     }
     Ok((packet, callback))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Endpoint;
+
+    impl Store for Endpoint {
+        fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+            anyhow::bail!("entered endpoint lookup")
+        }
+    }
+
+    fn receive_error(packet: &Packet) -> Result<String> {
+        Ok(verify(
+            &Endpoint,
+            &Header::default(),
+            packet,
+            &Height::default(),
+            Evidence::Packet(&[1]),
+        )
+        .err()
+        .context("expected validation or endpoint error")?
+        .to_string())
+    }
+
+    #[test]
+    fn v8_packet_validation_runs_before_the_channel_lookup() -> Result<()> {
+        let mut packet = Packet {
+            source_port: "transfer".into(),
+            source_channel: "channel-7".into(),
+            destination_port: "transfer".into(),
+            destination_channel: "channel-1".into(),
+            sequence: 1,
+            data: vec![0; 262_145],
+            timeout_height: Some(Height {
+                revision_number: 2,
+                revision_height: 0,
+            }),
+            ..Default::default()
+        };
+        // Both a revision-only timeout and data over 256 KiB are valid in v8.
+        assert_eq!(receive_error(&packet)?, "entered endpoint lookup");
+        packet.sequence = 0;
+        packet.source_port = "bad/port".into();
+        assert_eq!(receive_error(&packet)?, "invalid source port ID");
+        packet.source_port = "transfer".into();
+        assert_eq!(receive_error(&packet)?, "packet sequence cannot be 0");
+        packet.sequence = 1;
+        packet.timeout_height = None;
+        assert!(receive_error(&packet)?.contains("cannot both be 0"));
+        Ok(())
+    }
 }
