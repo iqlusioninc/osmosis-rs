@@ -43,9 +43,12 @@ pub(super) fn covers(
     messages: &[Any],
     had_key: bool,
 ) -> Result<bool> {
+    if !messages.is_empty() && messages.iter().all(|msg| msg.type_url == WITHDRAW) {
+        return Ok(had_key && fee.pool.is_none());
+    }
     let [msg] = messages else { return Ok(false) };
     let supported = match msg.type_url.as_str() {
-        DELEGATE | WITHDRAW | UNJAIL | edit::EDIT | create::CREATE => {
+        DELEGATE | UNJAIL | edit::EDIT | create::CREATE => {
             return Ok(had_key && fee.pool.is_none());
         }
         #[cfg(feature = "wasm")]
@@ -73,6 +76,10 @@ impl Meter {
         Self(TransactionGas::new(limit))
     }
 
+    pub(super) fn out_of_gas(&self) -> bool {
+        self.0.first_out_of_gas().is_some()
+    }
+
     pub(super) fn settle(
         mut self,
         store: &impl OrderedStore,
@@ -86,17 +93,21 @@ impl Meter {
             edit::EDIT => self.validator_edit(store, tx, header.time, delivery.receipt.code),
             UNJAIL => self.unjail(store, &delivery, tx),
             DELEGATE => self.delegate(store, &delivery.changes, tx, u64::try_from(height)?),
-            WITHDRAW => {
-                self.direct_withdrawal(store, &delivery.changes, tx, u64::try_from(height)?)
-            }
+            // Each withdrawal uses its own before and after state, so it
+            // has already been charged by the message loop.
+            WITHDRAW => Ok(()),
             send::MSG_SEND => self.native_send(store, &delivery, tx),
             _ => anyhow::bail!("unmetered transaction"),
         }
         .and_then(|()| {
+            // An exhausted message meter unwinds past the post-handler.
+            if self.out_of_gas() {
+                return Ok(());
+            }
             // The post-handler checks the circuit breaker once more.
             self.read(store, "params", SMART_ACTIVE).map(|_| ())
         });
-        if self.0.first_out_of_gas().is_some() {
+        if self.out_of_gas() {
             delivery = Delivery::failed(tx, 11);
         } else {
             charged?;

@@ -21,6 +21,7 @@ VALIDATORS = [
 def main():
     record.HEIGHT, record.HASH = HEIGHT, HASH
     record.record_chain()
+    record.memo_params()
 
     def read(store, key, height=HEIGHT):
         record.query(store, key, height)
@@ -34,6 +35,15 @@ def main():
     read("wasm", b"\x08", HEIGHT + 1)
     read("distribution", b"\x03\x14" + DELEGATOR)
     modules = [hashlib.sha256(s).digest()[:20] for s in (b"distribution", b"fee_collector")]
+    for store, key in [
+        ("params", b"smartaccount/IsSmartAccountActive"),
+        ("txfees", b"base_denom"),
+        ("tokenfactory", b"denoms|uosmo|beforesendhook"),
+        ("wasm", b"\x08"),
+    ]:
+        read(store, key)
+    for owner in modules:
+        read("acc", b"\x01" + owner)
     for h in (HEIGHT, HEIGHT + 1):
         read("acc", b"\x01" + DELEGATOR, h)
         read("downtimedetector", b"last_block_timestamp", h)

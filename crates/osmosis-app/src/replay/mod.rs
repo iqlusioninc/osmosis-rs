@@ -472,18 +472,13 @@ fn run_admitted(
     #[cfg(feature = "wasm")] vm: Option<&mut crate::wasm::Runtime<'_>>,
     #[cfg(feature = "wasm")] index: u32,
 ) -> Result<Delivery> {
-    #[cfg(feature = "wasm")]
-    let transfer_meter = admitted
-        .gas
-        .as_ref()
-        .filter(|_| matches!(admitted.tx.messages.as_slice(),[msg] if msg.type_url==ibc::TRANSFER));
+    let mut gas = admitted.gas.clone();
     let delivery = run_messages_after_epoch(
         store,
         context,
         &admitted.tx,
         epoch,
-        #[cfg(feature = "wasm")]
-        transfer_meter,
+        gas.as_mut(),
         #[cfg(feature = "wasm")]
         vm,
         #[cfg(feature = "wasm")]
@@ -492,13 +487,11 @@ fn run_admitted(
     // The keeper carries the meter across the rate limiter for direct
     // ICS-20 sends. It records the total only on fully metered paths.
     #[cfg(feature = "wasm")]
-    if transfer_meter.is_some() {
+    if matches!(admitted.tx.messages.as_slice(), [msg] if msg.type_url == ibc::TRANSFER) {
         return Ok(delivery);
     }
-    match &admitted.gas {
-        Some(meter) => meter
-            .clone()
-            .settle(store, &admitted.tx, context.header, delivery),
+    match gas {
+        Some(meter) => meter.settle(store, &admitted.tx, context.header, delivery),
         None => Ok(delivery),
     }
 }
@@ -516,7 +509,6 @@ fn run_messages(
         &mut BlockContext::new(header),
         tx,
         &[],
-        #[cfg(feature = "wasm")]
         None,
         #[cfg(feature = "wasm")]
         vm,
@@ -530,7 +522,7 @@ fn run_messages_after_epoch(
     context: &mut BlockContext<'_>,
     tx: &tx::Authenticated,
     epoch: &[protocol::Swap],
-    #[cfg(feature = "wasm")] transfer_meter: Option<&meter::Meter>,
+    mut gas: Option<&mut meter::Meter>,
     #[cfg(feature = "wasm")] mut vm: Option<&mut crate::wasm::Runtime<'_>>,
     #[cfg(feature = "wasm")] index: u32,
 ) -> Result<Delivery> {
@@ -670,18 +662,37 @@ fn run_messages_after_epoch(
                 rewards::withdraw::COMMISSION => {
                     rewards::withdraw::commission(&parent, tx, &message.value, &mut writes)?
                 }
-                rewards::withdraw::WITHDRAW => match rewards::withdraw::apply(
-                    &parent,
-                    header.height,
-                    tx,
-                    &message.value,
-                    &mut writes,
-                )? {
-                    rewards::withdraw::Outcome::Paid(response) => response,
-                    rewards::withdraw::Outcome::Rejected(err) => {
-                        return Ok(Delivery::failed(tx, err.code()));
+                rewards::withdraw::WITHDRAW => {
+                    let outcome = rewards::withdraw::apply(
+                        &parent,
+                        header.height,
+                        tx,
+                        &message.value,
+                        &mut writes,
+                    )?;
+                    // Charge before extending the transaction cache. The
+                    // next withdrawal can change a shared balance or fee
+                    // pool, including the encoded length of its value.
+                    if let Some(meter) = gas.as_deref_mut() {
+                        let charged = meter.direct_withdrawal(
+                            &parent,
+                            &writes,
+                            &tx.address,
+                            &message.value,
+                            u64::try_from(header.height)?,
+                        );
+                        if meter.out_of_gas() {
+                            return Ok(Delivery::failed(tx, 11));
+                        }
+                        charged?;
                     }
-                },
+                    match outcome {
+                        rewards::withdraw::Outcome::Paid(response) => response,
+                        rewards::withdraw::Outcome::Rejected(err) => {
+                            return Ok(Delivery::failed(tx, err.code()));
+                        }
+                    }
+                }
                 #[cfg(feature = "wasm")]
                 tx::smart::register::ADD | tx::smart::register::REMOVE => {
                     writes = tx::smart::register::apply(
@@ -710,7 +721,7 @@ fn run_messages_after_epoch(
                         header,
                         &mut touched,
                     );
-                    dispatcher.transfer_meter = transfer_meter.cloned();
+                    dispatcher.transfer_meter = gas.as_deref().cloned();
                     match dispatcher.apply_message(tx, message) {
                         Ok(contracts::Outcome::Data(data)) => {
                             gas_used = dispatcher.transfer_gas_used;
