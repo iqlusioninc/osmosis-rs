@@ -2,6 +2,7 @@
 
 pub(super) mod delegate;
 pub(super) mod power;
+mod rotation;
 mod validators;
 
 use anyhow::{Context as _, Result, ensure};

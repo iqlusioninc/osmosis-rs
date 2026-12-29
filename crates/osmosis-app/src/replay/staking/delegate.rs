@@ -29,6 +29,7 @@ mod redeem;
 mod self_delegation;
 mod unbond;
 pub(in crate::replay) use redeem::{RemovedSource, redelegate};
+pub(super) use unbond::completion;
 pub(in crate::replay) use unbond::{cancel, undelegate};
 
 pub(in crate::replay) const DELEGATE: &str = "/cosmos.staking.v1beta1.MsgDelegate";
@@ -350,7 +351,7 @@ impl Position {
     }
 }
 
-fn allocate_id(store: &impl Store, changes: &mut Changes) -> Result<keys::UnbondingId> {
+pub(super) fn allocate_id(store: &impl Store, changes: &mut Changes) -> Result<keys::UnbondingId> {
     let id = keys::UnbondingId::next(crate::SDK_VERSION.store_layout(), |key| -> Result<_> {
         store
             .get(STORE, key)?
