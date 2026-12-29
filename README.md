@@ -982,6 +982,14 @@ return via channel-19774 released native factory tokens. The fixtures
 check the balances, module totals, unchanged supply and acknowledgements.
 The empty reverse index values are checked against the balances.
 
+On osmosis-1, returning native WBTC vouchers are paid in allBTC after the
+WBTC total escrow reaches zero. The original packet still authenticates
+the receipt. A non-null forward instruction instead writes the alias
+keeper's code 2 acknowledgement before hooks and rate limiting. The signed
+state at 79,266,737 covers this path. Refunds for older native WBTC sends
+use the converted denomination when the alias is active. Native WBTC
+sends are disabled on this network even before escrow conversion.
+
 For a same-channel forward, the rate limiter sees the original packet.
 Packet-forward middleware credits a deterministic intermediary and sends
 the voucher back with the next memo. The local receipt precedes the
@@ -1261,6 +1269,7 @@ python3 scripts/record_slashing.py https://rpc.osmosis.zone
 python3 scripts/record_ibc.py https://rpc.osmosis.zone
 python3 scripts/record_packets.py https://rpc.osmosis.zone
 python3 scripts/record_forward.py https://osmosis-rpc.polkachu.com
+python3 scripts/record_denom_alias.py https://rpc.lavenderfive.com/osmosis
 python3 scripts/record_voucher.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_unescrow.py https://osmosis-rpc.polkachu.com
 python3 scripts/record_axelar.py https://osmosis-rpc.polkachu.com

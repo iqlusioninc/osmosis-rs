@@ -84,7 +84,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                 .outbound(msg, outgoing.action, &outgoing.value)?;
             transfer::send(
                 &state,
-                self.header.time,
+                self.header,
                 sender,
                 outgoing,
                 |debits, limiter, body| {
