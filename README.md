@@ -351,11 +351,13 @@ skips those votes. The slashing test compares the bitmaps and counters
 for a new absence and an expired miss at 79,255,003 with the next
 committed state.
 
-With a zero downtime slash fraction, a validator past both thresholds
-enters jail. Replay clears its missed-vote chunks, keeps its signing
-offset and computes its release time. EndBlock updates the power index,
-validator set and staking pools. Replay stops before applying a nonzero
-downtime penalty or scanning more than 1,024 chunks for one validator.
+When a validator passes both downtime thresholds, replay applies the
+configured penalty to the voting power in the previous commit. It uses
+the infraction height to select outstanding unbondings and redelegations
+before jailing the updated validator. Replay clears its missed-vote
+chunks, keeps its signing offset and computes its release time. EndBlock
+updates the power index, validator set and staking pools. Replay stops
+before scanning more than 1,024 chunks for one validator.
 
 The BeginBlock evidence hook processes duplicate votes and light client
 attacks reported by the finalized block. It checks the age and signing
@@ -480,7 +482,10 @@ pool balances. The `evidence` argument records 19 BeginBlock cases in
 `staking/tests/rotation/evidence.json`. The comparison covers writes
 before and after validator selection and the historical validator rows.
 It also covers the keeper error when a full redemption removes an unbonded
-destination before the penalty looks it up again.
+destination before the penalty looks it up again. The `penalties`
+argument records nine charged downtime cases in
+`staking/tests/rotation/penalties.json`, including the infraction-height
+boundary, reduced voting power and a fraction that rounds down to zero.
 
 Replay verifies that the signer controls the validator and applies the
 SDK self-delegation and signing rules at the block timestamp. Once an

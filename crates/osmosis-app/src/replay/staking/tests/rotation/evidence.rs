@@ -3,23 +3,25 @@
 
 use super::*;
 use crate::replay::evidence;
+use ctypes::ValidatorSet;
 use ctypes::proto::abci::Misbehavior;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct EvidenceFixture {
+struct PenaltyFixture {
     parent: Rows,
-    cases: Vec<EvidenceCase>,
+    cases: Vec<PenaltyCase>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
-struct EvidenceCase {
+struct PenaltyCase {
     #[serde(default)]
     removed_destination: bool,
     name: String,
     initial: Rows,
-    items: Vec<String>,
+    // Only evidence cases supply a list of misbehaviors.
+    items: Option<Vec<String>>,
     begin: Rows,
     history: Vec<String>,
     #[serde(rename = "Final")]
@@ -34,16 +36,24 @@ fn evidence_header() -> ctypes::Header {
     }
 }
 
-fn compare(parent: &impl OrderedStore, case: EvidenceCase) -> Result<()> {
+fn compare(parent: &impl OrderedStore, case: PenaltyCase) -> Result<()> {
     let header = evidence_header();
     let mut initial = records(&case.initial)?;
     let base = initial.overlay(parent);
-    let items = case
-        .items
-        .iter()
-        .map(|raw| decode::<Misbehavior>(&hex::decode(raw)?))
-        .collect::<Result<Vec<_>>>()?;
-    let outcome = evidence::apply(&base, &mut crate::replay::BlockContext::new(&header), items);
+    let outcome = if let Some(raw) = case.items {
+        let items = raw
+            .iter()
+            .map(|raw| decode::<Misbehavior>(&hex::decode(raw)?))
+            .collect::<Result<Vec<_>>>()?;
+        evidence::apply(&base, &mut crate::replay::BlockContext::new(&header), items)
+    } else {
+        // The infraction is charged at H - 2. The signing power comes
+        // from the commit, even if the validator has since lost stake.
+        let previous = ValidatorSet::new(&[super::downtime::member(2, 6)])?;
+        let mut block = super::downtime::block_at(header.height, "m", &previous, &previous);
+        block.header.time = header.time;
+        crate::replay::record_votes(&base, &block, &previous)
+    };
     if case.removed_destination {
         let error = outcome.err().context("accepted a removed destination")?;
         assert_eq!(
@@ -106,8 +116,9 @@ fn compare(parent: &impl OrderedStore, case: EvidenceCase) -> Result<()> {
 
 #[test]
 fn evidence_penalties_match_v33_keepers() -> Result<()> {
-    let fixture: EvidenceFixture = serde_json::from_str(include_str!("evidence.json"))?;
+    let fixture: PenaltyFixture = serde_json::from_str(include_str!("evidence.json"))?;
     assert_eq!(fixture.cases.len(), 19);
+    assert!(fixture.cases.iter().all(|case| case.items.is_some()));
     assert_eq!(
         fixture
             .cases
@@ -127,7 +138,7 @@ fn evidence_penalties_match_v33_keepers() -> Result<()> {
 
 #[test]
 fn evidence_requires_complete_state_and_discards_failed_batches() -> Result<()> {
-    let fixture: EvidenceFixture = serde_json::from_str(include_str!("evidence.json"))?;
+    let fixture: PenaltyFixture = serde_json::from_str(include_str!("evidence.json"))?;
     let header = evidence_header();
     let state = records(&fixture.parent)?;
     let parent = state.overlay(&Empty);
@@ -141,7 +152,8 @@ fn evidence_requires_complete_state_and_discards_failed_batches() -> Result<()> 
     let execute = |state: &_, items| {
         evidence::apply(state, &mut crate::replay::BlockContext::new(&header), items)
     };
-    let item: Misbehavior = decode(&hex::decode(&case.items[0])?)?;
+    let items = case.items.context("missing evidence")?;
+    let item: Misbehavior = decode(&hex::decode(&items[0])?)?;
     let mut missing = Changes::default();
     missing.remove("consensus", b"Consensus".to_vec());
     let absent = missing.overlay(&base);
@@ -177,5 +189,19 @@ fn evidence_requires_complete_state_and_discards_failed_batches() -> Result<()> 
     let mut expected = case.begin;
     expected.retain(|path, _| !path.starts_with("staking/23"));
     assert_eq!(store_delta(&input, &result, true)?, expected);
+    Ok(())
+}
+
+#[test]
+fn charged_downtime_penalties_match_v33_keepers() -> Result<()> {
+    let fixture: PenaltyFixture = serde_json::from_str(include_str!("penalties.json"))?;
+    assert_eq!(fixture.cases.len(), 9);
+    assert!(fixture.cases.iter().all(|case| case.items.is_none()));
+    let state = records(&fixture.parent)?;
+    let parent = state.overlay(&Empty);
+    for case in fixture.cases {
+        let name = case.name.clone();
+        compare(&parent, case).with_context(|| name)?;
+    }
     Ok(())
 }

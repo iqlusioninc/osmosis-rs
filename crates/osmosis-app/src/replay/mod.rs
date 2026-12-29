@@ -203,7 +203,13 @@ fn execute_inner(
         previous,
     )?;
     changes.extend(allocation);
-    let votes = votes::apply(&changes.overlay(store), block, previous, history.active())?;
+    let votes = votes::apply(
+        &changes.overlay(store),
+        block,
+        previous,
+        history.active(),
+        &mut context,
+    )?;
     changes.extend(votes);
     if !block.evidence.evidence.is_empty() {
         let items = block.evidence.evidence.iter().flat_map(|item| item.abci());
