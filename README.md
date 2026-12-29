@@ -631,7 +631,10 @@ Replay splits the accrual at recorded slash events
 (up to 128 per withdrawal), pays existing base accounts, credits fractional
 change to the community pool and updates period references. The shared
 keeper releases the previous reference before adding the new reward
-ratio, as in the Osmosis SDK. Failed updates stay private. The two
+ratio, as in the Osmosis SDK. Closing a period leaves one reference for
+the validator. Reinitializing a delegation or recording a slash retains
+the period separately. A full redemption deletes the starting record
+without taking a new reference. Failed updates stay private. The two
 withdrawals at 79,271,442 compare response order and writes with the
 signed results and proven post-state.
 
@@ -1339,14 +1342,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,285,001. The 6,485 transactions and block handlers produced
-408,753 writes across 30,000 consecutive blocks. Each commit matched the
+reached 79,286,001. The 6,717 transactions and block handlers produced
+421,542 writes across 31,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,285,001 all 39 reopened store roots matched proofs from a
+through 79,286,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`D4A50CBC9A61B055F4F6816C37953A76A8CC8BEE095D9C0E9FA470ABB324FFF7`.
+`9862B0B26B880A576447E3FCF8558352962E5BF8B69CF1C2929E990EA25473FB`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
