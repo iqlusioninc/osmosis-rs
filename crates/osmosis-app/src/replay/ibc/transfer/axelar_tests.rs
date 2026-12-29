@@ -5,6 +5,7 @@ use super::*;
 use crate::replay::{recorded::Recording, tx};
 use osmosis_verify::chain::{Config, Follower};
 use osmosis_verify::state::State as VerifiedState;
+use serde_json::Value;
 
 #[test]
 fn axelar_callback_keeps_the_remote_packet_commitment() -> Result<()> {

@@ -1241,8 +1241,10 @@ Contract transfers can return an ICS-20 voucher with a
 timestamp timeout and a callback to the sender. Replay checks the channel
 owners on the same capability, debits and burns the voucher,
 calls the configured rate limiter, and strips the local callback before
-computing the packet commitment. A forwarding instruction survives the
-callback removal with its fields in Go JSON order. This also covers the
+computing the packet commitment. The shared Go JSON parser retains the
+number literals in the remote instructions until the local callback has
+been removed. It sorts the remaining keys and converts each number to
+float64 once. This also covers the
 Axelar type-2 envelopes at 79,256,181 and 79,257,821. The second follows
 three swaps and carries a 7,324-byte memo. The signed contract input
 supplies the destination, fee and byte array. Each fixture checks the
@@ -1362,14 +1364,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,288,001. The 7,113 transactions and block handlers produced
-445,637 writes across 33,000 consecutive blocks. Each commit matched the
+reached 79,289,001. The 7,822 transactions and block handlers produced
+464,655 writes across 34,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,288,001 all 39 reopened store roots matched proofs from a
+through 79,289,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`1ECC1D4BC14F96C0BDF164295C7A6E4F2C903FBAE25845630B2CE7BE31D5C7DE`.
+`9889AB0116C018CC00960D5474B985D556A93345794AA2CFDEC1383F65FA8D0E`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
