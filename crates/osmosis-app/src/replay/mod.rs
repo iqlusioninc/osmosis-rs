@@ -24,6 +24,8 @@ mod protocol;
 pub(crate) mod recorded;
 mod restrictions;
 mod rewards;
+#[cfg(test)]
+mod rounded_gamm;
 mod send;
 pub(crate) mod staking;
 mod swaps;
@@ -248,6 +250,11 @@ impl Delivery {
             let code = if writes.iter().next().is_none() && error.is::<swaps::UnpaidTakerFee>() {
                 // The first debit failed. Only ante writes are visible.
                 5
+            } else if error.is::<swaps::BeforeGammSettlement>()
+                && error.is::<crate::pools::GammZeroOutput>()
+            {
+                // GAMM checks positivity before the requested minimum.
+                8
             } else if error.is::<swaps::BeforeGammSettlement>()
                 && error.downcast_ref() == Some(&swaps::MinimumOutput::Gamm)
             {

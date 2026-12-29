@@ -600,9 +600,11 @@ supported configuration uses the account's existing key, one native fee
 coin and a CosmWasm authenticator with no submessages.
 
 If the first taker fee debit fails, confirmation sees the ante state. If
-the final native GAMM hop rejects its minimum output, confirmation sees
-the earlier hops and the last taker fee, before the pool settles. Both
-paths discard the swap and confirmation writes. Only the tracking and
+a native GAMM hop rounds its output to zero or the final GAMM hop
+rejects its minimum output, confirmation sees the earlier hops and the
+last taker fee before the pool settles. The router reports code 8 for
+the rounded output and code 7 for the minimum. These paths discard the
+swap and confirmation writes. Only the tracking and
 ante writes survive. Other failed smart-account transactions and other
 authenticator compositions stop replay.
 

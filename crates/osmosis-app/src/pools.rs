@@ -16,8 +16,8 @@ mod settlement;
 pub(crate) use settlement::{Gamm, LiquidityChange, settle_liquidity, update_gamm};
 mod quotes;
 mod routes;
-pub(crate) use quotes::NoQuote;
 pub use quotes::{Estimate, GammQuote, Kind, quote};
+pub(crate) use quotes::{GammZeroOutput, NoQuote};
 pub use routes::{Hop, MAX_HOPS, route};
 pub(crate) use routes::{Route, route_with_fee, trading_order};
 
@@ -504,8 +504,15 @@ mod tests {
                     TakerFee::Protocol,
                 )
             };
-            assert!(matches!(probe("uosmo", 1), Err(error)
-                if matches!(error.downcast_ref::<NoQuote>(), Some(NoQuote::ZeroOutput))));
+            let error = probe("uosmo", 1).err().context("expected a zero output")?;
+            assert!(matches!(
+                error.downcast_ref::<NoQuote>(),
+                Some(NoQuote::ZeroOutput)
+            ));
+            let rounded = error
+                .downcast_ref::<quotes::GammZeroOutput>()
+                .context("missing fee context")?;
+            assert!(rounded.0.is_zero());
             assert_eq!(probe("uosmo", 2)?.output(), &Int::from_u64(1));
             assert!(matches!(probe("other", 1), Err(error) if !error.is::<NoQuote>()));
         }

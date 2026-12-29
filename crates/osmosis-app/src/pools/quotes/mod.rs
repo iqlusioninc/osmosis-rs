@@ -32,6 +32,17 @@ impl std::fmt::Display for NoQuote {
 
 impl std::error::Error for NoQuote {}
 
+/// The router charges this fee before GAMM rejects a rounded output.
+/// Preserve the underlying `NoQuote` for read-only price probes.
+#[derive(Debug)]
+pub(crate) struct GammZeroOutput(pub Int);
+
+impl std::fmt::Display for GammZeroOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GAMM exact-input output rounds to zero")
+    }
+}
+
 /// The pool-manager fee split, final token amount and GAMM spread factor.
 #[derive(Debug)]
 pub struct GammQuote {
@@ -161,7 +172,12 @@ fn quote_gamm(
         Kind::ExactIn => {
             let input = fees::exact_in(amount, rate)?;
             ensure!(input.net.is_positive(), "zero input after taker fee");
-            let output = calculate(&input.net, &retain)?;
+            let output = match calculate(&input.net, &retain) {
+                Err(error) if matches!(error.downcast_ref(), Some(NoQuote::ZeroOutput)) => {
+                    return Err(error.context(GammZeroOutput(input.fee)));
+                }
+                result => result?,
+            };
             (input, output)
         }
         Kind::ExactOut => {
