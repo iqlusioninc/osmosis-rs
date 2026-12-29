@@ -1032,18 +1032,18 @@ or height invalidates the signature.
 A direct voucher return with classic authentication and a native fee
 can run out of gas inside the rate limiter. Replay charges the ante
 handler, the voucher burn including the temporary module balance,
-discounted contract setup and reads and writes under the full contract
-storage prefix. The Stargate supply query reads the pending total
-and signed offset on a separate meter. The parent pays for both
-lookups even when the offset is absent. Replay then charges internal
-VM execution and the raw response bytes. External host gas stays out
-of that final charge. If the transaction runs out of gas, replay keeps
-the ante writes and discards the message writes. At 79,270,125 this
-reproduced code 11 and the next header's app hash.
+contract setup using the on-chain pin index, then reads, writes and
+scans under the full contract storage prefix. The Stargate supply
+query reads the pending total and signed offset on a separate meter.
+The parent pays for both lookups even when the offset is absent.
+Replay then charges internal VM execution and the raw response
+bytes. External host gas stays out of that final charge. If the
+transaction runs out of gas, replay keeps the ante writes and discards
+the message writes. At 79,270,125 this reproduced code 11 and the
+next header's app hash.
 
-This is a lower bound. It assumes discounted setup and omits other
-query types, iterator costs and later transfer processing. Replay
-leaves the exact gas used unchecked on this path.
+This is a lower bound. It omits other query types and later transfer
+processing. Replay leaves the exact gas used unchecked on this path.
 
 Local replay rebuilds the transfer capability index on first use. It
 visits up to 262,144 owner records and decodes up to 64 MiB in total,
@@ -1331,8 +1331,16 @@ make up to 64 VM calls. EndBlock queries share a separate 32-call limit.
 Smart queries can nest four levels below a root call. Each query
 loads the target's checksum-verified code into a separate read-only VM.
 It sees the caller's pending writes and shares the transaction and block
-limits. The local query command uses the same runtime. Unsupported
-queries and child errors stop execution.
+limits.
+
+A contract iterator keeps the view of pending writes at open, including
+deletions. It reads one database row ahead in either direction. Pending
+snapshots and buffered rows count against local host limits. Metered scans
+charge the full prefixed key when opening the iterator and before leaving
+each row, matching the Osmosis Go store.
+
+The local query command uses the same runtime. Unsupported queries and
+child errors stop execution.
 A block can make up to 256 calls. The runtime keeps eight compiled
 modules resident and evicts an idle module before loading a new one.
 Each block can compile up to 32 modules and 64 MiB of source bytecode,

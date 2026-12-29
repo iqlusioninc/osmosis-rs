@@ -1,3 +1,4 @@
+mod scan;
 mod supply;
 
 use std::collections::BTreeMap;
