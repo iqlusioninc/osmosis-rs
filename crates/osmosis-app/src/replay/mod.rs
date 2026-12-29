@@ -440,7 +440,7 @@ fn run_messages_after_epoch(
                     &mut writes,
                 )?,
                 lockup::LOCK => lockup::apply(&parent, tx, &message.value, &mut writes)?,
-                gamm::JOIN | gamm::EXIT => {
+                gamm::JOIN | gamm::EXIT | gamm::JOIN_EXACT_IN => {
                     gamm::apply(&parent, tx, message, &mut writes, &mut touched)?
                 }
                 liquidity::position::claim::SPREAD | liquidity::position::claim::INCENTIVES => {

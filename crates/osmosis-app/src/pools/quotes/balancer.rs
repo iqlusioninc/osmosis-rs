@@ -57,6 +57,36 @@ fn series(base: &Dec, fraction: &Dec) -> Result<Dec> {
     bail!("Balancer power approximation did not converge")
 }
 
+impl Balancer {
+    /// Matching calcSingleAssetJoin requires rounding each decimal step.
+    /// Only the portion implicitly traded into the other assets pays spread.
+    pub(in crate::pools) fn single_join_shares(
+        &self,
+        denom: &str,
+        input: &Int,
+        total: &Int,
+    ) -> Result<Int> {
+        let (reserve, weight) = self.asset(denom)?;
+        let total_weight = crate::pools::positive(&self.total_weight)?.to_legacy_dec();
+        let normalized = weight.checked_quo(&total_weight)?;
+        // Settlement reads the stored SDK integer representation before
+        // query normalization so unrelated pool fields round-trip verbatim.
+        let raw = self.pool_params.swap_fee.as_bytes();
+        let spread = Dec::unmarshal(raw)?;
+        ensure!(
+            spread.marshal() == raw && !spread.is_negative() && spread < Dec::one(),
+            "invalid pool spread"
+        );
+        let fee = Dec::one().checked_sub(&normalized)?.checked_mul(&spread)?;
+        let net = input
+            .to_legacy_dec()
+            .checked_mul(&Dec::one().checked_sub(&fee)?)?;
+        let ratio = reserve.checked_add(&net)?.checked_quo(&reserve)?;
+        let growth = pow(&ratio, &normalized)?.checked_sub(&Dec::one())?;
+        Ok(growth.checked_mul(&total.to_legacy_dec())?.truncate_int())
+    }
+}
+
 pub(super) fn calculate(
     pool: &Balancer,
     input: &str,

@@ -68,6 +68,7 @@ func main() {
 		&gamm.MsgExitPool{Sender: sender, PoolId: 9007199254740993, ShareInAmount: exiting},
 		&gamm.MsgJoinPool{Sender: "osmo1cw44ucscven38knc79vjgrhj20ymqkxnf5t7nw", PoolId: 976, ShareOutAmount: shares, TokenInMaxs: inputs},
 		&gamm.MsgJoinPool{Sender: sender, PoolId: 9007199254740993, ShareOutAmount: shares},
+		&gamm.MsgJoinSwapExternAmountIn{Sender: sender, PoolId: 9007199254740993, TokenIn: input, ShareOutMinAmount: shares},
 		&gamm.MsgSwapExactAmountIn{Sender: sender, Routes: stepsIn, TokenIn: input, TokenOutMinAmount: minimum},
 		&pm.MsgSwapExactAmountIn{Sender: sender, Routes: stepsIn, TokenIn: input, TokenOutMinAmount: minimum},
 		&gamm.MsgSwapExactAmountOut{Sender: sender, Routes: stepsOut, TokenOut: output, TokenInMaxAmount: cap},

@@ -142,9 +142,9 @@ pub(super) fn sign_bytes(
                 delegate::legacy(entry)?
             }
             crate::replay::lockup::LOCK => crate::replay::lockup::legacy(&entry.value)?,
-            crate::replay::gamm::JOIN | crate::replay::gamm::EXIT => {
-                crate::replay::gamm::legacy(entry)?
-            }
+            crate::replay::gamm::JOIN
+            | crate::replay::gamm::EXIT
+            | crate::replay::gamm::JOIN_EXACT_IN => crate::replay::gamm::legacy(entry)?,
             crate::replay::liquidity::position::claim::SPREAD
             | crate::replay::liquidity::position::claim::INCENTIVES => {
                 crate::replay::liquidity::position::claim::legacy(entry)?
@@ -514,7 +514,7 @@ mod tests {
             );
             count += 1;
         }
-        assert_eq!(count, 19);
+        assert_eq!(count, 20);
         Ok(())
     }
 

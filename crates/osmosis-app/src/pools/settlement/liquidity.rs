@@ -1,4 +1,4 @@
-//! GAMM proportional deposits and exits for fixed-weight Balancer pools.
+//! GAMM deposits and proportional exits for fixed-weight Balancer pools.
 
 use super::{Any, BALANCER, Balancer, Gamm, Int, LegacyDec, MAX_ASSETS, positive};
 use crate::codec::{Coin, amount, decode};
@@ -10,6 +10,7 @@ use prost::Message;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LiquidityChange {
     Join,
+    JoinExactIn,
     Exit,
 }
 
@@ -53,6 +54,7 @@ pub(crate) fn settle_liquidity(
     }
     let (shares, coins) = match action {
         LiquidityChange::Join => deposit(&mut pool, wanted, limits)?,
+        LiquidityChange::JoinExactIn => deposit_single(&mut pool, wanted, limits)?,
         LiquidityChange::Exit => (wanted.clone(), withdraw(&mut pool, wanted, limits)?),
     };
     envelope.value = pool.encode_to_vec();
@@ -62,6 +64,27 @@ pub(crate) fn settle_liquidity(
         shares,
         coins,
     })
+}
+
+fn deposit_single(pool: &mut Balancer, minimum: &Int, inputs: &[Coin]) -> Result<(Int, Vec<Coin>)> {
+    let [coin] = inputs else {
+        anyhow::bail!("expected one GAMM deposit");
+    };
+    let input = amount(&coin.amount)?;
+    ensure!(input.is_positive(), "nonpositive GAMM deposit");
+    let total = positive(&pool.total_shares.amount)?;
+    let issued = pool.single_join_shares(&coin.denom, &input, &total)?;
+    ensure!(issued >= *minimum, "GAMM shares below minimum");
+    let asset = pool
+        .pool_assets
+        .iter_mut()
+        .find(|item| item.token.denom == coin.denom)
+        .context("unknown GAMM deposit denomination")?;
+    asset.token.amount = positive(&asset.token.amount)?
+        .checked_add(&input)?
+        .to_string();
+    pool.total_shares.amount = total.checked_add(&issued)?.to_string();
+    Ok((issued, vec![coin.clone()]))
 }
 
 fn deposit(pool: &mut Balancer, wanted: &Int, limits: &[Coin]) -> Result<(Int, Vec<Coin>)> {

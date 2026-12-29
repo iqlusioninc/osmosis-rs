@@ -1,7 +1,7 @@
-//! Proportional GAMM deposits and exits. These update TWAP without
-//! initiating a trade or generating a ProtoRev swap.
+//! GAMM liquidity changes update TWAP. A single-asset join also
+//! registers a ProtoRev swap for every other pool denomination.
 
-use super::{Any, Coin, amount, balances, decode, send, swaps, twap, tx};
+use super::{Any, Coin, amount, balances, decode, protocol, send, swaps, twap, tx};
 use crate::pools::{LiquidityChange, settle_liquidity};
 use anyhow::{Result, ensure};
 use osmosis_state::{Changes, Store};
@@ -9,6 +9,7 @@ use prost::Message;
 use serde_json::{Value, json};
 
 pub(super) const EXIT: &str = "/osmosis.gamm.v1beta1.MsgExitPool";
+pub(super) const JOIN_EXACT_IN: &str = "/osmosis.gamm.v1beta1.MsgJoinSwapExternAmountIn";
 pub(super) const JOIN: &str = "/osmosis.gamm.v1beta1.MsgJoinPool";
 
 #[derive(Clone, Message)]
@@ -37,21 +38,51 @@ struct Exited {
     outputs: Vec<Coin>,
 }
 
-fn action(message: &Any) -> Result<LiquidityChange> {
-    match message.type_url.as_str() {
-        JOIN => Ok(LiquidityChange::Join),
-        EXIT => Ok(LiquidityChange::Exit),
+#[derive(Clone, Message)]
+struct SingleJoin {
+    #[prost(string, tag = "1")]
+    sender: String,
+    #[prost(uint64, tag = "2")]
+    pool: u64,
+    #[prost(message, required, tag = "3")]
+    token_in: Coin,
+    #[prost(bytes, tag = "4")]
+    share_out_min_amount: Vec<u8>,
+}
+
+fn parse(message: &Any) -> Result<(LiquidityChange, PoolMessage)> {
+    let action = match message.type_url.as_str() {
+        JOIN => LiquidityChange::Join,
+        EXIT => LiquidityChange::Exit,
+        JOIN_EXACT_IN => {
+            let msg: SingleJoin = decode(&message.value)?;
+            return Ok((
+                LiquidityChange::JoinExactIn,
+                PoolMessage {
+                    sender: msg.sender,
+                    pool: msg.pool,
+                    shares: msg.share_out_min_amount,
+                    limits: vec![msg.token_in],
+                },
+            ));
+        }
         _ => anyhow::bail!("unexpected GAMM liquidity action"),
-    }
+    };
+    Ok((action, decode(&message.value)?))
 }
 
 pub(super) fn legacy(message: &Any) -> Result<Value> {
-    let msg: PoolMessage = decode(&message.value)?;
-    let (kind, shares, limits) = match action(message)? {
+    let (action, msg) = parse(message)?;
+    let (kind, shares, limits) = match action {
         LiquidityChange::Join => (
             "osmosis/gamm/join-pool",
             "share_out_amount",
             "token_in_maxs",
+        ),
+        LiquidityChange::JoinExactIn => (
+            "osmosis/gamm/join-swap-extern-amount-in",
+            "share_out_min_amount",
+            "token_in",
         ),
         LiquidityChange::Exit => (
             "osmosis/gamm/exit-pool",
@@ -64,7 +95,11 @@ pub(super) fn legacy(message: &Any) -> Result<Value> {
     if msg.pool != 0 {
         fields["pool_id"] = json!(msg.pool.to_string());
     }
-    if !msg.limits.is_empty() {
+    if action == LiquidityChange::JoinExactIn {
+        let input = &msg.limits[0];
+        fields[limits] =
+            json!({"denom": input.denom, "amount": amount(&input.amount)?.to_string()});
+    } else if !msg.limits.is_empty() {
         fields[limits] = Value::Array(tx::amino::coins(&msg.limits)?);
     }
     Ok(json!({"type":kind,"value":fields}))
@@ -77,8 +112,7 @@ pub(super) fn apply(
     changes: &mut Changes,
     touched: &mut swaps::Activity,
 ) -> Result<Vec<u8>> {
-    let action = action(message)?;
-    let msg: PoolMessage = decode(&message.value)?;
+    let (action, msg) = parse(message)?;
     ensure!(msg.sender == tx.sender, "GAMM signer mismatch");
     let mut staged = Changes::default();
     let settled = settle_liquidity(
@@ -91,7 +125,7 @@ pub(super) fn apply(
     )?;
     let account = balances::address(settled.pool.address())?;
     let (from, to) = match action {
-        LiquidityChange::Join => (&tx.address, &account),
+        LiquidityChange::Join | LiquidityChange::JoinExactIn => (&tx.address, &account),
         LiquidityChange::Exit => (&account, &tx.address),
     };
     for coin in &settled.coins {
@@ -106,19 +140,36 @@ pub(super) fn apply(
             "gamm",
             &coin.denom,
             &value,
-            action == LiquidityChange::Join,
+            action != LiquidityChange::Exit,
         )?;
     }
     let denom = format!("gamm/pool/{}", msg.pool);
     let issuer = balances::module("gamm");
     let shares = &settled.shares;
     let response = match action {
-        LiquidityChange::Join => {
+        LiquidityChange::Join | LiquidityChange::JoinExactIn => {
             balances::mint(store, &mut staged, &issuer, &denom, shares)?;
             balances::transfer(store, &mut staged, &issuer, &tx.address, &denom, shares)?;
+            let inputs = if action == LiquidityChange::JoinExactIn {
+                // StoreJoinExitPoolSwaps follows the pool's sorted asset order.
+                let input = &settled.coins[0].denom;
+                for output in settled.pool.denoms() {
+                    if output != input {
+                        touched.swaps.push(protocol::Swap {
+                            pool: msg.pool,
+                            input: input.clone(),
+                            output: output.to_owned(),
+                        });
+                    }
+                }
+                // MsgJoinSwapExternAmountInResponse contains only field 1.
+                Vec::new()
+            } else {
+                settled.coins
+            };
             Joined {
                 shares: shares.marshal(),
-                inputs: settled.coins,
+                inputs,
             }
             .encode_to_vec()
         }
