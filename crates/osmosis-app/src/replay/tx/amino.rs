@@ -141,6 +141,7 @@ pub(super) fn sign_bytes(
             delegate::DELEGATE | delegate::REDELEGATE | delegate::UNDELEGATE | delegate::CANCEL => {
                 delegate::legacy(entry)?
             }
+            crate::replay::lockup::LOCK => crate::replay::lockup::legacy(&entry.value)?,
             crate::replay::gamm::JOIN | crate::replay::gamm::EXIT => {
                 crate::replay::gamm::legacy(entry)?
             }
