@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -659,12 +660,13 @@ func (b evidenceBlock) Address() []byte             { return b.item.Validator.Ad
 func (b evidenceBlock) Power() int64                { return b.item.Validator.Power }
 
 type evidenceCase struct {
-	History []string
-	Name    string
-	Initial records
-	Items   []string
-	Begin   records
-	Final   records
+	RemovedDestination bool `json:",omitempty"`
+	History            []string
+	Name               string
+	Initial            records
+	Items              []string
+	Begin              records
+	Final              records
 }
 
 func misbehavior(ctx sdk.Context, keys map[string]*store.KVStoreKey, cdc codec.Codec, k *keeper.Keeper, sk slashkeeper.Keeper) {
@@ -687,7 +689,7 @@ func misbehavior(ctx sdk.Context, keys map[string]*store.KVStoreKey, cdc codec.C
 		Cases  []evidenceCase
 	}{Parent: snapshot(ctx, keys)}
 	now := ctx.BlockTime().Add(12 * time.Second)
-	for _, name := range []string{"duplicate_vote", "light_client", "tombstone", "repeat", "ignored", "time_boundary", "block_boundary", "expired", "unbonded", "jailed", "unbonding", "zero", "withdrawal", "early_withdrawal", "outgoing", "outgoing_withdrawal", "bonded_destination", "multiple"} {
+	for _, name := range []string{"duplicate_vote", "light_client", "tombstone", "repeat", "ignored", "time_boundary", "block_boundary", "expired", "unbonded", "jailed", "unbonding", "zero", "withdrawal", "early_withdrawal", "outgoing", "outgoing_withdrawal", "bonded_destination", "multiple", "removed_destination"} {
 		branch, _ := ctx.CacheContext()
 		branch = branch.WithBlockHeight(45).WithBlockTime(ctx.BlockTime().Add(3 * time.Second))
 		item := abci.Misbehavior{Type: abci.MisbehaviorType_DUPLICATE_VOTE, Height: 44, Time: now.Add(-10 * time.Second), Validator: abci.Validator{Address: cons(11), Power: 6}, TotalVotingPower: 6}
@@ -718,7 +720,7 @@ func misbehavior(ctx sdk.Context, keys map[string]*store.KVStoreKey, cdc codec.C
 			p := params
 			p.SlashFractionDoubleSign = math.LegacyZeroDec()
 			must(sk.SetParams(branch, p))
-		case "withdrawal", "early_withdrawal", "outgoing", "outgoing_withdrawal", "bonded_destination", "multiple":
+		case "withdrawal", "early_withdrawal", "outgoing", "outgoing_withdrawal", "bonded_destination", "multiple", "removed_destination":
 			if name == "early_withdrawal" {
 				item.Height = 47
 			}
@@ -737,6 +739,20 @@ func misbehavior(ctx sdk.Context, keys map[string]*store.KVStoreKey, cdc codec.C
 			if name != "withdrawal" && name != "early_withdrawal" {
 				_, err = k.BeginRedelegation(branch, owner, src, dst, math.LegacyNewDec(1000021))
 				must(err)
+			}
+			if name == "removed_destination" {
+				// A full slash consumes the last delegated shares at the
+				// unbonded destination after it withdraws its self-delegation.
+				p := params
+				p.SlashFractionDoubleSign = math.LegacyOneDec()
+				must(sk.SetParams(branch, p))
+				_, _, err = k.Undelegate(branch, sdk.AccAddress(dst), dst, math.LegacyNewDec(1010000))
+				must(err)
+				v, err := k.GetValidator(branch, dst)
+				must(err)
+				if !v.IsUnbonded() || !v.Jailed || !v.DelegatorShares.Equal(math.LegacyNewDec(1000021)) {
+					panic("unexpected pre-slash delegation")
+				}
 			}
 			if name == "outgoing_withdrawal" || name == "multiple" {
 				_, _, err = k.Undelegate(branch, owner, dst, math.LegacyNewDec(200000))
@@ -759,7 +775,23 @@ func misbehavior(ctx sdk.Context, keys map[string]*store.KVStoreKey, cdc codec.C
 			must(err)
 			tc.Items = append(tc.Items, hex.EncodeToString(body))
 			ev := evidencekeeper.NewKeeper(cdc, runtime.NewKVStoreService(keys["evidence"]), k, sk, addr.NewBech32Codec("osmo"), evidenceBlock{item: m})
-			must(ev.BeginBlocker(branch))
+			err = ev.BeginBlocker(branch)
+			if name == "removed_destination" {
+				// SlashRedelegation reads the destination *after* Unbond.
+				// Removal succeeds, then the lookup stops BeginBlock.
+				_, lookup := k.GetValidator(branch, dst)
+				if !errors.Is(err, staking.ErrNoValidatorFound) || !errors.Is(lookup, staking.ErrNoValidatorFound) {
+					panic(fmt.Sprintf("post-unbond lookup: keeper %v, state %v", err, lookup))
+				}
+				tc.RemovedDestination = true
+				continue
+			}
+			must(err)
+		}
+		if tc.RemovedDestination {
+			tc.Begin, tc.History, tc.Final = records{}, []string{}, records{}
+			result.Cases = append(result.Cases, tc)
+			continue
 		}
 		tc.Begin = changes(before, snapshot(branch, keys))
 		tc.History = trackedValidators(branch, k)

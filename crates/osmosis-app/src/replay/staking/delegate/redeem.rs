@@ -160,6 +160,8 @@ pub(in crate::replay::staking) fn slash_destination(
         sender,
         Redemption::Slash(requested),
     )?;
+    // v33 SlashRedelegation reads the destination after Unbond. Removing
+    // an unbonded validator's last shares makes this lookup fail in Go.
     let key = address_key(keys::VALIDATORS, &field);
     let validator: Validator = decode(
         &changes
