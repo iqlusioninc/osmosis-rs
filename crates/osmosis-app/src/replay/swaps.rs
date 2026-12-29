@@ -857,13 +857,35 @@ pub(super) fn update_volume(
         price.checked_mul_int(volume_in)?.truncate_int()
     };
     let key = format!("\x03|{id}|").into_bytes();
-    let mut volume: Volume = decode(&read(store, "poolmanager", &key)?)?;
-    let current = volume
+    // The first trade may create a counter. In particular, Go stores an
+    // empty TrackedVolume if the first input is worth less than one uosmo.
+    let mut volume: Volume = store
+        .get("poolmanager", &key)?
+        .as_deref()
+        .map(decode)
+        .transpose()?
+        .unwrap_or_default();
+    ensure!(
+        volume.coins.windows(2).all(|p| p[0].denom < p[1].denom),
+        "expected sorted, unique volume denominations"
+    );
+    match volume
         .coins
-        .iter_mut()
-        .find(|c| c.denom == "uosmo")
-        .context("missing OSMO volume")?;
-    current.amount = amount(&current.amount)?.checked_add(&generated)?.marshal();
+        .binary_search_by(|c| c.denom.as_str().cmp("uosmo"))
+    {
+        Ok(index) => {
+            let current = &mut volume.coins[index].amount;
+            *current = amount(current)?.checked_add(&generated)?.marshal();
+        }
+        Err(index) if generated.is_positive() => volume.coins.insert(
+            index,
+            Coin {
+                denom: "uosmo".into(),
+                amount: generated.marshal(),
+            },
+        ),
+        Err(_) => {}
+    }
     changes.set("poolmanager", key, volume.encode_to_vec());
     Ok(())
 }
@@ -871,6 +893,60 @@ pub(super) fn update_volume(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_volume_can_be_empty_before_a_later_trade() -> Result<()> {
+        struct Fresh;
+        impl Store for Fresh {
+            fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+        }
+        let key = b"\x03|780|";
+        let mut changes = Changes::default();
+        for (added, total) in [(0, 0), (4, 4), (7, 11)] {
+            let mut delta = Changes::default();
+            update_volume(
+                &changes.overlay(&Fresh),
+                &mut delta,
+                780,
+                None,
+                "uosmo",
+                &Int::from_u64(added),
+            )?;
+            changes.extend(delta);
+            let raw = read(&changes.overlay(&Fresh), "poolmanager", key)?;
+            if total == 0 {
+                assert!(raw.is_empty());
+            } else {
+                let volume: Volume = decode(&raw)?;
+                assert_eq!(volume.coins.len(), 1);
+                assert_eq!(volume.coins[0].denom, "uosmo");
+                assert_eq!(volume.coins[0].amount, total.to_string().as_bytes());
+            }
+        }
+        let mut direct = Changes::default();
+        update_volume(&Fresh, &mut direct, 780, None, "uosmo", &Int::from_u64(11))?;
+        assert_eq!(
+            direct.get(&Fresh, "poolmanager", key)?,
+            changes.get(&Fresh, "poolmanager", key)?
+        );
+        direct.set("poolmanager", key.to_vec(), vec![255]);
+        let mut staged = Changes::default();
+        assert!(
+            update_volume(
+                &direct.overlay(&Fresh),
+                &mut staged,
+                780,
+                None,
+                "uosmo",
+                &Int::from_u64(1)
+            )
+            .is_err()
+        );
+        assert_eq!(staged.iter().count(), 0);
+        Ok(())
+    }
 
     fn hop(id: u64, output: &str) -> Route {
         Route {
