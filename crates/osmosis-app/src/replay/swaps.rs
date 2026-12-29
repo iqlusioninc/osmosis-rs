@@ -1,6 +1,9 @@
 //! Native swap settlement. The quote walks from the specified end of
 //! each path. Transfers and price updates always run in trading order.
 
+mod limits;
+pub(super) use limits::{Execution, MaximumInput};
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -237,7 +240,7 @@ impl Split {
         let limit = amount(&self.limit)?;
         match kind {
             Kind::ExactIn => ensure!(total >= &limit, minimum),
-            Kind::ExactOut => ensure!(total <= &limit, "maximum input exceeded"),
+            Kind::ExactOut => MaximumInput::Router.check(total, &limit)?,
         }
         Ok(())
     }
@@ -372,7 +375,7 @@ impl ContractOutput<'_> {
             total = total.checked_add(&gross)?;
         }
         ensure!(total.is_positive(), "nonpositive total swap input");
-        ensure!(total <= self.maximum, "maximum input exceeded after fees");
+        MaximumInput::Router.check(&total, &self.maximum)?;
         Ok(Some(total))
     }
 }
@@ -581,6 +584,11 @@ impl Trade {
         let mut total = Int::zero();
         let mut activity = Activity::default();
         let mut minimum = MinimumOutput::Split;
+        let maximum = if kind == Kind::ExactOut && !self.split {
+            Some(amount(&trade.limit)?)
+        } else {
+            None
+        };
         for path in &trade.paths {
             let (mut input, hops) = path.trading_order(&trade.denom, kind)?;
             let mut fees = RouteFees::default();
@@ -650,7 +658,10 @@ impl Trade {
                     input,
                     hop,
                     &quote,
-                    kind,
+                    match kind {
+                        Kind::ExactIn => Execution::ExactIn,
+                        Kind::ExactOut => Execution::output(index, maximum.as_ref()),
+                    },
                 )
                 .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
                 fees.charge(input, &quote.input().fee)?;
@@ -658,6 +669,9 @@ impl Trade {
                 activity.record(input, hop, prices);
                 changes.extend(step);
                 input = &hop.token_out;
+            }
+            if let Some(limit) = &maximum {
+                MaximumInput::Router.check(&specified, limit)?;
             }
             fees.accrue(store, changes, input)?;
             total = total.checked_add(&specified)?;
@@ -708,15 +722,18 @@ pub(super) fn apply_hop(
     input: &str,
     hop: &Hop,
     quote: &Estimate,
-    kind: Kind,
+    execution: Execution<'_>,
 ) -> Result<Prices> {
     let sender = trader.account;
     let id = hop.pool_id;
     let output = hop.token_out.as_str();
     let net = &quote.input().net;
-    charge_taker_fee(store, changes, sender, input, &quote.input().fee)?;
+    if matches!(execution, Execution::ExactIn) {
+        charge_taker_fee(store, changes, sender, input, &quote.input().fee)?;
+    }
     let (module, address, prices) = match quote {
         Estimate::Balancer(_) | Estimate::Stableswap(_) => {
+            execution.check_pool(MaximumInput::Gamm, net)?;
             let pool = pools::update_gamm(store, changes, id, input, output, quote)?;
             let address = balances::address(pool.address())?;
             balances::transfer(store, changes, sender, &address, input, net)?;
@@ -741,13 +758,21 @@ pub(super) fn apply_hop(
         }
     };
     balances::transfer(store, changes, &address, sender, output, quote.output())?;
+    // The concentrated keeper applies swap state and bank transfers
+    // before its limit check. Do not mask an earlier transfer failure.
+    if matches!(quote, Estimate::Concentrated(_)) {
+        execution.check_pool(MaximumInput::Concentrated, net)?;
+    }
     update_liquidity(store, changes, module, input, net, true)?;
     update_liquidity(store, changes, module, output, quote.output(), false)?;
     // RouteExactAmountOut tracks volume on the pool input before the
     // router adds the taker fee. Exact input tracks the user payment.
-    let volume = match kind {
-        Kind::ExactIn => &quote.input().gross,
-        Kind::ExactOut => net,
+    let volume = match execution {
+        Execution::ExactIn => &quote.input().gross,
+        Execution::ExactOut(_) => {
+            charge_taker_fee(store, changes, sender, input, &quote.input().fee)?;
+            net
+        }
     };
     update_volume(store, changes, id, Some(&prices), input, volume)?;
     Ok(prices)
@@ -1054,6 +1079,37 @@ mod tests {
             })?,
             None
         );
+        Ok(())
+    }
+
+    #[test]
+    fn exact_output_excess_reverts_writes_only_for_a_proven_limit() -> Result<()> {
+        use super::super::{Delivery, tx::Authenticated};
+        let tx = Authenticated {
+            sender: String::new(),
+            address: Vec::new(),
+            messages: vec![Any {
+                type_url: SPLIT_OUT.into(),
+                value: Vec::new(),
+            }],
+            gas_wanted: 300_000,
+        };
+        let trade = Split {
+            limit: b"25".to_vec(),
+            ..Default::default()
+        };
+        let over = trade
+            .check_limit(Kind::ExactOut, &Int::from_u64(26), MinimumOutput::Split)
+            .err()
+            .context("expected an aggregate limit error")?;
+        let mut staged = Changes::default();
+        staged.set("bank", vec![1], vec![2]);
+        let rejected = Delivery::failed_direct_swap(&tx, staged, over)?;
+        assert_eq!(rejected.receipt.code, 1);
+        assert_eq!(rejected.receipt.gas_wanted, tx.gas_wanted);
+        assert!(rejected.receipt.data.is_empty());
+        assert_eq!(rejected.changes.iter().count(), 0);
+        assert!(Delivery::failed_swap(&tx, anyhow::anyhow!("maximum input exceeded")).is_err());
         Ok(())
     }
 

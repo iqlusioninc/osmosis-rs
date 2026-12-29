@@ -142,7 +142,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                         input,
                         hop,
                         quote,
-                        Kind::ExactOut,
+                        swaps::Execution::output(i, maximum),
                     )?;
                     self.touched.record(input, hop, prices);
                     self.changes.extend(writes);
@@ -163,7 +163,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             input = &hop.token_out;
         }
         if let Some(limit) = maximum {
-            ensure!(gross <= limit, "maximum input exceeded after fees");
+            swaps::MaximumInput::Router.check(gross, limit)?;
         }
         route.accrue(self.store, self.changes, input)?;
         Ok(Some(gross.clone()))

@@ -562,7 +562,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                         input,
                         hop,
                         &quote,
-                        Kind::ExactIn,
+                        swaps::Execution::ExactIn,
                     )?;
                     ensure!(
                         quote.output() >= limit,

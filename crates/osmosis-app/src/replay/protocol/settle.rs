@@ -10,7 +10,6 @@ use super::{STORE, Selection};
 use crate::bank;
 use crate::codec::{Coin, amount, decode};
 use crate::fees::Int;
-use crate::pools::Kind;
 use crate::replay::{read, swaps, twap::Prices};
 use prost::Message as _;
 
@@ -57,7 +56,7 @@ pub(super) fn execute(
             token,
             hop,
             quote,
-            Kind::ExactIn,
+            swaps::Execution::ExactIn,
         )
         .with_context(|| format!("executing protocol hop in pool {}", hop.pool_id))?;
         prices.insert(hop.pool_id, price);
