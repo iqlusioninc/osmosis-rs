@@ -3,8 +3,8 @@
 
 use anyhow::{Result, ensure};
 use celestia_proto::ibc::core::channel::v1::Packet;
+use cosmos_sdk_ibc::forward::forward_field;
 use osmosis_state::Store;
-use serde_json::Value;
 
 const MAINNET: &str = "osmosis-1";
 const WBTC: &str = "factory/osmo1z0qrq605sjgcqpylfl4aa6s90x738j7m58wyatt0tdzflg2ha26q67k743/wbtc";
@@ -36,8 +36,8 @@ pub(in crate::replay) fn receive(
     }
     // hasForwardMemo checks presence of a non-null JSON field, before
     // the forwarding middleware decodes or validates the route.
-    if let Ok(Value::Object(object)) = serde_json::from_str(memo)
-        && object.get("forward").is_some_and(|v| !v.is_null())
+    if let Ok(root) = cosmos_sdk_json::decode::parse(memo.as_bytes())
+        && forward_field(&root).is_some()
     {
         return Ok(Receive::ForwardDisabled);
     }
@@ -106,6 +106,32 @@ mod tests {
             source_channel: "channel-1".into(),
             ..Packet::default()
         }
+    }
+
+    #[test]
+    fn alias_decision_matches_the_forwarding_map() -> Result<()> {
+        let deep = format!(r#"{{"forward":{}1{}}}"#, "[".repeat(180), "]".repeat(180));
+        for (memo, disabled) in [
+            (r#"{"Forward":{}}"#, false),
+            (r#"{"forward":true,"forward":null}"#, false),
+            (r#"{"forward":null,"\u0066orward":false}"#, true),
+            (r#"{"forward":{},"other":1e400,"other":0}"#, false),
+            (r#"{"forward":{"next":[null]}}"#, true),
+            (r#"{"forward":1} null"#, false),
+            (deep.as_str(), true),
+        ] {
+            let original = format!("transfer/channel-1/{WBTC}");
+            let mut denom = original.clone();
+            let decision = receive(&Escrow(Some(0)), MAINNET, &returning(), &mut denom, memo)?;
+            if disabled {
+                assert_eq!(decision, Receive::ForwardDisabled, "{memo}");
+                assert_eq!(denom, original);
+            } else {
+                assert_eq!(decision, Receive::Deliver, "{memo}");
+                assert_eq!(denom, format!("transfer/channel-1/{ALL_BTC}"));
+            }
+        }
+        Ok(())
     }
 
     #[test]

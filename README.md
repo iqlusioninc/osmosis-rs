@@ -1299,8 +1299,10 @@ The empty reverse index values are checked against the balances.
 On osmosis-1, returning native WBTC vouchers are paid in allBTC after the
 WBTC total escrow reaches zero. The original packet still authenticates
 the receipt. A non-null forward instruction instead writes the alias
-keeper's code 2 acknowledgement before hooks and rate limiting. The signed
-state at 79,266,737 covers this path. Refunds for older native WBTC sends
+keeper's code 2 acknowledgement before hooks and rate limiting. The shared
+Go JSON decoder checks the last exact `forward` key after validating the
+entire memo as a map. The signed state at 79,266,737 covers this path.
+Refunds for older native WBTC sends
 use the converted denomination when the alias is active. Native WBTC
 sends are disabled on this network even before escrow conversion.
 
@@ -1364,14 +1366,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,289,001. The 7,822 transactions and block handlers produced
-464,655 writes across 34,000 consecutive blocks. Each commit matched the
+reached 79,290,001. The 8,064 transactions and block handlers produced
+477,241 writes across 35,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,289,001 all 39 reopened store roots matched proofs from a
+through 79,290,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`9889AB0116C018CC00960D5474B985D556A93345794AA2CFDEC1383F65FA8D0E`.
+`634608E445E40838E22020D5363F56B85CBB7B29F9F9B02E165D26092ECE3833`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
