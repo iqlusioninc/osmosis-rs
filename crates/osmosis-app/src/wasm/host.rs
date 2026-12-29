@@ -5,6 +5,7 @@ mod staking;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::cosmos::bank::v1beta1::QuerySupplyOfRequest;
+use cosmos_sdk_gas::{ChargeError, GasConfig, StoreCharge, TransactionGas};
 use cosmos_sdk_store::wasmd;
 use cosmos_sdk_wasmd::bank::{AllBalances, single_coin};
 use cosmwasm_std::{
@@ -18,6 +19,26 @@ const MAX_OPERATIONS: usize = 32_768;
 const MAX_HOST_BYTES: usize = 32 << 20;
 const MAX_CURSORS: usize = 1024;
 
+// The storage charge alone can exceed the transaction budget. Keep
+// this separate from VM traps, missing proofs and local replay limits.
+#[derive(Debug)]
+pub(crate) struct StorageOutOfGas;
+
+impl std::fmt::Display for StorageOutOfGas {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SDK gas exhausted in contract storage")
+    }
+}
+impl std::error::Error for StorageOutOfGas {}
+
+fn charge_storage(gas: &mut TransactionGas, charge: StoreCharge) -> Result<()> {
+    match gas.consume_store(charge) {
+        Ok(()) => Ok(()),
+        Err(ChargeError::OutOfGas { .. }) => Err(StorageOutOfGas.into()),
+        Err(ChargeError::Overflow) => bail!("contract storage charge overflow"),
+    }
+}
+
 struct Cursor {
     start: Vec<u8>,
     end: Vec<u8>,
@@ -27,6 +48,7 @@ struct Cursor {
 type SmartQuery<'a> = dyn FnMut(&dyn OrderedStore, &str, &[u8]) -> Result<Vec<u8>> + 'a;
 
 pub(super) struct Host<'a> {
+    pub(super) storage_meter: Option<TransactionGas>,
     pub(super) height: Option<u64>,
     pub(super) time: Option<cosmwasm_std::Timestamp>,
     pub(super) smart: Option<&'a mut SmartQuery<'a>>,
@@ -45,6 +67,7 @@ impl<'a> Host<'a> {
     pub(super) fn new(base: &'a dyn OrderedStore, contract: &[u8], writable: bool) -> Self {
         Self {
             base,
+            storage_meter: None,
             height: None,
             time: None,
             smart: None,
@@ -87,7 +110,13 @@ impl<'a> Host<'a> {
     }
 
     pub(super) fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        let value = self.changes.get(self.base, wasmd::STORE, &self.key(key))?;
+        let full = self.key(key);
+        let lookup = || self.changes.get(self.base, wasmd::STORE, &full);
+        let value = if let Some(gas) = &mut self.storage_meter {
+            GasConfig::kv().read(full.len(), lookup, |op| charge_storage(gas, op))?
+        } else {
+            lookup()?
+        };
         self.charge(value.as_ref().map_or(0, Vec::len))?;
         Ok(value)
     }
@@ -96,6 +125,13 @@ impl<'a> Host<'a> {
         ensure!(self.writable, "write during a read-only contract query");
         ensure!(!key.is_empty(), "empty contract key");
         let full = self.key(key);
+        if let Some(gas) = &mut self.storage_meter {
+            let kv = GasConfig::kv();
+            match &value {
+                Some(bytes) => kv.write(full.len(), bytes.len(), |op| charge_storage(gas, op))?,
+                None => charge_storage(gas, kv.delete())?,
+            }
+        }
         match value {
             Some(bytes) => self.changes.set(wasmd::STORE, full, bytes),
             None => self.changes.remove(wasmd::STORE, full),

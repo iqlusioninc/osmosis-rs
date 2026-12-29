@@ -23,6 +23,7 @@ use wasmer::{Engine, Module};
 use crate::bank::address;
 use bridge::{Api, Bridge, Finished, Request};
 use host::Host;
+pub(crate) use host::StorageOutOfGas;
 
 const MAX_CODE_BYTES: usize = 8 << 20;
 const MEMORY_LIMIT: Size = Size::mebi(32);
@@ -97,7 +98,7 @@ fn run<T: Send>(
     call: impl FnOnce(&mut ContractInstance) -> Result<T> + Send,
 ) -> Result<T> {
     let (send, receive) = channel();
-    let result = thread::scope(|scope| -> Result<T> {
+    thread::scope(|scope| -> Result<T> {
         let worker = thread::Builder::new()
             .name("osmosis-wasm".into())
             .stack_size(8 << 20)
@@ -125,11 +126,7 @@ fn run<T: Send>(
         worker
             .join()
             .map_err(|_| anyhow!("contract VM worker panicked"))?
-    });
-    if let Some(error) = host.failed.take() {
-        return Err(error);
-    }
-    result
+    })
 }
 
 fn query_at(

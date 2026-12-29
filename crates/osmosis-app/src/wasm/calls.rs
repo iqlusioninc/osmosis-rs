@@ -19,6 +19,7 @@ use osmosis_state::{Changes, OrderedStore};
 use wasmer::{Engine, Module};
 
 use super::{ContractInstance, Host, MAX_QUERY_BYTES, address, checksum, run};
+use cosmos_sdk_gas::TransactionGas;
 
 // Each nested query suspends a VM and its worker until the answer
 // arrives. Limit live instances independently of the cumulative budget.
@@ -155,6 +156,11 @@ pub(crate) struct Runtime<'a> {
     host_bytes: Rc<Cell<usize>>,
 }
 
+enum Access {
+    Query(usize),
+    Write(Option<TransactionGas>),
+}
+
 impl<'a> Runtime<'a> {
     pub(crate) fn new(dir: &'a Path, header: &Header) -> Result<Self> {
         Ok(Self::at_block(
@@ -191,9 +197,8 @@ impl<'a> Runtime<'a> {
         &mut self,
         store: &dyn OrderedStore,
         contract: &str,
-        writable: bool,
+        access: Access,
         index: Option<u32>,
-        depth: usize,
         call: impl FnOnce(&mut ContractInstance) -> Result<T> + Send,
     ) -> Result<(Changes, T)> {
         let limit = self.budget.reserve(index)?;
@@ -203,7 +208,12 @@ impl<'a> Runtime<'a> {
             .code
             .get_or_load(digest, || self.budget.compile(self.dir, digest))?
             .context("all compiled modules are in use")?;
+        let (writable, depth, meter) = match access {
+            Access::Query(depth) => (false, depth, None),
+            Access::Write(meter) => (true, 0, meter),
+        };
         let mut host = Host::new(store, &addr, writable);
+        host.storage_meter = meter;
         host.time = Some(self.block.time);
         host.height = Some(self.block.height);
         host.shared_bytes = Some(Rc::clone(&self.host_bytes));
@@ -215,15 +225,22 @@ impl<'a> Runtime<'a> {
         // A VM error stops replay. A contract-level rejection is still a
         // completed call and must pay for the work it actually performed.
         let (result, left) = run(&mut host, compiled.as_ref().clone(), limit, |instance| {
-            let result = call(instance)?;
+            let result = call(instance);
             Ok((result, instance.get_gas_left()))
         })
         .with_context(|| format!("calling {contract}"))?;
         // The call and all nested queries have released this module.
         drop(compiled);
         let changes = host.changes;
+        let failed = host.failed;
         self.budget.refund(limit, left)?;
-        Ok((changes, result))
+        if let Some(error) = failed {
+            return Err(error).with_context(|| format!("calling {contract}"));
+        }
+        Ok((
+            changes,
+            result.with_context(|| format!("calling {contract}"))?,
+        ))
     }
 
     // EndBlock has no transaction counter.
@@ -250,20 +267,18 @@ impl<'a> Runtime<'a> {
             "invalid contract query size"
         );
         let env = self.env(contract, index);
-        let (_, response) =
-            self.invoke(
-                store,
-                contract,
-                false,
-                index,
-                depth,
-                |instance| match call_query(instance, &env, msg)
-                    .map_err(|e| anyhow!("VM query: {e}"))?
-                {
-                    ContractResult::Ok(data) => Ok(data.to_vec()),
-                    ContractResult::Err(msg) => bail!("contract query failed: {msg}"),
-                },
-            )?;
+        let (_, response) = self.invoke(
+            store,
+            contract,
+            Access::Query(depth),
+            index,
+            |instance| match call_query(instance, &env, msg)
+                .map_err(|e| anyhow!("VM query: {e}"))?
+            {
+                ContractResult::Ok(data) => Ok(data.to_vec()),
+                ContractResult::Err(msg) => bail!("contract query failed: {msg}"),
+            },
+        )?;
         Ok(response)
     }
 
@@ -291,18 +306,48 @@ impl<'a> Runtime<'a> {
         info: Option<MessageInfo>,
         msg: &[u8],
     ) -> Result<(Changes, ContractResult<Response>)> {
+        self.dispatch_inner(store, index, contract, info, msg, None)
+    }
+
+    pub(crate) fn rate_limit(
+        &mut self,
+        store: &impl OrderedStore,
+        index: u32,
+        contract: &str,
+        msg: &[u8],
+        gas: Option<TransactionGas>,
+    ) -> Result<(Changes, Response)> {
+        let (writes, result) = self.dispatch_inner(store, index, contract, None, msg, gas)?;
+        Ok((writes, ContractRejection::response("execution", result)?))
+    }
+
+    fn dispatch_inner(
+        &mut self,
+        store: &impl OrderedStore,
+        index: u32,
+        contract: &str,
+        info: Option<MessageInfo>,
+        msg: &[u8],
+        gas: Option<TransactionGas>,
+    ) -> Result<(Changes, ContractResult<Response>)> {
         ensure!(
             (1..=128 * 1024).contains(&msg.len()),
             "invalid contract message length"
         );
         let env = self.env(contract, Some(index));
-        self.invoke(store, contract, true, Some(index), 0, |instance| {
-            match info {
-                Some(info) => call_execute(instance, &env, &info, msg),
-                None => call_sudo(instance, &env, msg),
-            }
-            .map_err(|e| anyhow!("contract VM: {e}"))
-        })
+        self.invoke(
+            store,
+            contract,
+            Access::Write(gas),
+            Some(index),
+            |instance| {
+                match info {
+                    Some(info) => call_execute(instance, &env, &info, msg),
+                    None => call_sudo(instance, &env, msg),
+                }
+                .map_err(|e| anyhow!("contract VM: {e}"))
+            },
+        )
     }
 
     /// Deliver a successful submessage result to the contract that issued
@@ -316,9 +361,15 @@ impl<'a> Runtime<'a> {
     ) -> Result<(Changes, Response)> {
         ensure!(msg.payload.len() <= 128 * 1024, "reply payload too large");
         let env = self.env(contract, Some(index));
-        let (changes, result) = self.invoke(store, contract, true, Some(index), 0, |instance| {
-            cosmwasm_vm::call_reply(instance, &env, msg).map_err(|e| anyhow!("VM reply: {e}"))
-        })?;
+        let (changes, result) = self.invoke(
+            store,
+            contract,
+            Access::Write(None),
+            Some(index),
+            |instance| {
+                cosmwasm_vm::call_reply(instance, &env, msg).map_err(|e| anyhow!("VM reply: {e}"))
+            },
+        )?;
         Ok((changes, ContractRejection::response("reply", result)?))
     }
 }

@@ -737,3 +737,38 @@ fn single_delegation_matches_wasmd_and_go_rewards() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn contract_storage_counts_prefixed_keys_and_stops_at_the_first_overrun() -> Result<()> {
+    use cosmos_sdk_gas::TransactionGas;
+    let state = State::default();
+    let addr = [7u8; 32];
+    let mut host = Host::new(&state, &addr, true);
+    // Read a missing key and write it once. Both operations include
+    // the store prefix and contract address, including on a cached read.
+    let cost = 1_000 + 3 * 34 + 2_000 + 30 * (34 + 5);
+    host.storage_meter = Some(TransactionGas::new(cost));
+    assert!(host.get(b"k")?.is_none());
+    host.set(b"k", Some(b"value".to_vec()))?;
+    assert_eq!(
+        host.storage_meter.as_ref().context("meter")?.consumed(),
+        cost
+    );
+    assert!(
+        host.get(b"k")
+            .err()
+            .context("expected read failure")?
+            .is::<StorageOutOfGas>()
+    );
+
+    let mut host = Host::new(&state, &addr, true);
+    host.storage_meter = Some(TransactionGas::new(2_000 + 30 * 34));
+    assert!(
+        host.set(b"k", Some(vec![1]))
+            .err()
+            .context("expected write failure")?
+            .is::<StorageOutOfGas>()
+    );
+    assert_eq!(host.changes.iter().count(), 0);
+    Ok(())
+}
