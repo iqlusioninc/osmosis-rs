@@ -63,6 +63,7 @@ def capture(parent, anchor, client, trusted, new, oldest, signer_hex, number):
         ("staking", history(height - 10_000)),
     }
     inputs = {("staking", history(parent)), ("staking", b"\x51")}
+    inputs.add(("ibc", b"clientParams"))
     outputs = {("staking", history(height)), ("distribution", b"\x01"), ("wasm", b"\x08")}
     prefix = f"clients/07-tendermint-{client}/".encode()
     for suffix in (b"clientState", consensus(new), consensus(oldest)):

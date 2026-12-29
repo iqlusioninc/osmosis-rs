@@ -196,15 +196,34 @@ pub(in crate::replay) fn receive(
     )?;
     // v8 verifies the commitment before checking the receipt. A second
     // relayer gets NOOP and cannot trigger transfer or hooks again.
-    if let Some(value) = store.get(STORE, &receipt)? {
-        ensure!(value == [1], "invalid packet receipt");
-        return Ok(None);
-    }
+    use cosmos_sdk_ibc::replay::{self, Action, Order, ReceiveError};
+    let action = replay::check_packet(PORT, channel, packet.sequence, Order::Unordered, |key| {
+        let raw = store.get(STORE, key)?;
+        if key == receipt
+            && let Some(value) = &raw
+        {
+            ensure!(value.as_slice() == [1], "invalid packet receipt");
+        }
+        Ok(raw)
+    })
+    .map_err(|error| match error {
+        ReceiveError::Read(e) => e,
+        ReceiveError::PreviousUpgrade => anyhow::anyhow!("packet from previous channel upgrade"),
+        ReceiveError::TruncatedSequence => anyhow::anyhow!("truncated receive start sequence"),
+        ReceiveError::MissingSequence | ReceiveError::OutOfOrder { .. } => {
+            anyhow::anyhow!("ordered receive on unordered channel")
+        }
+    })?;
+    let (key, value) = match action {
+        Action::Duplicate => return Ok(None),
+        Action::Write { key, value } => (key, value),
+        Action::Untracked => anyhow::bail!("missing channel order"),
+    };
     ensure!(
         store.get(STORE, &ack)?.is_none(),
         "packet already acknowledged"
     );
-    changes.set(STORE, receipt, vec![1]);
+    changes.set(STORE, key, value);
     Ok(Some(packet))
 }
 

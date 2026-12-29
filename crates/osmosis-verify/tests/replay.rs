@@ -600,7 +600,7 @@ fn authenticate_the_return_transfer_fixture_on_both_sides_of_the_block() -> Resu
     let fixture: std::collections::BTreeMap<String, Vec<Record>> = serde_json::from_str(
         include_str!("../../osmosis-app/tests/fixtures/return-79255111.json"),
     )?;
-    for (label, header, count) in [("parent", &block, 25), ("expected", &next, 8)] {
+    for (label, header, count) in [("parent", &block, 26), ("expected", &next, 8)] {
         let state = State::new(&rpc, header);
         let entries = fixture.get(label).context("missing transfer records")?;
         assert_eq!(entries.len(), count);

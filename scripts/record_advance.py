@@ -13,6 +13,7 @@ HASH = "9937ADFF62B12BE64636D1BBD5695B0B4DFE7F05C70CBD932450D8CFA8C1A087"
 def main():
     record.HEIGHT, record.HASH = HEIGHT, HASH
     record.record_chain(count=2)
+    record.query("ibc", b"clientParams")
     prefix = b"clients/07-tendermint-1549/"
     trusted = "5-31904920"
     latest = "5-31904924"

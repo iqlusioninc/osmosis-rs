@@ -28,6 +28,7 @@ def main():
             record.query("bank", bytes((2, len(owner))) + owner + DENOM, height)
     # Two different relayers deliver the same header. Each delivery
     # prunes one expired consensus state, including the duplicate.
+    record.query("ibc", b"clientParams")
     prefix = b"clients/07-tendermint-3/"
     old = ("1-29335659", "1-29335661")
     latest = "1-30821356"

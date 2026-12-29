@@ -272,6 +272,7 @@ pub(super) fn active_client(store: &impl Store, now: Time, id: &str) -> Result<(
     let state: Any = decode(&read(store, STORE, &host::full_client_state_key(id))?)?;
     ensure!(state.type_url == CLIENT, "unexpected IBC client type");
     let client: Client = decode(&state.value)?;
+    super::authorize_tendermint(store)?;
     ensure!(wire_height(&client.frozen).is_zero(), "frozen IBC client");
     ensure!(client.latest.revision_height > 0, "zero client height");
     let state = Consensus::load(
