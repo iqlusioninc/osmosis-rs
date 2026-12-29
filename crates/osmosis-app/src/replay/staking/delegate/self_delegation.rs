@@ -1,0 +1,121 @@
+//! Modeled same-height operator stake. The SDK suite also checks the
+//! minimum boundary against the Go keeper on all supported releases.
+use super::*;
+use bech32::{ToBase32 as _, Variant};
+use celestia_proto::cosmos::distribution::v1beta1::{
+    DelegatorStartingInfo, FeePool, ValidatorCurrentRewards, ValidatorHistoricalRewards,
+    ValidatorOutstandingRewards,
+};
+use cosmos_sdk_store::distribution as rewards;
+
+struct Unexpected;
+
+impl Store for Unexpected {
+    fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        anyhow::bail!("unexpected read {store}/{}", hex::encode(key))
+    }
+}
+
+impl OrderedStore for Unexpected {
+    fn neighbors(&self, store: &str, key: &[u8]) -> Result<osmosis_state::Neighbors> {
+        anyhow::bail!("unexpected seek {store}/{}", hex::encode(key))
+    }
+}
+
+const DIST: &str = "distribution";
+
+fn setup(operator: &str, tx: &tx::Authenticated) -> Result<Changes> {
+    let field = length_prefixed(&tx.address)?;
+    let mut input = Changes::default();
+    input.set(DIST, vec![0], FeePool::default().encode_to_vec());
+    let validator = Validator {
+        operator_address: operator.to_owned(),
+        tokens: "10".into(),
+        delegator_shares: LegacyDec::new(10).as_scaled().to_string(),
+        status: BondStatus::Bonded as i32,
+        min_self_delegation: "3".into(),
+        ..Default::default()
+    };
+    let delegation = Delegation {
+        validator_address: operator.to_owned(),
+        delegator_address: tx.sender.clone(),
+        shares: LegacyDec::new(5).as_scaled().to_string(),
+    };
+    input.set(
+        STORE,
+        address_key(keys::VALIDATORS, &field),
+        validator.encode_to_vec(),
+    );
+    input.set(
+        STORE,
+        keys::delegation(&field, &field),
+        delegation.encode_to_vec(),
+    );
+    input.set(
+        DIST,
+        address_key(rewards::CURRENT_REWARDS, &field),
+        ValidatorCurrentRewards {
+            period: 2,
+            rewards: vec![],
+        }
+        .encode_to_vec(),
+    );
+    input.set(
+        DIST,
+        rewards::historical(&field, 1),
+        ValidatorHistoricalRewards {
+            reference_count: 2,
+            cumulative_reward_ratio: vec![],
+        }
+        .encode_to_vec(),
+    );
+    input.set(
+        DIST,
+        rewards::starting_info(&field, &field),
+        DelegatorStartingInfo {
+            previous_period: 1,
+            height: 10,
+            stake: delegation.shares,
+        }
+        .encode_to_vec(),
+    );
+    input.set(
+        DIST,
+        address_key(rewards::OUTSTANDING_REWARDS, &field),
+        ValidatorOutstandingRewards::default().encode_to_vec(),
+    );
+    Ok(input)
+}
+
+#[test]
+fn operator_can_redeem_to_the_minimum_but_not_silently_cross_it() -> Result<()> {
+    let address = vec![9; 20];
+    let op = bech32::encode("osmovaloper", address.to_base32(), Variant::Bech32)?;
+    let tx = tx::Authenticated {
+        sender: bech32::encode("osmo", address.to_base32(), Variant::Bech32)?,
+        address,
+        messages: Vec::new(),
+        gas_wanted: 0,
+    };
+    let input = setup(&op, &tx)?;
+    let base = input.overlay(&Unexpected);
+    let pos = Position::load(&base, (&tx).into(), &op)?;
+    let mut paid = Changes::default();
+    let payout = pos.redeem(&base, &mut paid, 10, &tx, &Int::from_u64(2))?;
+    assert_eq!(payout, Int::from_u64(2));
+    let state = paid.overlay(&base);
+    let pos = Position::load(&state, (&tx).into(), &op)?;
+    assert_eq!(pos.held, Some(LegacyDec::new(3)));
+    assert_eq!(pos.tokens, Int::from_u64(8));
+    assert_eq!(pos.supply, LegacyDec::new(8));
+    assert!(!pos.validator.jailed);
+
+    let mut unsupported = Changes::default();
+    let err = pos
+        .redeem(&state, &mut unsupported, 10, &tx, &Int::one())
+        .err()
+        .context("accepted a jail transition")?;
+    assert_eq!(err.to_string(), "validator jailing unsupported");
+    assert_eq!(unsupported.iter().count(), 0);
+    Ok(())
+}
