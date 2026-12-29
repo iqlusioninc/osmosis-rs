@@ -263,13 +263,7 @@ fn check_owners(store: &impl Store, channel: &str) -> Result<u64> {
 }
 
 pub(super) fn active_client(store: &impl Store, now: Time, id: &str) -> Result<(Client, i128)> {
-    let suffix = id
-        .strip_prefix("07-tendermint-")
-        .context("unsupported client")?;
-    ensure!(
-        suffix.parse::<u64>()?.to_string() == suffix,
-        "invalid client ID"
-    );
+    super::tendermint_id(id)?;
     let state: Any = decode(&read(store, STORE, &host::full_client_state_key(id))?)?;
     ensure!(state.type_url == CLIENT, "unexpected IBC client type");
     let client: Client = decode(&state.value)?;
