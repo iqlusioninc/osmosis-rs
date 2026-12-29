@@ -119,6 +119,27 @@ pub fn execute_with_contracts(
     execute_inner(store, block, previous, Some(dir))
 }
 
+fn check_block_txs(txs: &[ctypes::Tx]) -> Result<()> {
+    const MAX_TRANSACTIONS: usize = 128;
+    // Keep the previous 64 x 128 KiB ceiling for transaction bytes.
+    const MAX_BLOCK_TX_BYTES: usize = 8 * 1024 * 1024;
+    ensure!(
+        txs.len() <= MAX_TRANSACTIONS,
+        "block exceeds the replay transaction limit"
+    );
+    let mut remaining = MAX_BLOCK_TX_BYTES;
+    for tx in txs {
+        ensure!(
+            tx.0.len() <= tx::MAX_TX_BYTES,
+            "oversized replay transaction"
+        );
+        remaining = remaining
+            .checked_sub(tx.0.len())
+            .context("block exceeds the replay transaction byte limit")?;
+    }
+    Ok(())
+}
+
 fn execute_inner(
     store: &impl OrderedStore,
     block: &Block,
@@ -129,10 +150,7 @@ fn execute_inner(
     ensure!(dir.is_none(), "contract execution requires wasm support");
     ensure!(block.header.chain_id == "osmosis-1", "expected osmosis-1");
     ensure!(block.header.height > 1, "cannot replay genesis");
-    ensure!(
-        block.data.txs.len() <= 64,
-        "block exceeds the replay transaction limit"
-    );
+    check_block_txs(&block.data.txs)?;
     ensure!(
         block.evidence.evidence.is_empty(),
         "evidence handling unsupported"
@@ -647,6 +665,25 @@ struct Responses {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_transaction_count_is_independent_of_byte_budgets() -> Result<()> {
+        const KIB: usize = 1024;
+        let mut small = vec![ctypes::Tx(vec![1; 1400]); 128];
+        check_block_txs(&[])?;
+        check_block_txs(&small[..67])?;
+        check_block_txs(&small)?;
+        small.push(ctypes::Tx(vec![1]));
+        assert!(check_block_txs(&small).is_err());
+
+        let mut full = vec![ctypes::Tx(vec![1; 128 * KIB]); 64];
+        check_block_txs(&full)?;
+        full.push(ctypes::Tx(vec![1]));
+        assert!(check_block_txs(&full).is_err());
+        full[0].0.push(1);
+        assert!(check_block_txs(&full[..1]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn absent_delegation_reverts_messages_and_keeps_the_signed_ante() -> Result<()> {

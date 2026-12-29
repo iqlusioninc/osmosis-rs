@@ -539,8 +539,8 @@ The examples at 79,256,286 and 79,257,799 check the escrow transfers and
 responses against signed headers. The latter includes a third-party swap
 followed by three transactions from the bidder.
 
-Replay supports empty blocks and up to 64
-single-signer transactions of at most 128 KiB each. Each transaction must
+Replay supports empty blocks and up to 128 single-signer transactions,
+with a limit of 128 KiB each and 8 MiB in total. Each transaction must
 use secp256k1 signing. The replay limit is eight ordered messages, or
 up to 32 if every message is a plain bank `MsgSend`. The signed batch
 at 79,268,405 pays six recipients in nine sends. Its test checks the
