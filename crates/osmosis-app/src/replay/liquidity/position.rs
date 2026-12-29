@@ -126,8 +126,7 @@ fn check_payout(state: &impl Store, denom: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_pool(store: &impl OrderedStore, position: &Position) -> Result<()> {
-    let pool = position.pool;
+fn check_hooks(store: &impl OrderedStore, pool: u64) -> Result<()> {
     let hooks = format!("\x14{pool}|");
     ensure!(
         !store
@@ -136,6 +135,12 @@ fn check_pool(store: &impl OrderedStore, position: &Position) -> Result<()> {
             .is_some_and(|row| row.key.starts_with(hooks.as_bytes())),
         "contract hooks on positions unsupported"
     );
+    Ok(())
+}
+
+fn check_pool(store: &impl OrderedStore, position: &Position) -> Result<()> {
+    let pool = position.pool;
+    check_hooks(store, pool)?;
     // Look past our own index if it is first. Removing the last position
     // would also require uninitializing the pool.
     let mut seek = [&[9][..], &pool.to_be_bytes()].concat();
@@ -250,7 +255,7 @@ impl Deposit<'_> {
         owner: &[u8],
         (pool_key, mut pool): (Vec<u8>, Concentrated),
         remaining: &LegacyDec,
-    ) -> Result<()> {
+    ) -> Result<Concentrated> {
         let address = balances::address(&pool.address)?;
         for (denom, paid) in [&pool.token0, &pool.token1].into_iter().zip(self.paid) {
             if paid.is_zero() {
@@ -276,7 +281,7 @@ impl Deposit<'_> {
         if self.full {
             add_full_range(store, changes, self.position.pool, &fresh)?;
         }
-        Ok(())
+        Ok(pool)
     }
 }
 

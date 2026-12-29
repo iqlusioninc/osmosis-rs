@@ -38,16 +38,21 @@ fn tick_price(tick: i64) -> Result<BigUint> {
         * BigUint::from(10u8).pow(u32::try_from(exponent)?))
 }
 
+pub(super) fn sqrt_ceil(square: BigUint) -> BigUint {
+    let mut root = square.sqrt();
+    if &root * &root < square {
+        root += 1u8;
+    }
+    root
+}
+
 pub(super) fn tick_sqrt(tick: i64) -> Result<BigUint> {
     let mut square = tick_price(tick)?;
     // Preserve the original SDK decimal rounding in the launch range.
     if tick < MIN_TICK {
         square *= &*BIG;
     }
-    let mut root = square.sqrt();
-    if &root * &root < square {
-        root += 1u8;
-    }
+    let mut root = sqrt_ceil(square);
     if tick >= MIN_TICK {
         root *= &*DEC;
     }

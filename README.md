@@ -967,12 +967,22 @@ so it cannot collect its own forfeiture. The tests check both sides of
 the one-hour threshold, repeat claims and rollback. Refresh the proofs
 with `python3 scripts/record_incentives.py HTTPS_RPC_URL`.
 
-Replay opens positions in initialized pools with positive
-active liquidity. In block 79,259,426 the owner deposited 128,392,494
+Replay opens positions in initialized pools even when all existing
+positions are out of range. In block 79,259,426 the owner deposited 128,392,494
 uosmo and 6,950,000 units of alloyed allUSDC into pool 3499. Position
 15,546,102 created two new ticks. The fixture checks the signed result,
 five balances and all 23 concentrated liquidity writes, including growth
-at the new boundaries. Initializing empty pools still stops replay.
+at the new boundaries.
+
+When the tick and square root price are both zero, the first position
+sets the price from the two desired amounts. Replay rounds the tick
+down to spacing while preserving the square root price. The first
+deposit triggers the TWAP observation and checks both directions of
+the ProtoRev pair index against the new bank balances. In block
+79,290,263 the owner offered 220,000 uosmo to pool 2634 and paid
+219,985. The fixture checks five balances, 24 concentrated liquidity
+writes, two TWAP records and the signed result. The pair already
+pointed to this pool. Comparing against a contract pool stops replay.
 
 Outside a position's range the keeper uses only one token, even if the
 owner offers both. In block 79,271,691 position 15,546,120 in pool 1922
