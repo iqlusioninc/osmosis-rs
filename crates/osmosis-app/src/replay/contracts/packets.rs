@@ -339,22 +339,42 @@ enum Acknowledgement {
     Error(String),
 }
 
-// Successful applications may return arbitrary nonempty data, including
-// an acknowledgement wrapped by a remote Wasm hook. The callback receives
-// the complete JSON acknowledgement whose bytes were proven by the relay.
-fn success_ack(bytes: &[u8]) -> Result<Option<Binary>> {
-    let ack: Acknowledgement = serde_json::from_slice(bytes)?;
-    let wire = serde_json::to_vec(&ack)?;
-    ensure!(wire == bytes, "noncanonical transfer acknowledgement");
-    match ack {
-        Acknowledgement::Result(data) => {
-            ensure!(!data.is_empty(), "empty acknowledgement result");
-            Ok(Some(Binary::from(wire)))
-        }
-        Acknowledgement::Error(error) => {
-            ensure!(!error.trim().is_empty(), "empty acknowledgement error");
-            Ok(None)
-        }
+// Every callback receives the complete acknowledgement whose bytes were
+// proven by the relay, including the remote error on a refund.
+struct CheckedAck {
+    wire: Binary,
+    success: bool,
+}
+
+impl CheckedAck {
+    fn parse(bytes: &[u8]) -> Result<Self> {
+        let ack: Acknowledgement = serde_json::from_slice(bytes)?;
+        let wire = serde_json::to_vec(&ack)?;
+        ensure!(wire == bytes, "noncanonical transfer acknowledgement");
+        let success = match ack {
+            Acknowledgement::Result(data) => {
+                ensure!(!data.is_empty(), "empty acknowledgement result");
+                true
+            }
+            Acknowledgement::Error(error) => {
+                ensure!(!error.trim().is_empty(), "empty acknowledgement error");
+                false
+            }
+        };
+        Ok(Self {
+            wire: Binary::from(wire),
+            success,
+        })
+    }
+
+    // Match the field order and spaces in v0.0.22 OnAcknowledgementPacketOverride.
+    fn callback(&self, packet: &Packet) -> Result<Vec<u8>> {
+        let channel = serde_json::to_string(&packet.source_channel)?;
+        let ack = serde_json::to_string(&self.wire)?;
+        Ok(format!(
+            r#"{{"ibc_lifecycle_complete": {{"ibc_ack": {{"channel": {channel}, "sequence": {}, "ack": {ack}, "success": {}}}}}}}"#,
+            packet.sequence,self.success
+        ).into_bytes())
     }
 }
 
@@ -363,29 +383,28 @@ fn success_ack(bytes: &[u8]) -> Result<Option<Binary>> {
 // must run out of gas, independent of its gas consumption so far.
 const CALLBACK_GAS_LIMIT: i64 = 5_000_000;
 
-fn failed_callback(
+fn refund_exhausts_callback(
     state: &impl Store,
     packet: &Packet,
     data: &Transfer,
-    contract: &str,
     gas_wanted: i64,
-) -> Result<Outcome> {
+) -> Result<bool> {
+    let owner = bank::address(&data.sender)?;
+    if state
+        .get(wasmd::STORE, &wasmd::contract_key(&owner))?
+        .is_some()
+    {
+        return Ok(false);
+    }
     ensure!(
         (1..CALLBACK_GAS_LIMIT).contains(&gas_wanted),
         "cannot establish callback gas exhaustion"
-    );
-    let owner = bank::address(contract)?;
-    ensure!(
-        state
-            .get(wasmd::STORE, &wasmd::contract_key(&owner))?
-            .is_none(),
-        "error acknowledgement for a live contract unsupported"
     );
     // Reconstruct the refund in a private batch. The exhausted callback
     // rolls back both the bank operations and the rate limiter's undo.
     tx::existing_recipient(state, &owner)?;
     data.refund_tokens(state, (&packet.source_port, &packet.source_channel))?;
-    Ok(Outcome::CallbackOutOfGas)
+    Ok(true)
 }
 
 impl<S: OrderedStore> Dispatch<'_, '_, S> {
@@ -521,37 +540,38 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
 
     fn acknowledge(&mut self, signer: &str, msg: &[u8], gas_wanted: i64) -> Result<Outcome> {
         let msg: MsgAcknowledgement = decode(msg)?;
-        let success = success_ack(&msg.acknowledgement)?;
+        let ack = CheckedAck::parse(&msg.acknowledgement)?;
         let (packet, callback) =
             relay::acknowledge(self.store, self.header, signer, msg, self.changes)?;
         forward::settle(
             self.store,
             self.changes,
             &packet,
-            success.as_deref(),
+            ack.success.then_some(ack.wire.as_slice()),
             callback.is_some(),
         )?;
         let mut data: Transfer = serde_json::from_slice(&packet.data)?;
         alias::rewrite_refund(self.store, &self.header.chain_id, &mut data.denom)?;
-        if let Some(contract) = callback {
-            ensure!(data.sender == contract, "unexpected packet callback");
-            let Some(ack) = success else {
-                return failed_callback(self.store, &packet, &data, &contract, gas_wanted);
-            };
-            bank::address(&contract)?;
-            let body = serde_json::to_vec(&json!({"ibc_lifecycle_complete":{"ibc_ack":{
-                "channel":packet.source_channel, "sequence":packet.sequence,
-                "ack":ack, "success":true,
-            }}}))?;
-            self.call(&contract, None, &body, 0)
-                .context("processing acknowledgement callback")?;
-        } else if success.is_none() {
+        if let Some(contract) = &callback {
+            ensure!(&data.sender == contract, "unexpected packet callback");
+            if !ack.success && refund_exhausts_callback(self.store, &packet, &data, gas_wanted)? {
+                return Ok(Outcome::CallbackOutOfGas);
+            }
+        }
+        // The underlying app settles first. A live callback can spend the
+        // refund in a bank submessage in the same transaction.
+        if !ack.success {
             self.update_limit(Limit::UndoSend, &packet, &data)?;
             let (_, refund) = data.refund_tokens(
                 &self.changes.overlay(self.store),
                 (&packet.source_port, &packet.source_channel),
             )?;
             self.changes.extend(refund);
+        }
+        if let Some(contract) = callback {
+            bank::address(&contract)?;
+            self.call(&contract, None, &ack.callback(&packet)?, 0)
+                .context("processing acknowledgement callback")?;
         }
         Ok(Outcome::Data(
             MsgAcknowledgementResponse {

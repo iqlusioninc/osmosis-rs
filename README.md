@@ -854,8 +854,7 @@ For this rollback check the shared v8 refund rule keeps every hop of the
 original denomination. It restores burned vouchers by minting and credits
 escrowed tokens from the source channel. The latter reduces total escrow
 without changing supply. Two tests simulate refunds using the authenticated
-channel balances at 79,258,156 and 79,258,667. Replay still stops on
-ordinary error acknowledgements outside the failed callback case.
+channel balances at 79,258,156 and 79,258,667.
 
 A single exact-output route passes the signed maximum to its first pool.
 GAMM checks the net input before moving balances (code 6). Concentrated
@@ -1075,12 +1074,20 @@ A local callback may accompany a forwarding instruction or an
 Orbiter instruction. Replay removes the callback and preserves the remote
 instruction in the packet commitment.
 
-For a direct error acknowledgement without a local callback, replay
-reverses the rate limit reservation before refunding the original sender.
+For a direct error acknowledgement, replay reverses the rate limit
+reservation before refunding the original sender.
 At 79,267,177 the error for packet 112,264 on channel 216 released
 1,000,000 uosmo from all four quotas and returned the escrowed funds.
 The signed fixture checks the balances, total escrow and quota changes.
 Regenerate it with `scripts/record_packet_refund.py`.
+
+At 79,268,760 a local contract received a minted voucher refund on
+channel 188. Its callback spent the refund in the same transaction.
+Replay passes the original acknowledgement bytes and `success=false`
+to the contract after the refund. If a live callback fails, replay stops.
+The offline test verifies the callback registration and removal, the
+voucher supply and both final balances. The full database replay also
+ran the contract and checked its effects against the next signed header.
 
 The transfer to Injective at 79,255,430 uses 323 units of a registered
 ATOM voucher for fees. Its offline test checks all seven ante writes. At
@@ -1371,9 +1378,9 @@ cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb 
 cmp parent.json crates/osmosis-verify/tests/fixtures/parent-79255001.json
 ```
 
-The payments at 79,267,888 and 79,268,405 use the default bank send
-policy. The missing denomination overrides have a neighbor with an
-empty value. Both tests use native IAVL traces bound to signed bank
+The payments at 79,267,888, 79,268,405 and 79,268,760 use the default
+bank send policy. The missing denomination overrides have a neighbor with an
+empty value. These tests use native IAVL traces bound to signed bank
 roots. At the second height, the `uosmo` trace covers the same gap
 as the factory denomination. Each key is verified separately. Refresh
 the recordings using the historical RPC and a trusted local database
@@ -1382,7 +1389,8 @@ retaining the parent heights.
 ```sh
 python3 scripts/record_attached_funds.py HTTPS_RPC_URL
 python3 scripts/record_bank_batch.py HTTPS_RPC_URL
-for h in 79267887 79268404; do
+python3 scripts/record_refund_callback.py HTTPS_RPC_URL
+for h in 79267887 79268404 79268759; do
   cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb \
     --example record_parent -- osmosis-state --uosmo-send "$h" > "bank-$h.json"
   cmp "bank-$h.json" "crates/osmosis-verify/tests/fixtures/bank-$h.json"

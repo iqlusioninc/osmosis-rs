@@ -391,7 +391,9 @@ fn signed_alternative_fee_and_remote_acknowledgement() -> Result<()> {
 
     let [_, _, _, acknowledged] = cases()?;
     let ack: MsgAcknowledgement = acknowledged.message(relay::ACK)?;
-    let original = success_ack(&ack.acknowledgement)?.context("missing remote success")?;
+    let checked = CheckedAck::parse(&ack.acknowledgement)?;
+    assert!(checked.success);
+    let original = checked.wire;
     assert_eq!(original.as_slice(), ack.acknowledgement);
     assert_ne!(original.as_slice(), relay::SUCCESS);
     let mut bad = ack.clone();
@@ -413,7 +415,7 @@ fn signed_alternative_fee_and_remote_acknowledgement() -> Result<()> {
 
 #[test]
 fn rejects_ambiguous_empty_and_noncanonical_acknowledgements() -> Result<()> {
-    assert!(success_ack(br#"{"error":"refund"}"#)?.is_none());
+    assert!(!CheckedAck::parse(br#"{"error":"refund"}"#)?.success);
     for input in [
         r#"{"result":""}"#,
         r#"{"error":" "}"#,
@@ -421,7 +423,7 @@ fn rejects_ambiguous_empty_and_noncanonical_acknowledgements() -> Result<()> {
         r#"{"result":"invalid"}"#,
         r#"{ "result": "AQ==" }"#,
     ] {
-        assert!(success_ack(input.as_bytes()).is_err());
+        assert!(CheckedAck::parse(input.as_bytes()).is_err());
     }
     Ok(())
 }
