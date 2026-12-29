@@ -414,6 +414,22 @@ fn signed_alternative_fee_and_remote_acknowledgement() -> Result<()> {
 }
 
 #[test]
+fn callback_preserves_the_go_escaped_error_bytes() -> Result<()> {
+    let wire = br#"{"error":"rate \u003c 1 \u0026 2 \u003e 0\u2028retry\u2029"}"#;
+    let ack = CheckedAck::parse(wire)?;
+    assert!(!ack.success);
+    assert_eq!(ack.wire.as_slice(), wire);
+    for input in [
+        r#"{"error":"a&b"}"#,
+        r#"{"error":"<failed>"}"#,
+        r#"{"error":"\u003Cfailed\u003E"}"#,
+    ] {
+        assert!(CheckedAck::parse(input.as_bytes()).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn rejects_ambiguous_empty_and_noncanonical_acknowledgements() -> Result<()> {
     assert!(!CheckedAck::parse(br#"{"error":"refund"}"#)?.success);
     for input in [

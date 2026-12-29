@@ -302,7 +302,7 @@ pub(in crate::replay) enum Outcome {
     CallbackOutOfGas,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Acknowledgement {
     Result(Binary),
@@ -319,21 +319,23 @@ struct CheckedAck {
 impl CheckedAck {
     fn parse(bytes: &[u8]) -> Result<Self> {
         let ack: Acknowledgement = serde_json::from_slice(bytes)?;
-        let wire = serde_json::to_vec(&ack)?;
-        ensure!(wire == bytes, "noncanonical transfer acknowledgement");
-        let success = match ack {
+        // The replay subset requires a nonempty response. Preserve the
+        // transfer codec's exact escaping in the authenticated callback.
+        let response = match &ack {
             Acknowledgement::Result(data) => {
                 ensure!(!data.is_empty(), "empty acknowledgement result");
-                true
+                acknowledgement::Response::Result(Some(data.as_slice()))
             }
             Acknowledgement::Error(error) => {
                 ensure!(!error.trim().is_empty(), "empty acknowledgement error");
-                false
+                acknowledgement::Response::Error(error.as_bytes())
             }
         };
+        let wire = response.marshal_json();
+        ensure!(wire == bytes, "noncanonical transfer acknowledgement");
         Ok(Self {
             wire: Binary::from(wire),
-            success,
+            success: response.success(),
         })
     }
 
