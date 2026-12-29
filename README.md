@@ -428,9 +428,9 @@ Replay accounts for the intermediate account writes when
 the sender sets a key or the transfer creates an account. The three v33
 cases cover a new recipient at 79,260,317 (104,250 gas), a first signature
 and an emptied balance at 79,260,332 (99,533), and an existing recipient
-at 79,260,503 (90,555). The offline tests model the absent uosmo send
-override because its proof has an empty neighboring index. Database
-replay reads the override from state. Refresh the fixtures with
+at 79,260,503 (90,555). The offline tests check the absent uosmo send
+override against each signed bank root using a native IAVL trace.
+Refresh the RPC responses with
 `python3 scripts/record_send_gas.py HTTPS_RPC_URL`.
 
 For a single direct or legacy Amino delegation with an existing key
@@ -1224,9 +1224,8 @@ The grant's remaining limit falls from 10,845,596,555 to 10,819,337,140
 uosmo, preserving the other denomination, seven allowed addresses and
 expiration. Full replay matched all 17 writes against the next signed
 app hash. The offline fixture checks the signed receipt, balances and
-grant with an explicit default for a bank override whose absence cannot
-be proved next to an empty reverse index. The database replay reads the
-override directly.
+grant. A native IAVL proof checks that the default send policy applies
+at the signed parent height.
 
 At 79,255,111, the swap in pool 1339 changes the optimum to 5,000,000
 uosmo in and 5,003,144 out. The route consumes 11 points. The full
@@ -1421,10 +1420,11 @@ cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb 
 cmp parent.json crates/osmosis-verify/tests/fixtures/parent-79255001.json
 ```
 
-The payments at 79,267,888, 79,268,405 and 79,268,760 and the rejected
-payment at 79,271,163 use the default bank send policy. The missing denomination overrides have a neighbor with an
+The delegated send at 79,257,818, the three gas cases and the payments at
+79,267,888, 79,268,405, 79,268,760 and 79,271,163 use the default bank
+send policy. The missing denomination overrides have a neighbor with an
 empty value. These tests use native IAVL traces bound to signed bank
-roots. At the second height, the `uosmo` trace covers the same gap
+roots. At 79,268,405 the `uosmo` trace covers the same gap
 as the factory denomination. Each key is verified separately. A local
 membership proof also authenticates the empty Balancer route for pool
 1700 against the signed poolmanager root at 79,271,162. Refresh
@@ -1439,7 +1439,7 @@ python3 scripts/record_failed_send.py HTTPS_RPC_URL
 cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb \
   --example record_parent -- osmosis-state --balancer 79271162 1700 > balancer-79271162.json
 cmp balancer-79271162.json crates/osmosis-verify/tests/fixtures/balancer-79271162.json
-for h in 79267887 79268404 79268759 79271162; do
+for h in 79257817 79260316 79260331 79260502 79267887 79268404 79268759 79271162; do
   cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb \
     --example record_parent -- osmosis-state --uosmo-send "$h" > "bank-$h.json"
   cmp "bank-$h.json" "crates/osmosis-verify/tests/fixtures/bank-$h.json"

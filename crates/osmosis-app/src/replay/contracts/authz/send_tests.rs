@@ -44,11 +44,12 @@ fn delegated_send_matches_the_signed_grant_and_both_balances() -> Result<()> {
     let tx = admission.tx;
     assert_eq!(tx.sender, DELEGATE);
     assert_eq!(tx.messages[0].type_url, EXEC);
-    // ICS-23 cannot prove absence adjacent to the empty reverse index.
-    // Supply only this default for the offline test. Full replay reads IAVL.
-    assert!(before.get("bank", b"\x04uosmo").is_err());
-    let mut policy = Changes::default();
-    policy.remove("bank", b"\x04uosmo".to_vec());
+    let policy = crate::replay::recorded::send_policy(
+        &rpc,
+        &verified,
+        include_str!("../../../../../osmosis-verify/tests/fixtures/bank-79257817.json"),
+        &["uosmo"],
+    )?;
     let parent = policy.overlay(&before);
     let staged = ante.overlay(&parent);
     let mut expected = permission(&before)?;

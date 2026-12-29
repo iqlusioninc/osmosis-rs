@@ -30,6 +30,7 @@ def capture(height, anchor, owner, recipient, new):
         ("txfees", b"base_denom"),
         ("tokenfactory", b"denoms|uosmo|beforesendhook"),
         ("wasm", b"\x08"),
+        ("bank", b"\x00"),
         ("bank", b"\x05"),
         ("bank", b"\x04uosmo"),
     ]:
