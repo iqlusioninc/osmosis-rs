@@ -1,6 +1,7 @@
 //! SDK account, bank balance and module address encodings.
 
 use anyhow::{Result, ensure};
+use cosmos_sdk_coins::bank::{SupplyChange, supply_write};
 use cosmos_sdk_store::{bank as layout, length_prefixed};
 use osmosis_state::{Changes, Store};
 
@@ -185,28 +186,11 @@ pub(crate) fn mint(
     value: &Int,
 ) -> Result<()> {
     ensure!(value.is_positive(), "expected a positive mint amount");
-    let credit = key(module, denom)?;
-    let supply = supply_key(denom)?;
-    let current = changes
-        .get(store, "bank", &credit)?
-        .as_deref()
-        .map(stored_amount)
-        .transpose()?
-        .unwrap_or_else(Int::zero);
-    let total = changes
-        .get(store, "bank", &supply)?
-        .as_deref()
-        .map(amount)
-        .transpose()?
-        .unwrap_or_else(Int::zero);
-    let issued = total.checked_add(value)?;
-    write(changes, module, denom, current.checked_add(value)?)?;
-    changes.set("bank", supply, issued.marshal());
-    Ok(())
+    change_supply(store, changes, module, denom, value, SupplyChange::Mint)
 }
 
-/// Burn an existing module balance. Staging both updates here keeps a
-/// failed debit or supply check from producing a partial bank change.
+/// Burn an existing module balance. Check both amounts before publishing
+/// either write, even when a later message would discard the whole cache.
 pub(crate) fn burn(
     store: &impl Store,
     changes: &mut Changes,
@@ -214,28 +198,37 @@ pub(crate) fn burn(
     denom: &str,
     value: &Int,
 ) -> Result<()> {
-    use anyhow::Context as _;
-
     ensure!(value.is_positive(), "expected a positive burn amount");
-    let debit = key(module, denom)?;
-    let supply = supply_key(denom)?;
-    let balance = changes
-        .get(store, "bank", &debit)?
-        .context("missing module balance")?;
-    let total = changes
-        .get(store, "bank", &supply)?
-        .context("missing supply")?;
-    let left = stored_amount(&balance)?.checked_sub(value)?;
-    let issued = amount(&total)?.checked_sub(value)?;
-    ensure!(!left.is_negative(), "insufficient module funds");
-    ensure!(!issued.is_negative(), "burn exceeds bank supply");
-    write(changes, module, denom, left)?;
-    if issued.is_zero() {
-        changes.remove("bank", supply);
-    } else {
-        changes.set("bank", supply, issued.marshal());
-    }
-    Ok(())
+    change_supply(store, changes, module, denom, value, SupplyChange::Burn)
+}
+
+fn change_supply(
+    store: &impl Store,
+    changes: &mut Changes,
+    module: &[u8],
+    denom: &str,
+    value: &Int,
+    change: SupplyChange,
+) -> Result<()> {
+    let current = changes
+        .get(store, "bank", &key(module, denom)?)?
+        .as_deref()
+        .map(stored_amount)
+        .transpose()?
+        .unwrap_or_else(Int::zero);
+    let balance = match change {
+        SupplyChange::Mint => current.checked_add(value)?,
+        SupplyChange::Burn => {
+            let left = current.checked_sub(value)?;
+            ensure!(!left.is_negative(), "insufficient module funds");
+            left
+        }
+    };
+    // The signed query offset never participates in token accounting.
+    let total = supply(&changes.overlay(store), denom)?;
+    let issued = change.apply(crate::SDK_VERSION, denom, &total, value)?;
+    write(changes, module, denom, balance)?;
+    apply_write(changes, supply_write(denom.as_bytes(), &issued))
 }
 
 fn write(changes: &mut Changes, owner: &[u8], denom: &str, amount: Int) -> Result<()> {
@@ -247,11 +240,16 @@ fn write(changes: &mut Changes, owner: &[u8], denom: &str, amount: Int) -> Resul
         value,
     );
     for write in writes {
-        match write {
-            layout::Write::Set(key, value) => changes.set("bank", key, value),
-            layout::Write::Remove(key) => changes.remove("bank", key),
-            layout::Write::InsertIfMissing(..) => anyhow::bail!("unexpected legacy bank layout"),
-        }
+        apply_write(changes, write)?;
+    }
+    Ok(())
+}
+
+fn apply_write(changes: &mut Changes, write: layout::Write) -> Result<()> {
+    match write {
+        layout::Write::Set(key, value) => changes.set("bank", key, value),
+        layout::Write::Remove(key) => changes.remove("bank", key),
+        layout::Write::InsertIfMissing(..) => anyhow::bail!("unexpected legacy bank layout"),
     }
     Ok(())
 }
@@ -330,6 +328,22 @@ mod tests {
     }
 
     #[test]
+    fn mint_and_burn_leave_the_query_offset_alone() -> Result<()> {
+        let owner = module("transfer");
+        let mut changes = Changes::default();
+        let offset = layout::denom_key(layout::SUPPLY_OFFSET, b"ucoin");
+        changes.set("bank", offset.clone(), b"-2".to_vec());
+        mint(&Empty, &mut changes, &owner, "ucoin", &amount(b"7")?)?;
+        burn(&Empty, &mut changes, &owner, "ucoin", &amount(b"3")?)?;
+        let view = changes.overlay(&Empty);
+        assert_eq!(supply(&view, "ucoin")?, amount(b"4")?);
+        #[cfg(feature = "wasm")]
+        assert_eq!(supply_of(&view, "ucoin")?, amount(b"2")?);
+        assert_eq!(view.get("bank", &offset)?, Some(b"-2".to_vec()));
+        Ok(())
+    }
+
+    #[test]
     fn last_burn_removes_supply_and_checks_funds_before_writing() -> Result<()> {
         let owner = module("transfer");
         let balance = key(&owner, "ucoin")?;
@@ -338,7 +352,11 @@ mod tests {
         changes.set("bank", balance.clone(), b"5".to_vec());
         changes.set("bank", supply.clone(), b"4".to_vec());
         let five = amount(b"5")?;
-        assert!(burn(&Empty, &mut changes, &owner, "ucoin", &five).is_err());
+        let Err(error) = burn(&Empty, &mut changes, &owner, "ucoin", &five) else {
+            anyhow::bail!("burn accepted a negative total");
+        };
+        assert_eq!(error.to_string(), "negative coin amount: -1ucoin");
+        assert_eq!(changes.get(&Empty, "bank", &supply)?, Some(b"4".to_vec()));
         assert_eq!(changes.get(&Empty, "bank", &balance)?, Some(b"5".to_vec()));
         changes.set("bank", supply.clone(), b"5".to_vec());
         burn(&Empty, &mut changes, &owner, "ucoin", &five)?;

@@ -290,7 +290,9 @@ The VM uses the local staking history for the block height and time. It
 checks the Wasm file against the checksum in the code record before
 compiling it. The host supports contract storage, Osmosis addresses and
 bounded bank balance and supply queries. Native Wasm bank queries and the
-CLI report raw supply. The v33 Stargate bank `SupplyOf` route adds the signed
+CLI report raw supply. Module mints and burns apply the shared SDK
+arithmetic to that raw total. The last burn removes the supply key.
+The v33 Stargate bank `SupplyOf` route adds the signed
 supply offset and floors the result at zero. The IBC rate limiter uses this
 route to refresh channel quotas. At 79,267,171 the daily OSMO quota used
 793,680,965,763,634 uosmo. The parent proofs contain 845,203,111,893,063
@@ -1101,14 +1103,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,267,001. The 2,611 transactions and block handlers produced
-154,482 writes across 12,000 consecutive blocks. Each commit matched the
+reached 79,269,001. The 3,205 transactions and block handlers produced
+208,229 writes across 14,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,267,001 all 39 reopened store roots matched proofs from a
+through 79,269,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 3300` with
 `https://rpc.lavenderfive.com/osmosis`. The final app hash was
-`A0065DC27D6EDE59186D55C3D2500A39658B646F66B56500AE1FC1EAD3469B32`.
+`360AE9511EEC39F33FCBCA0FF022E756F664C9633A88285730C65F19D9DC0E7F`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
