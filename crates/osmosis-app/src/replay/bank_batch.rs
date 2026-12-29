@@ -106,7 +106,7 @@ fn failed_send_keeps_the_alternative_fee_and_sequence() -> Result<()> {
     let state = policy.overlay(&pending);
     let delivery = run_admitted(
         &state,
-        &block.header,
+        &mut crate::replay::BlockContext::new(&block.header),
         &admitted,
         &[],
         #[cfg(feature = "wasm")]

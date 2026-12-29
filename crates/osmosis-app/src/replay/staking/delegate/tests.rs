@@ -256,7 +256,7 @@ fn check_redelegation_case(
     message.amount.as_mut().context("amount")?.amount = "1000000".into();
     redelegate(
         &changes.overlay(&index),
-        header,
+        &mut crate::replay::BlockContext::new(header),
         &tx,
         &message.encode_to_vec(),
         &mut partial,
@@ -377,7 +377,7 @@ fn check_departing_source(
     let mut writes = Changes::default();
     let response: MsgBeginRedelegateResponse = decode(&redelegate(
         &state,
-        header,
+        &mut crate::replay::BlockContext::new(header),
         tx,
         &msg.encode_to_vec(),
         &mut writes,
@@ -447,7 +447,7 @@ fn check_repeated_move(
     let apply = |staged: &Changes, writes: &mut Changes| {
         redelegate(
             &staged.overlay(base),
-            header,
+            &mut crate::replay::BlockContext::new(header),
             tx,
             &msg.encode_to_vec(),
             writes,
@@ -594,7 +594,7 @@ fn slashed_withdrawal() -> Result<Slashed> {
     let mut first = Changes::default();
     undelegate(
         &ante.overlay(&parent),
-        header,
+        &mut crate::replay::BlockContext::new(header),
         &tx,
         &msg.encode_to_vec(),
         &mut first,
@@ -643,7 +643,7 @@ fn undelegations_merge_without_replacing_the_index_or_the_hold() -> Result<()> {
     assert!(
         undelegate(
             &limited.overlay(&inputs),
-            header,
+            &mut crate::replay::BlockContext::new(header),
             &tx,
             &encoded,
             &mut rejected
@@ -653,7 +653,13 @@ fn undelegations_merge_without_replacing_the_index_or_the_hold() -> Result<()> {
     assert_eq!(rejected.iter().count(), 0);
 
     let mut second = Changes::default();
-    undelegate(&inputs, header, &tx, &encoded, &mut second)?;
+    undelegate(
+        &inputs,
+        &mut crate::replay::BlockContext::new(header),
+        &tx,
+        &encoded,
+        &mut second,
+    )?;
     assert!(!second.iter().any(|(name, key, _)| name == STORE
         && matches!(key[0], keys::UNBONDING_INDEX | keys::UNBONDING_TYPE)));
     ante.extend(second);

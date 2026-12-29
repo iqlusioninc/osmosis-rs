@@ -3,18 +3,32 @@
 
 use super::super::{MAX_BYTES, MAX_RECORDS, begin};
 use super::*;
+use crate::replay::BlockContext;
 use celestia_proto::cosmos::staking::v1beta1::{
     DvvTriplet, DvvTriplets, MsgBeginRedelegateResponse, Redelegation, RedelegationEntry,
 };
 use cosmos_sdk_types::time::GO_ZERO_UNIX_SECONDS;
-use ctypes::{Header, Time};
+use ctypes::Time;
+
+/// The Osmosis keeper reports ErrNoValidatorFound if getBeginInfo no
+/// longer finds the source after the two share changes.
+#[derive(Debug)]
+pub(in crate::replay) struct RemovedSource;
+
+impl std::fmt::Display for RemovedSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("redelegation source removed")
+    }
+}
+
+impl std::error::Error for RemovedSource {}
 
 impl Position {
     pub(super) fn redeem(
         self,
         store: &impl OrderedStore,
         changes: &mut Changes,
-        height: i64,
+        context: &mut BlockContext<'_>,
         sender: &tx::Authenticated,
         amount: &Int,
     ) -> Result<Int> {
@@ -37,15 +51,17 @@ impl Position {
             );
         }
         let next = rate.remove_shares(&redeem)?;
+        let remove = self.status()?.remove_after_unbond(&next.shares);
         ensure!(
-            next.tokens.is_positive() && next.shares.is_positive(),
-            "validator removal unsupported"
+            (next.tokens.is_positive() && next.shares.is_positive())
+                || (self.validator.jailed && next.tokens.is_zero() && next.shares.is_zero()),
+            "invalid final validator balance"
         );
         ensure!(next.payout.is_positive(), "empty stake payout");
         let delegator = Delegator {
             owner: &sender.address,
             operator: &self.operator,
-            height: u64::try_from(height)?,
+            height: u64::try_from(context.header.height)?,
         };
         let (period, _) = delegator.settle(
             store,
@@ -60,7 +76,7 @@ impl Position {
             // AfterDelegationModified runs before RemoveValidatorTokensAndShares.
             delegator.initialize(changes, period, rate, &remaining)?;
         }
-        self.write(
+        let (updated, operator) = self.write(
             changes,
             &sender.sender,
             ExchangeRate {
@@ -69,6 +85,19 @@ impl Position {
             },
             &remaining,
         );
+        if remove {
+            // Reward settlement above can close the current period.
+            // Removal hooks must see those writes and the zero balance.
+            let mut hooks = Changes::default();
+            super::super::validators::remove(
+                &changes.overlay(store),
+                &mut hooks,
+                &updated,
+                &operator,
+                &mut context.removals,
+            )?;
+            changes.extend(hooks);
+        }
         Ok(next.payout)
     }
 }
@@ -205,13 +234,14 @@ impl RedelegationRecord {
 
 pub(in crate::replay) fn redelegate(
     store: &impl OrderedStore,
-    header: &Header,
+    context: &mut BlockContext<'_>,
     sender: &tx::Authenticated,
     bytes: &[u8],
     changes: &mut Changes,
 ) -> Result<Vec<u8>> {
     use keys::{RedelegationSource as Source, RedelegationTiming as Timing};
 
+    let header = context.header;
     let msg: MsgBeginRedelegate = decode(bytes)?;
     let (value, params) = request(store, sender.into(), &msg.delegator_address, msg.amount)?;
     let (source, target, movement) = RedelegationRecord::prepare(
@@ -221,8 +251,7 @@ pub(in crate::replay) fn redelegate(
         &msg.validator_dst_address,
         &params,
     )?;
-    // Position::redeem rejects removal of the validator, so its status
-    // is unchanged when getBeginInfo looks it up after the share transfer.
+    let source_key = source.validator_key.clone();
     let funding = source.status()?;
     let status = match funding {
         BondStatus::Bonded => Source::Bonded,
@@ -234,7 +263,7 @@ pub(in crate::replay) fn redelegate(
         BondStatus::Unspecified => anyhow::bail!("invalid redelegation status"),
     };
     let mut debit = Changes::default();
-    let payout = source.redeem(store, &mut debit, header.height, sender, &value)?;
+    let payout = source.redeem(store, &mut debit, context, sender, &value)?;
     let mut credit = Changes::default();
     let issued = target.bond(
         &debit.overlay(store),
@@ -244,6 +273,13 @@ pub(in crate::replay) fn redelegate(
         Funding::Pool(funding),
         &payout,
     )?;
+    // BeginRedelegation determines the completion time after crediting
+    // the destination. Removal at that point is version dependent.
+    let status = if debit.get(store, STORE, &source_key)?.is_none() {
+        Source::Removed
+    } else {
+        status
+    };
     let end = match keys::redelegation_timing(
         crate::SDK_VERSION,
         status,
@@ -255,7 +291,8 @@ pub(in crate::replay) fn redelegate(
             time
         }
         Timing::Immediate => Time::from_unix(GO_ZERO_UNIX_SECONDS, 0),
-        Timing::MissingValidator | Timing::UnknownStatus => {
+        Timing::MissingValidator => return Err(RemovedSource.into()),
+        Timing::UnknownStatus => {
             anyhow::bail!("invalid redelegation source")
         }
     };

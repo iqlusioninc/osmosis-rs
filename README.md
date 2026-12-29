@@ -476,14 +476,19 @@ second move checks that equal completion times keep separate entries.
 For a jailed source already unbonding, the new entry inherits the
 validator's original completion time and height. A test changes the
 source status in the same parent and checks the queue and balances.
-Removing an already unbonded validator during redemption and redeeming
-from non-jailed validators outside the bonded set still stop replay.
+Redeeming the last shares of a jailed, unbonded validator removes its
+indexes and settles its rewards immediately. When this happens during
+redelegation the Osmosis keeper cannot find the source after crediting
+the destination. It returns staking code 3 and rolls back both changes.
+Non-jailed validators outside the bonded set still stop replay.
 
 Native `MsgUndelegate` can withdraw all or part of a delegator's
 stake from a bonded validator or a jailed validator that is unbonding
-or unbonded. It settles
-rewards, moves any bonded payout into the unbonded pool and schedules
-completion. For self-delegation, the shared SDK evaluates the remaining
+or unbonded. It settles rewards, moves any bonded payout into the
+unbonded pool and schedules completion. The payout stays queued even
+if the validator is removed. An unbonding validator retains its empty
+record until its own completion. The same per-block limit covers
+historical reward and slash records scanned during both removal paths. For self-delegation, the shared SDK evaluates the remaining
 shares at the original exchange rate. An operator can withdraw down to
 the minimum. Replay stops before a withdrawal that would jail the
 validator. The withdrawal at
@@ -1152,14 +1157,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,270,001. The 3,362 transactions and block handlers produced
-219,190 writes across 15,000 consecutive blocks. Each commit matched the
+reached 79,272,001. The 4,064 transactions and block handlers produced
+248,844 writes across 17,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,270,001 all 39 reopened store roots matched proofs from a
+through 79,272,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 3000` with
 `https://rpc.lavenderfive.com/osmosis`. The final app hash was
-`FB970B0AF51F7A7AB6F5942EE80E061FDA6414E9C9DB132D4DB4E8098C236069`.
+`E2EC8835DAFF65BFE506F98F7F93CDB82C16F3AF1C53B8B743E1A9DC0B351EF7`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

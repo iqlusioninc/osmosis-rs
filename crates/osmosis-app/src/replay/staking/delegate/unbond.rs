@@ -168,11 +168,12 @@ impl Withdrawal {
 
 pub(in crate::replay) fn undelegate(
     store: &impl OrderedStore,
-    header: &Header,
+    context: &mut crate::replay::BlockContext<'_>,
     sender: &tx::Authenticated,
     bytes: &[u8],
     changes: &mut Changes,
 ) -> Result<Vec<u8>> {
+    let header = context.header;
     let msg: MsgUndelegate = decode(bytes)?;
     let (value, params) = request(store, sender.into(), &msg.delegator_address, msg.amount)?;
     let source = Position::load(store, sender.into(), &msg.validator_address)?;
@@ -180,7 +181,7 @@ pub(in crate::replay) fn undelegate(
     let withdrawal = Withdrawal::load(store, sender, &source, Some(params.max_entries))?;
     let end = completion(header.time, &params)?;
     let mut staged = Changes::default();
-    let payout = source.redeem(store, &mut staged, header.height, sender, &value)?;
+    let payout = source.redeem(store, &mut staged, context, sender, &value)?;
     if bonded {
         balances::transfer(
             store,

@@ -27,7 +27,7 @@ mod redeem;
 #[cfg(test)]
 mod self_delegation;
 mod unbond;
-pub(in crate::replay) use redeem::redelegate;
+pub(in crate::replay) use redeem::{RemovedSource, redelegate};
 pub(in crate::replay) use unbond::{cancel, undelegate};
 
 pub(in crate::replay) const DELEGATE: &str = "/cosmos.staking.v1beta1.MsgDelegate";
@@ -287,7 +287,7 @@ impl Position {
         owner: &str,
         rate: ExchangeRate<'_>,
         held: &LegacyDec,
-    ) {
+    ) -> (Validator, Vec<u8>) {
         self.validator.tokens = rate.tokens.to_string();
         self.validator.delegator_shares = rate.shares.as_scaled().to_string();
         changes.set(STORE, self.validator_key, self.validator.encode_to_vec());
@@ -295,16 +295,17 @@ impl Position {
             for key in self.keys.into_keys() {
                 changes.remove(STORE, key);
             }
-            return;
+            return (self.validator, self.operator);
         }
         let delegation = Delegation {
-            validator_address: self.validator.operator_address,
+            validator_address: self.validator.operator_address.clone(),
             delegator_address: owner.to_owned(),
             shares: held.as_scaled().to_string(),
         };
         for (key, value) in self.keys.into_writes(delegation.encode_to_vec()) {
             changes.set(STORE, key, value);
         }
+        (self.validator, self.operator)
     }
 
     fn bond(

@@ -156,6 +156,7 @@ fn execute_inner(
         "evidence handling unsupported"
     );
     let mut changes = Changes::default();
+    let mut context = BlockContext::new(&block.header);
     let mut epoch = swaps::Activity::default();
     epochs::run(
         store,
@@ -193,7 +194,7 @@ fn execute_inner(
         changes.extend(ante);
         let delivered = run_admitted(
             &changes.overlay(store),
-            &block.header,
+            &mut context,
             &admission,
             &epoch.swaps,
             #[cfg(feature = "wasm")]
@@ -225,7 +226,13 @@ fn execute_inner(
     }
 
     staking::power::finish(store, &mut changes)?;
-    staking::complete(store, block.header.time, block.header.height, &mut changes)?;
+    staking::complete(
+        store,
+        block.header.time,
+        block.header.height,
+        &mut changes,
+        &mut context.removals,
+    )?;
     // TWAP's EndBlock writes once per pool at its final price.
     for prices in block_prices.into_values() {
         twap::update(store, &mut changes, &block.header, prices)?;
@@ -361,9 +368,25 @@ impl Delivery {
     }
 }
 
+// The same historical-record budget covers withdrawals during delivery
+// and validator queue processing in EndBlock, including rolled-back work.
+struct BlockContext<'a> {
+    header: &'a ctypes::Header,
+    removals: rewards::removal::Removals,
+}
+
+impl<'a> BlockContext<'a> {
+    fn new(header: &'a ctypes::Header) -> Self {
+        Self {
+            header,
+            removals: rewards::removal::Removals::new(header.height, header.time.seconds),
+        }
+    }
+}
+
 fn run_admitted(
     store: &impl OrderedStore,
-    header: &ctypes::Header,
+    context: &mut BlockContext<'_>,
     admitted: &tx::Admission,
     epoch: &[protocol::Swap],
     #[cfg(feature = "wasm")] vm: Option<&mut crate::wasm::Runtime<'_>>,
@@ -376,7 +399,7 @@ fn run_admitted(
         .filter(|_| matches!(admitted.tx.messages.as_slice(),[msg] if msg.type_url==ibc::TRANSFER));
     let delivery = run_messages_after_epoch(
         store,
-        header,
+        context,
         &admitted.tx,
         epoch,
         #[cfg(feature = "wasm")]
@@ -395,7 +418,7 @@ fn run_admitted(
     match &admitted.gas {
         Some(meter) => meter
             .clone()
-            .settle(store, &admitted.tx, header.height, delivery),
+            .settle(store, &admitted.tx, context.header.height, delivery),
         None => Ok(delivery),
     }
 }
@@ -410,7 +433,7 @@ fn run_messages(
 ) -> Result<Delivery> {
     run_messages_after_epoch(
         store,
-        header,
+        &mut BlockContext::new(header),
         tx,
         &[],
         #[cfg(feature = "wasm")]
@@ -424,13 +447,14 @@ fn run_messages(
 
 fn run_messages_after_epoch(
     store: &impl OrderedStore,
-    header: &ctypes::Header,
+    context: &mut BlockContext<'_>,
     tx: &tx::Authenticated,
     epoch: &[protocol::Swap],
     #[cfg(feature = "wasm")] transfer_meter: Option<&meter::Meter>,
     #[cfg(feature = "wasm")] mut vm: Option<&mut crate::wasm::Runtime<'_>>,
     #[cfg(feature = "wasm")] index: u32,
 ) -> Result<Delivery> {
+    let header = context.header;
     let mut changes = Changes::default();
     let mut touched = swaps::Activity::default();
     let mut responses = Vec::with_capacity(tx.messages.len());
@@ -442,11 +466,26 @@ fn run_messages_after_epoch(
                 staking::delegate::CANCEL => {
                     staking::delegate::cancel(&parent, header, tx, &message.value, &mut writes)?
                 }
-                staking::delegate::UNDELEGATE => {
-                    staking::delegate::undelegate(&parent, header, tx, &message.value, &mut writes)?
-                }
+                staking::delegate::UNDELEGATE => staking::delegate::undelegate(
+                    &parent,
+                    context,
+                    tx,
+                    &message.value,
+                    &mut writes,
+                )?,
                 staking::delegate::REDELEGATE => {
-                    staking::delegate::redelegate(&parent, header, tx, &message.value, &mut writes)?
+                    match staking::delegate::redelegate(
+                        &parent,
+                        context,
+                        tx,
+                        &message.value,
+                        &mut writes,
+                    ) {
+                        Err(error) if error.is::<staking::delegate::RemovedSource>() => {
+                            return Ok(Delivery::failed(tx, 3));
+                        }
+                        result => result?,
+                    }
                 }
                 staking::delegate::DELEGATE => staking::delegate::apply(
                     &parent,

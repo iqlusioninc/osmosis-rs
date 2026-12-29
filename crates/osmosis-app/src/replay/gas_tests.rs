@@ -39,7 +39,7 @@ fn check(
     let parent = policy.overlay(&parent);
     let delivery = run_admitted(
         &ante.overlay(&parent),
-        &block.block().header,
+        &mut crate::replay::BlockContext::new(&block.block().header),
         &admitted,
         &[],
         #[cfg(feature = "wasm")]
@@ -205,7 +205,7 @@ fn delegation_gas_for_new_stake_and_a_slash_in_the_starting_period() -> Result<(
             state: ante.overlay(&parent),
             event,
         },
-        &block.block().header,
+        &mut crate::replay::BlockContext::new(&block.block().header),
         &admitted,
         &[],
         #[cfg(feature = "wasm")]
@@ -223,7 +223,7 @@ fn delegation_gas_for_new_stake_and_a_slash_in_the_starting_period() -> Result<(
     );
     let fresh = run_admitted(
         &ante.overlay(&parent),
-        &block.block().header,
+        &mut crate::replay::BlockContext::new(&block.block().header),
         &admitted,
         &[],
         #[cfg(feature = "wasm")]
@@ -309,7 +309,7 @@ fn delegation_gas_with_a_jailed_validator() -> Result<()> {
     input.set("staking", key, target.encode_to_vec());
     let delivery = run_admitted(
         &input.overlay(&parent),
-        &block.block().header,
+        &mut crate::replay::BlockContext::new(&block.block().header),
         &admitted,
         &[],
         #[cfg(feature = "wasm")]

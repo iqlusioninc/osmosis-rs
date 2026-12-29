@@ -101,7 +101,16 @@ fn operator_can_redeem_to_the_minimum_but_not_silently_cross_it() -> Result<()> 
     let base = input.overlay(&Unexpected);
     let pos = Position::load(&base, (&tx).into(), &op)?;
     let mut paid = Changes::default();
-    let payout = pos.redeem(&base, &mut paid, 10, &tx, &Int::from_u64(2))?;
+    let payout = pos.redeem(
+        &base,
+        &mut paid,
+        &mut crate::replay::BlockContext::new(&ctypes::Header {
+            height: 10,
+            ..Default::default()
+        }),
+        &tx,
+        &Int::from_u64(2),
+    )?;
     assert_eq!(payout, Int::from_u64(2));
     let state = paid.overlay(&base);
     let pos = Position::load(&state, (&tx).into(), &op)?;
@@ -112,10 +121,21 @@ fn operator_can_redeem_to_the_minimum_but_not_silently_cross_it() -> Result<()> 
 
     let mut unsupported = Changes::default();
     let err = pos
-        .redeem(&state, &mut unsupported, 10, &tx, &Int::one())
+        .redeem(
+            &state,
+            &mut unsupported,
+            &mut crate::replay::BlockContext::new(&ctypes::Header {
+                height: 10,
+                ..Default::default()
+            }),
+            &tx,
+            &Int::one(),
+        )
         .err()
         .context("accepted a jail transition")?;
     assert_eq!(err.to_string(), "validator jailing unsupported");
     assert_eq!(unsupported.iter().count(), 0);
     Ok(())
 }
+
+mod final_shares;
