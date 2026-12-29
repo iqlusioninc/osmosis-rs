@@ -37,24 +37,23 @@ impl Position {
         let redeem = rate.unbond_shares(amount, held)?;
         ensure!(redeem.is_positive(), "empty share redemption");
         let remaining = held.checked_sub(&redeem)?;
-        if self.operator == sender.address && !self.validator.jailed {
+        let jailed = if self.operator == sender.address && !self.validator.jailed {
             let minimum = crate::codec::amount(self.validator.min_self_delegation.as_bytes())?;
-            ensure!(
-                !rate.should_jail_after_unbond(
-                    &sender.address,
-                    &self.operator,
-                    self.validator.jailed,
-                    &remaining,
-                    &minimum,
-                )?,
-                "validator jailing unsupported"
-            );
-        }
+            rate.should_jail_after_unbond(
+                &sender.address,
+                &self.operator,
+                self.validator.jailed,
+                &remaining,
+                &minimum,
+            )?
+        } else {
+            self.validator.jailed
+        };
         let next = rate.remove_shares(&redeem)?;
         let remove = self.status()?.remove_after_unbond(&next.shares);
         ensure!(
             (next.tokens.is_positive() && next.shares.is_positive())
-                || (self.validator.jailed && next.tokens.is_zero() && next.shares.is_zero()),
+                || (jailed && next.tokens.is_zero() && next.shares.is_zero()),
             "invalid final validator balance"
         );
         ensure!(next.payout.is_positive(), "empty stake payout");
@@ -76,7 +75,11 @@ impl Position {
             // AfterDelegationModified runs before RemoveValidatorTokensAndShares.
             delegator.initialize(changes, period, rate, &remaining)?;
         }
-        let (updated, operator) = self.write(
+        // JailValidator and the token update share one final record in
+        // replay. The EndBlock index pass removes the previous rank.
+        let mut position = self;
+        position.validator.jailed = jailed;
+        let (updated, operator) = position.write(
             changes,
             &sender.sender,
             ExchangeRate {

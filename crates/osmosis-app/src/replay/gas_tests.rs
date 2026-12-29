@@ -317,12 +317,30 @@ fn native_send_gas_credits_an_existing_recipient() -> Result<()> {
     )
 }
 
-// Run v33's recorded delegation with only the target's jailed flag and
-// status changed. The reference gas comes from the same synthetic state
-// in the Go handler. Both module account proofs come from the parent.
+// Change the target status and jail flag in the recorded delegation.
+// The Go handler uses the not-bonded pool for all three cases but
+// writes the power index only for validators outside jail.
 #[test]
 fn delegation_gas_with_a_jailed_validator() -> Result<()> {
-    use celestia_proto::cosmos::staking::v1beta1::{BondStatus, MsgDelegate, Validator};
+    use celestia_proto::cosmos::staking::v1beta1::BondStatus;
+    check_inactive_delegation(BondStatus::Unbonded, true, 382_982)
+}
+
+#[test]
+fn delegation_gas_with_unjailed_standby_validators() -> Result<()> {
+    use celestia_proto::cosmos::staking::v1beta1::BondStatus;
+    for status in [BondStatus::Unbonded, BondStatus::Unbonding] {
+        check_inactive_delegation(status, false, 386_404)?;
+    }
+    Ok(())
+}
+
+fn check_inactive_delegation(
+    status: celestia_proto::cosmos::staking::v1beta1::BondStatus,
+    jailed: bool,
+    expected_gas: i64,
+) -> Result<()> {
+    use celestia_proto::cosmos::staking::v1beta1::{MsgDelegate, Validator};
     let rpc = Recording(serde_json::from_str(include_str!(
         "../../../osmosis-verify/tests/fixtures/delegate-gas-79262160.json"
     ))?);
@@ -343,8 +361,8 @@ fn delegation_gas_with_a_jailed_validator() -> Result<()> {
     let op = cosmos_sdk_store::length_prefixed(&staking::operator(&msg.validator_address)?)?;
     let key = cosmos_sdk_store::address_key(keys::VALIDATORS, &op);
     let mut target: Validator = decode(&read(&parent, "staking", &key)?)?;
-    target.status = BondStatus::Unbonded as i32;
-    target.jailed = true;
+    target.status = status as i32;
+    target.jailed = jailed;
     input.set("staking", key, target.encode_to_vec());
     let delivery = run_admitted(
         &input.overlay(&parent),
@@ -357,7 +375,7 @@ fn delegation_gas_with_a_jailed_validator() -> Result<()> {
         0,
     )?;
     assert_eq!(delivery.receipt.code, 0);
-    assert_eq!(delivery.receipt.gas_used, Some(382_982));
+    assert_eq!(delivery.receipt.gas_used, Some(expected_gas));
     let value = amount(msg.amount.context("missing deposit")?.amount.as_bytes())?;
     for (pool, credited) in [
         ("bonded_tokens_pool", false),
