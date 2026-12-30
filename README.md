@@ -947,6 +947,13 @@ altogether.
   79,260,044 pool 1470 paid 79,633,730,187 base units of BADKID and
   520,817 uosmo. The recorder is `scripts/record_exit.py`. These joins and exits
   stop on unsupported token-factory hooks.
+  A `MsgExitSwapShareAmountIn` first withdraws proportionally. Each other
+  asset then swaps into the requested denomination against the updated
+  reserves. These swaps pay the pool spread and bypass poolmanager routing.
+  At 79,292,973 the signed exit from pool 679 exchanged three assets and
+  returned 1,114,625,497 base units. The keeper test includes the next
+  transaction's net input to compare all four reserves at the block boundary.
+  Recreate the proofs with `scripts/record_single_exit.py`.
 - Stableswap pools preserve the stored scaling factors and governance
   fields. At 79,256,208 the test checks all four reserves of pool 3700
   and twelve signed price records. The keeper prices each direction
@@ -1428,14 +1435,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,292,001. The 9,176 transactions and block handlers produced
-514,860 writes across 37,000 consecutive blocks. Each commit matched the
+reached 79,293,001. The 9,642 transactions and block handlers produced
+528,787 writes across 38,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,292,001 all 39 reopened store roots matched proofs from a
+through 79,293,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`62CCF41F1CE903C43364B9E52551D42FF0D637EF887D9237628C84BB25E4D574`.
+`AA6AB44A5FB5BA1B5CD008E796AD9999DC24DFFFF5E79EC21C520364BAAF5E03`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
