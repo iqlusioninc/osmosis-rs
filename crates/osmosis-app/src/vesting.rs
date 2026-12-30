@@ -1,10 +1,10 @@
-//! Cosmos vesting records shared by bank queries, payments and staking refunds.
+//! Cosmos vesting records shared by bank queries, payments and staking.
 
 use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::cosmos::auth::v1beta1::BaseAccount;
 use celestia_proto::cosmos::base::v1beta1::Coin as PbCoin;
 use celestia_proto::cosmos::vesting::v1beta1 as pb;
-use cosmos_sdk_coins::vesting::{self, Amounts, Delegated, DelegatedCoins, Schedule};
+use cosmos_sdk_coins::vesting::{self, Amounts, DelegatedCoins, Schedule};
 use cosmos_sdk_math::Int;
 use prost::Message;
 
@@ -91,7 +91,7 @@ impl Account {
         })
     }
 
-    pub(crate) fn locked(&self, now: i64) -> Result<Amounts> {
+    fn unvested(&self, now: i64) -> Result<Amounts> {
         let original = amounts(&self.base.original_vesting)?;
         let vested = self
             .schedule
@@ -103,7 +103,35 @@ impl Account {
                 |p| amounts(&p.amount),
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        let remaining = vesting::unvested(&original, vested)?;
+        Ok(vesting::unvested(&original, vested)?)
+    }
+
+    pub(crate) fn locked(&self, now: i64) -> Result<Amounts> {
+        Ok(vesting::locked(
+            self.unvested(now)?,
+            &amounts(&self.base.delegated_vesting)?,
+        )?)
+    }
+
+    // The bank allocates locked coins before free coins. Recompute the
+    // lock for later messages, retaining the original schedule in the record.
+    pub(crate) fn delegate(
+        &mut self,
+        now: i64,
+        denom: &str,
+        balance: Int,
+        payment: &Int,
+    ) -> Result<Amounts> {
+        let remaining = self.unvested(now)?;
+        let tracked = DelegatedCoins::delegate(
+            amounts(&self.base.delegated_vesting)?,
+            amounts(&self.base.delegated_free)?,
+            &[(denom.to_owned(), balance)],
+            &remaining,
+            &[(denom.to_owned(), payment.clone())],
+            |(d, n)| (d, n),
+        )?;
+        self.set_delegated(tracked);
         Ok(vesting::locked(
             remaining,
             &amounts(&self.base.delegated_vesting)?,
@@ -114,18 +142,21 @@ impl Account {
     // and account fields when writing the updated record back.
     pub(crate) fn undelegate(mut self, denom: &str, payout: &Int) -> Result<(u64, Vec<u8>)> {
         let number = self.signer()?.account_number;
-        let tracked = DelegatedCoins::track(
+        let tracked = DelegatedCoins::undelegate(
             amounts(&self.base.delegated_vesting)?,
             amounts(&self.base.delegated_free)?,
             [(denom, payout)],
-            Delegated::undelegate,
         )?;
+        self.set_delegated(tracked);
+        Ok((number, self.encode()))
+    }
+
+    fn set_delegated(&mut self, tracked: DelegatedCoins) {
         (self.base.delegated_vesting, self.base.delegated_free) =
             tracked.into_coins(|denom, amount| PbCoin {
                 denom,
                 amount: amount.to_string(),
             });
-        Ok((number, self.encode()))
     }
 
     pub(crate) fn signer(&self) -> Result<&BaseAccount> {
@@ -140,7 +171,7 @@ impl Account {
         self.encode()
     }
 
-    fn encode(self) -> Vec<u8> {
+    pub(crate) fn encode(self) -> Vec<u8> {
         let base_vesting_account = Some(self.base);
         match self.schedule {
             Schedule::Continuous { start, .. } => pb::ContinuousVestingAccount {

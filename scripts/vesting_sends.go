@@ -1,4 +1,5 @@
 // From the Osmosis v33.0.0 checkout, go run /path/to/scripts/vesting_sends.go.
+// Pass stake to record signed delegations on a deterministic local validator.
 // Use an isolated local chain. These test accounts have no external funds.
 package main
 
@@ -11,8 +12,10 @@ import (
 	"time"
 
 	sdkerrors "cosmossdk.io/errors"
+	math "cosmossdk.io/math"
 	abci "github.com/cometbft/cometbft/abci/types"
 	"github.com/cosmos/cosmos-sdk/client"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
@@ -21,6 +24,8 @@ import (
 	vest "github.com/cosmos/cosmos-sdk/x/auth/vesting/types"
 	"github.com/cosmos/cosmos-sdk/x/bank/testutil"
 	bank "github.com/cosmos/cosmos-sdk/x/bank/types"
+	stakingkeeper "github.com/cosmos/cosmos-sdk/x/staking/keeper"
+	staking "github.com/cosmos/cosmos-sdk/x/staking/types"
 	"github.com/osmosis-labs/osmosis/v33/app"
 )
 
@@ -49,7 +54,11 @@ func signed(ctx sdk.Context, cfg client.TxConfig, key *secp256k1.PrivKey, accoun
 	sig := signing.SignatureV2{PubKey: key.PubKey(), Data: data, Sequence: account.GetSequence()}
 	builder := cfg.NewTxBuilder()
 	must(builder.SetMsgs(msgs...))
-	builder.SetGasLimit(300000)
+	if len(msgs) > 2 {
+		builder.SetGasLimit(600000)
+	} else {
+		builder.SetGasLimit(300000)
+	}
 	builder.SetFeeAmount(native(amount))
 	must(builder.SetSignatures(sig))
 	signer := authsigning.SignerData{Address: account.GetAddress().String(), ChainID: chain, AccountNumber: account.GetAccountNumber(), Sequence: sig.Sequence}
@@ -63,9 +72,29 @@ func signed(ctx sdk.Context, cfg client.TxConfig, key *secp256k1.PrivKey, accoun
 
 // Keep the bank and auth inputs for the deterministic test accounts,
 // omitting unrelated validators generated during the Go app's setup.
-func capture(a *app.OsmosisApp, ctx sdk.Context, owners []sdk.AccAddress) records {
+func validator(a *app.OsmosisApp, ctx sdk.Context) sdk.ValAddress {
+	pub := ed25519.GenPrivKeyFromSecret([]byte("osmosis-rs local staking validator")).PubKey()
+	operator := sdk.ValAddress(pub.Address())
+	owner := sdk.AccAddress(operator)
+	a.AccountKeeper.SetAccount(ctx, a.AccountKeeper.NewAccountWithAddress(ctx, owner))
+	stake := sdk.NewInt64Coin("uosmo", 2000000)
+	must(testutil.FundAccount(ctx, a.BankKeeper, owner, sdk.NewCoins(stake)))
+	rate := math.LegacyNewDecWithPrec(1, 1)
+	commission := staking.NewCommissionRates(rate, rate, rate)
+	msg, err := staking.NewMsgCreateValidator(operator.String(), pub, stake, staking.NewDescription("local", "", "", "", ""), commission, math.OneInt())
+	must(err)
+	_, err = stakingkeeper.NewMsgServerImpl(a.StakingKeeper).CreateValidator(ctx, msg)
+	must(err)
+	return operator
+}
+
+func capture(a *app.OsmosisApp, ctx sdk.Context, owners []sdk.AccAddress, operator sdk.ValAddress) records {
 	out := records{}
-	for _, name := range []string{"acc", "bank", "wasm", "params", "txfees"} {
+	names := []string{"acc", "bank", "wasm", "params", "txfees"}
+	if len(operator) != 0 {
+		names = append(names, "staking", "distribution")
+	}
+	for _, name := range names {
 		it := ctx.KVStore(a.GetKey(name)).Iterator(nil, nil)
 		for ; it.Valid(); it.Next() {
 			k, v := it.Key(), it.Value()
@@ -81,6 +110,8 @@ func capture(a *app.OsmosisApp, ctx sdk.Context, owners []sdk.AccAddress) record
 				for _, addr := range owners {
 					include = include || bytes.Contains(k, addr)
 				}
+			case "staking", "distribution":
+				include = bytes.Contains(k, operator) || bytes.Equal(v, operator) || len(k) == 1
 			case "wasm":
 				include = bytes.Equal(k, []byte{8})
 			case "params":
@@ -113,6 +144,11 @@ func changes(before, after records) records {
 }
 
 func main() {
+	withStake := len(os.Args) == 2 && os.Args[1] == "stake"
+	if withStake {
+		// Build the local validator set with the Osmosis staking token.
+		sdk.DefaultBondDenom = "uosmo"
+	}
 	home, err := os.MkdirTemp("", "osmosis-bank-")
 	must(err)
 	defer os.RemoveAll(home)
@@ -131,6 +167,11 @@ func main() {
 	ak.SetAccount(ctx, ak.NewAccountWithAddress(ctx, dest))
 	collector := ak.GetModuleAccount(ctx, auth.FeeCollectorName)
 	owners := []sdk.AccAddress{dest, collector.GetAddress()}
+	var operator sdk.ValAddress
+	if withStake {
+		operator = validator(a, ctx)
+		owners = append(owners, ak.GetModuleAddress(staking.NotBondedPoolName))
+	}
 	names := []string{"continuous", "delayed", "periodic", "permanent"}
 	var signers []*secp256k1.PrivKey
 	for i, name := range names {
@@ -163,7 +204,7 @@ func main() {
 		}
 		must(testutil.FundAccount(ctx, bk, owner, sdk.NewCoins(sdk.NewInt64Coin("uatom", 120), sdk.NewInt64Coin("uosmo", 130000))))
 	}
-	prev := capture(a, ctx, owners)
+	prev := capture(a, ctx, owners, operator)
 	result := struct {
 		Chain        string
 		Height, Time int64
@@ -179,7 +220,7 @@ func main() {
 			encoded, err := cfg.TxEncoder()(tx)
 			must(err)
 			gas, _, deliverErr := a.SimDeliver(cfg.TxEncoder(), tx)
-			after := capture(a, ctx, owners)
+			after := capture(a, ctx, owners, operator)
 			row := receipt{Name: names[i] + "/" + label, Tx: hex.EncodeToString(encoded), Gas: gas.GasUsed, Final: changes(prev, after)}
 			if deliverErr != nil {
 				_, row.Code, _ = sdkerrors.ABCIInfo(deliverErr, false)
@@ -189,6 +230,20 @@ func main() {
 		}
 		direct := signing.SignMode_SIGN_MODE_DIRECT
 		msg := func(to sdk.AccAddress, n int64) *bank.MsgSend { return bank.NewMsgSend(owner, to, native(n)) }
+		if len(operator) != 0 {
+			delegate := func(n int64) sdk.Msg {
+				return staking.NewMsgDelegate(owner.String(), operator.String(), sdk.NewInt64Coin("uosmo", n))
+			}
+			deliver("locked", direct, fee, delegate(2500))
+			// Delegating locked coins reduces both the balance and the lock.
+			// A self-send of all spendable coins must still succeed.
+			deliver("batch", direct, 2*fee, delegate(500), msg(owner, spendable("uosmo")-2*fee), delegate(500))
+			deliver("mixed", signing.SignMode_SIGN_MODE_LEGACY_AMINO_JSON, fee, delegate(7000))
+			deliver("free", direct, fee, delegate(2000))
+			deliver("rollback", direct, fee, delegate(500), msg(dest, 130000))
+			deliver("short", direct, fee, delegate(130000))
+			continue
+		}
 		deliver("first", direct, fee, msg(dest, 100))
 		deliver("one-over", direct, fee, msg(dest, spendable("uosmo")-fee+1))
 		deliver("self", direct, fee, msg(owner, spendable("uosmo")-fee+1))

@@ -5,7 +5,7 @@ mod auction;
 mod basic;
 pub(super) mod grant;
 mod vesting;
-pub(super) use vesting::track_undelegation;
+pub(super) use vesting::{track_delegation, track_undelegation};
 #[cfg(feature = "wasm")]
 pub(super) mod smart;
 #[cfg(all(test, feature = "wasm"))]
@@ -310,7 +310,8 @@ pub(super) fn ensure_recipient(
 
 pub(super) struct Admission {
     pub tx: Authenticated,
-    pub locked: cosmos_sdk_coins::vesting::Amounts,
+    // An empty vesting lock still requires tracking new delegations.
+    pub locked: Option<cosmos_sdk_coins::vesting::Amounts>,
     pub gas: Option<super::meter::Meter>,
     #[cfg(feature = "wasm")]
     pub hooks: Option<smart::Hooks>,
@@ -601,6 +602,7 @@ fn admit(
         .sequence
         .checked_add(1)
         .context("sequence overflow")?;
+    let locked = grant.is_some().then_some(locked);
     let wrapper = vesting::wrap(grant, &account);
     store_account(
         store,

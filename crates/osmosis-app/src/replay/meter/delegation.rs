@@ -29,15 +29,16 @@ const STAKE: &str = "staking";
 const DIST: &str = "distribution";
 
 impl Meter {
-    pub(super) fn delegate(
+    pub(in crate::replay) fn delegate(
         &mut self,
         store: &impl OrderedStore,
         writes: &Changes,
-        tx: &tx::Authenticated,
+        owner: &[u8],
+        message: &[u8],
         height: u64,
+        rejected: bool,
     ) -> Result<()> {
-        let msg: MsgDelegate = decode(&tx.messages[0].value)?;
-        let owner = tx.address.as_slice();
+        let msg: MsgDelegate = decode(message)?;
         let validator = operator(&msg.validator_address)?;
         let op = length_prefixed(&validator)?;
         let account = length_prefixed(owner)?;
@@ -60,7 +61,7 @@ impl Meter {
         if held.is_some() {
             self.withdraw(store, &old, &start_key, &op, height)?;
         }
-        let credited = self.pay_rewards(store, writes, Some(&msg), owner)?;
+        let credited = self.pay_rewards(store, writes, (!rejected).then_some(&msg), owner)?;
         if held.is_some() {
             self.settle_rewards(store, &after, &old, &start_key, &op)?;
         }
@@ -74,6 +75,11 @@ impl Meter {
         else {
             anyhow::bail!("expected account-funded delegation")
         };
+        if rejected {
+            self.stake_accounts(store, owner, &balances::module(pool))?;
+            self.get(&after, "bank", &Self::balance_key(owner)?)?;
+            return Ok(());
+        }
         self.stake_tokens(store, &after, owner, pool, credited.as_deref())?;
         self.bond_writes(&after, &validator, keys, &old, &start_key)
     }
@@ -463,7 +469,22 @@ impl Meter {
         } else {
             self.balance(store, after, owner)?;
         }
-        self.account(store, owner)?;
+        // TrackDelegation reads every delegator but writes the account
+        // and its account-number index only for a vesting record.
+        let key = cosmos_sdk_store::auth::account_key(owner);
+        let previous = self.read(store, "acc", &key)?;
+        let updated = read(after, "acc", &key)?;
+        if previous != updated {
+            let wrapper: super::Any = decode(&updated)?;
+            let account =
+                crate::vesting::Account::decode(&wrapper.type_url, &wrapper.value, owner)?;
+            self.write_account(
+                owner,
+                account.signer()?.account_number,
+                Some(&previous),
+                updated,
+            )?;
+        }
         self.balance(store, after, &pool)
     }
 }

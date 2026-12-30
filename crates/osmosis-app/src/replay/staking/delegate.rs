@@ -145,13 +145,24 @@ impl<'a> From<&'a tx::Authenticated> for Owner<'a> {
     }
 }
 
+// Only a failed account debit maps to insufficient funds here. In
+// particular, a distribution payout failure must still stop replay.
+#[derive(Debug)]
+pub(in crate::replay) struct InsufficientStake;
+
+impl std::fmt::Display for InsufficientStake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("insufficient funds for delegation")
+    }
+}
+
 pub(in crate::replay) fn apply(
     store: &impl OrderedStore,
     height: i64,
     sender: &tx::Authenticated,
     bytes: &[u8],
     changes: &mut Changes,
-) -> Result<Vec<u8>> {
+) -> Result<Int> {
     let msg: MsgDelegate = decode(bytes)?;
     delegate(store, height, sender.into(), &msg, changes)
 }
@@ -168,7 +179,8 @@ pub(in crate::replay) fn authorized(
         sender: &msg.delegator_address,
         address: &address,
     };
-    delegate(store, height, owner, msg, changes)
+    delegate(store, height, owner, msg, changes)?;
+    Ok(Vec::new())
 }
 
 fn delegate(
@@ -177,11 +189,11 @@ fn delegate(
     sender: Owner<'_>,
     msg: &MsgDelegate,
     changes: &mut Changes,
-) -> Result<Vec<u8>> {
+) -> Result<Int> {
     let (value, _) = request(store, sender, &msg.delegator_address, msg.amount.clone())?;
     let stake = Position::load(store, sender, &msg.validator_address)?;
     stake.bond(store, changes, height, sender, Funding::Account, &value)?;
-    Ok(Vec::new())
+    Ok(value)
 }
 
 fn request(
@@ -239,7 +251,12 @@ impl Funding {
         };
         match transfer {
             DelegationTransfer::Stay => Ok(()),
-            DelegationTransfer::FromAccount(pool) => send(owner, pool),
+            DelegationTransfer::FromAccount(pool) => match send(owner, pool) {
+                Err(err) if err.is::<balances::InsufficientBalance>() => {
+                    Err(err.context(InsufficientStake))
+                }
+                result => result,
+            },
             DelegationTransfer::Bond => send(&balances::module(NOT_BONDED_POOL), BONDED_POOL),
             DelegationTransfer::Unbond => send(&balances::module(BONDED_POOL), NOT_BONDED_POOL),
         }

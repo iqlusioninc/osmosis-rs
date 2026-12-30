@@ -5,7 +5,7 @@ use anyhow::Result;
 use cosmos_sdk_store::auth;
 use osmosis_state::{Changes, Store};
 
-use super::{DENOM, Delivery, KV, Meter};
+use super::{DENOM, KV, Meter};
 use crate::replay::{amount, balances, decode, read, send, tx};
 
 impl Meter {
@@ -41,30 +41,35 @@ impl Meter {
         Ok(())
     }
 
-    pub(super) fn native_send(
+    pub(in crate::replay) fn native_send(
         &mut self,
         store: &impl Store,
-        delivery: &Delivery,
-        tx: &tx::Authenticated,
+        writes: &Changes,
+        owner: &[u8],
+        message: &[u8],
+        code: u32,
     ) -> Result<()> {
-        let msg: send::Send = decode(&tx.messages[0].value)?;
+        let msg: send::Send = decode(message)?;
         let to = balances::address(&msg.to)?;
-        let after = delivery.changes.overlay(store);
+        let after = writes.overlay(store);
 
         self.send_enabled(store, DENOM)?;
-        if delivery.receipt.code == 4 {
+        if code == 5 && !send::enabled_for(store, [DENOM])? {
+            return Ok(());
+        }
+        if code == 4 {
             anyhow::ensure!(send::blocked(&to), "recipient was not blocked");
             return Ok(());
         }
         self.send_hooks(store)?;
-        self.account(store, &tx.address)?;
-        if delivery.receipt.code == 5 {
+        self.account(store, owner)?;
+        if code == 5 {
             // A rejected debit reads the locked coins and balance, then
             // returns before the first balance write or recipient lookup.
-            self.get(store, "bank", &Self::balance_key(&tx.address)?)?;
+            self.get(store, "bank", &Self::balance_key(owner)?)?;
             return Ok(());
         }
-        self.send_balances(store, &after, &tx.address, &to, &msg.coins[0])
+        self.send_balances(store, &after, owner, &to, &msg.coins[0])
     }
 
     pub(super) fn send_balances(
