@@ -1,3 +1,4 @@
+mod liquidity;
 mod scan;
 mod supply;
 

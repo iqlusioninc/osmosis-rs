@@ -252,6 +252,16 @@ impl<'a> Host<'a> {
                 single_coin(denom.as_bytes(), &value.to_string())
             }
             QueryRequest::Stargate { path, data }
+                if path == "/osmosis.poolmanager.v1beta1.Query/TotalPoolLiquidity"
+                    || path == "/osmosis.gamm.v1beta1.Query/TotalPoolLiquidity" =>
+            {
+                crate::pools::stargate_liquidity(
+                    &self.changes.overlay(self.base),
+                    &data,
+                    path == "/osmosis.gamm.v1beta1.Query/TotalPoolLiquidity",
+                )?
+            }
+            QueryRequest::Stargate { path, data }
                 if path == "/osmosis.poolmanager.v1beta1.Query/Pool" =>
             {
                 crate::pools::stargate_pool(&self.changes.overlay(self.base), &data)?
