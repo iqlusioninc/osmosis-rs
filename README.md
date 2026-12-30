@@ -898,15 +898,23 @@ invalid previous time or a nonincreasing timestamp. The [Go keeper
 comparison](scripts/record_downtime.go) checks the records immediately
 before and at each of the 25 thresholds.
 
+The v1 and v1beta1 governance handlers support single and weighted votes.
+The shared SDK checks the options and constructs the vote and voting-period
+keys. Osmosis enforces its 10,200-byte metadata limit. Signed votes on
+proposal 1074 at heights 79,021,541 and 79,039,010 check direct and Amino
+signing and the resulting v1 vote records. The proof fixtures come from
+`scripts/record_governance.py`. This covers voting on an active proposal.
+The rest of the proposal lifecycle still needs replay support.
+
 The shared `cosmos-sdk-signing` crate writes the outer sign document.
 Osmosis supplies its registered message names and canonical JSON values. The signed
 two-hop swap from block 79,255,089 checks the Amino name, memo and
 timeout height. Its fee balance is modeled in the test.
 The second transaction in 79,257,963 binds the minimum output of a
 split route. Replay matched both receipts and 124 writes for that block.
-The v33 Go transaction signing handler supplies twenty examples covering
-staking, single-asset and proportional joins, exits, GAMM and poolmanager swaps, split routes,
-concentrated liquidity withdrawals,
+The v33 Go transaction signing handler supplies 29 examples covering
+governance votes, staking, proportional and single-asset joins and exits,
+GAMM and poolmanager swaps, split routes, concentrated liquidity withdrawals,
 opening or adding to a position and collecting spread rewards. At 79,259,145 the signed
 withdrawal uses the scaled integer string for liquidity. The handler reads
 that string from the protobuf field. To compare the fixtures, put an Osmosis
@@ -1435,14 +1443,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,293,001. The 9,642 transactions and block handlers produced
-528,787 writes across 38,000 consecutive blocks. Each commit matched the
+reached 79,294,001. The 10,017 transactions and block handlers produced
+543,135 writes across 39,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,293,001 all 39 reopened store roots matched proofs from a
+through 79,294,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`AA6AB44A5FB5BA1B5CD008E796AD9999DC24DFFFF5E79EC21C520364BAAF5E03`.
+`E0462E4A053F3C6A13135FFA2E056260262F651F3E0C2F73742360FD887CB7A0`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

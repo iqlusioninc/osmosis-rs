@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::{Body, Fee};
 use crate::replay::{
-    Coin, amount, decode, rewards::withdraw::WITHDRAW, send, staking::delegate, swaps,
+    Coin, amount, decode, governance, rewards::withdraw::WITHDRAW, send, staking::delegate, swaps,
 };
 
 #[cfg(feature = "wasm")]
@@ -127,6 +127,10 @@ pub(super) fn sign_bytes(
                 delegate::legacy(entry)?
             }
             crate::replay::lockup::LOCK => crate::replay::lockup::legacy(&entry.value)?,
+            governance::VOTE
+            | governance::WEIGHTED
+            | governance::LEGACY
+            | governance::LEGACY_WEIGHTED => governance::legacy(entry)?,
             crate::replay::gamm::JOIN
             | crate::replay::gamm::EXIT
             | crate::replay::gamm::EXIT_SWAP
@@ -564,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_staking_and_liquidity_messages_match_v33_amino() -> Result<()> {
+    fn legacy_messages_match_v33_amino() -> Result<()> {
         let mut count = 0;
         for row in include_str!("../../../tests/fixtures/legacy-swaps.tsv").lines() {
             let mut fields = row.split('\t');
@@ -587,7 +591,7 @@ mod tests {
             );
             count += 1;
         }
-        assert_eq!(count, 22);
+        assert_eq!(count, 29);
         Ok(())
     }
 
