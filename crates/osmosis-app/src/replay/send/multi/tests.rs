@@ -103,7 +103,7 @@ fn check_single_payment(
     ] {
         let mut policy = Changes::default();
         policy.set(name, key, value);
-        let err = single(&policy.overlay(store), tx, &bytes, &mut writes)
+        let err = single(&policy.overlay(store), tx, &[], &bytes, &mut writes)
             .err()
             .context("bank policy not enforced")?;
         assert!(err.to_string().contains(reason), "{err:#}");
@@ -118,9 +118,9 @@ fn check_single_payment(
         "acc",
         cosmos_sdk_store::auth::account_key(&bank::address(recipient)?),
     );
-    assert!(single(&missing.overlay(&enabled), tx, &bytes, &mut writes).is_err());
+    assert!(single(&missing.overlay(&enabled), tx, &[], &bytes, &mut writes).is_err());
     assert_eq!(writes.iter().count(), 0);
-    single(&enabled, tx, &bytes, &mut writes)?;
+    single(&enabled, tx, &[], &bytes, &mut writes)?;
     assert_eq!(
         bank::balance(&writes.overlay(store), recipient, DENOM)?,
         bank::balance(store, recipient, DENOM)?.checked_add(&Int::from_u64(1))?
@@ -133,10 +133,10 @@ fn check_single_payment(
         .checked_add(&Int::from_u64(1))?
         .to_string()
         .into_bytes();
-    assert!(single(store, tx, &message.encode_to_vec(), &mut writes).is_err());
+    assert!(single(store, tx, &[], &message.encode_to_vec(), &mut writes).is_err());
     assert_eq!(writes.iter().count(), 0);
     message.coins[0].amount = balance.to_string().into_bytes();
-    single(store, tx, &message.encode_to_vec(), &mut writes)?;
+    single(store, tx, &[], &message.encode_to_vec(), &mut writes)?;
     assert_eq!(
         bank::balance(&writes.overlay(store), &tx.sender, DENOM)?,
         balance
@@ -166,6 +166,7 @@ fn check_rejections(
             apply(
                 &masked.overlay(store),
                 tx,
+                &[],
                 &msg.encode_to_vec(),
                 &mut writes
             )
@@ -180,6 +181,7 @@ fn check_rejections(
         apply(
             &missing.overlay(store),
             tx,
+            &[],
             &msg.encode_to_vec(),
             &mut writes
         )
@@ -196,7 +198,7 @@ fn check_rejections(
             3 => invalid.outputs[0].coins[0].denom = "uion".to_owned(),
             _ => invalid.outputs.clear(),
         }
-        assert!(apply(store, tx, &invalid.encode_to_vec(), &mut writes).is_err());
+        assert!(apply(store, tx, &[], &invalid.encode_to_vec(), &mut writes).is_err());
         assert_eq!(writes.iter().count(), 0);
     }
     Ok(())
@@ -220,13 +222,14 @@ fn check_self_payment(
         apply(
             &insufficient.overlay(store),
             tx,
+            &[],
             &msg.encode_to_vec(),
             &mut writes
         )
         .is_err()
     );
     assert_eq!(writes.iter().count(), 0);
-    apply(store, tx, &msg.encode_to_vec(), &mut writes)?;
+    apply(store, tx, &[], &msg.encode_to_vec(), &mut writes)?;
     let next = writes.overlay(store);
     assert_eq!(
         bank::balance(&next, &tx.sender, DENOM)?,

@@ -60,6 +60,7 @@ fn payment<'a>(raw: &'a [Coin], total: &mut CoinTotals) -> Result<Payment<'a>> {
 pub(in crate::replay) fn apply(
     store: &impl Store,
     sender: &tx::Authenticated,
+    locked: &[(String, cosmos_sdk_math::Int)],
     bytes: &[u8],
     changes: &mut Changes,
 ) -> Result<Vec<u8>> {
@@ -98,7 +99,14 @@ pub(in crate::replay) fn apply(
             }
             MultiSendStep::Debit => {
                 for (denom, value) in &debit {
-                    balances::adjust(store, &mut writes, &sender.address, denom, &value.neg())?;
+                    balances::adjust_unlocked(
+                        store,
+                        &mut writes,
+                        &sender.address,
+                        denom,
+                        &value.neg(),
+                        locked,
+                    )?;
                 }
             }
             MultiSendStep::Transfer(output, _) => {

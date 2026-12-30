@@ -526,7 +526,10 @@ fn run_admitted(
         context,
         &admitted.tx,
         epoch,
-        gas.as_mut(),
+        TxContext {
+            gas: gas.as_mut(),
+            locked: &admitted.locked,
+        },
         #[cfg(feature = "wasm")]
         vm,
         #[cfg(feature = "wasm")]
@@ -557,7 +560,7 @@ fn run_messages(
         &mut BlockContext::new(header),
         tx,
         &[],
-        None,
+        TxContext::default(),
         #[cfg(feature = "wasm")]
         vm,
         #[cfg(feature = "wasm")]
@@ -565,12 +568,19 @@ fn run_messages(
     )
 }
 
+/// Admission computes these once for the whole transaction.
+#[derive(Default)]
+struct TxContext<'a> {
+    gas: Option<&'a mut meter::Meter>,
+    locked: &'a [(String, cosmos_sdk_math::Int)],
+}
+
 fn run_messages_after_epoch(
     store: &impl OrderedStore,
     context: &mut BlockContext<'_>,
     tx: &tx::Authenticated,
     epoch: &[protocol::Swap],
-    mut gas: Option<&mut meter::Meter>,
+    TxContext { mut gas, locked }: TxContext<'_>,
     #[cfg(feature = "wasm")] mut vm: Option<&mut crate::wasm::Runtime<'_>>,
     #[cfg(feature = "wasm")] index: u32,
 ) -> Result<Delivery> {
@@ -865,9 +875,9 @@ fn run_messages_after_epoch(
                 tx::BID => Vec::new(),
                 send::MSG_SEND | send::multi::MULTI_SEND => {
                     let outcome = if message.type_url == send::MSG_SEND {
-                        send::apply(&parent, tx, &message.value, &mut writes)
+                        send::apply(&parent, tx, locked, &message.value, &mut writes)
                     } else {
-                        send::multi::apply(&parent, tx, &message.value, &mut writes)
+                        send::multi::apply(&parent, tx, locked, &message.value, &mut writes)
                     };
                     // Discard message writes on SDK rejection. Unsupported
                     // account and hook behavior must still stop replay.

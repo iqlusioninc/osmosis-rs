@@ -1,6 +1,65 @@
-//! Apply stake refunds to the original vesting records.
+//! Preserve the vesting wrapper on signed bank payments and stake refunds.
 use super::*;
 use cosmos_sdk_math::Int;
+
+/// Keep the account type and the payment's spend limits together.
+/// Plain bank messages cannot change the schedule or delegated coins.
+pub(super) struct Payer {
+    pub account: Account,
+    pub locked: cosmos_sdk_coins::vesting::Amounts,
+    pub grant: Option<Grant>,
+}
+
+#[derive(Clone)]
+pub(super) struct Grant {
+    url: String,
+    record: crate::vesting::Account,
+}
+
+impl Payer {
+    pub fn load(store: &impl Store, address: &[u8], body: &Body, now: i64) -> Result<Self> {
+        let bytes = read(store, "acc", &auth::account_key(address))?;
+        let wrapper: Any = decode(&bytes)?;
+        if wrapper.type_url == BASE_ACCOUNT {
+            return Ok(Self {
+                account: decode_base(address, &wrapper)?,
+                locked: Vec::new(),
+                grant: None,
+            });
+        }
+        #[cfg(feature = "wasm")]
+        ensure!(
+            body.extensions.is_empty(),
+            "vesting authenticator unsupported"
+        );
+        ensure!(
+            body.messages.iter().all(|msg| matches!(
+                msg.type_url.as_str(),
+                crate::replay::send::MSG_SEND | crate::replay::send::multi::MULTI_SEND
+            )),
+            "vesting signer requires bank sends"
+        );
+        let record = crate::vesting::Account::decode(&wrapper.type_url, &wrapper.value, address)?;
+        Ok(Self {
+            account: record.signer()?.clone(),
+            locked: record.locked(now)?,
+            grant: Some(Grant {
+                url: wrapper.type_url,
+                record,
+            }),
+        })
+    }
+}
+
+pub(super) fn wrap(grant: Option<Grant>, account: &Account) -> Any {
+    match grant {
+        None => wrap_account(account),
+        Some(grant) => Any {
+            type_url: grant.url,
+            value: grant.record.with_signer(account.clone()),
+        },
+    }
+}
 
 /// Bank TrackUndelegation runs before crediting the payout. This path only
 /// supports a staking refund. Other sends and signers still require their
@@ -124,6 +183,43 @@ mod tests {
         assert_eq!(read(&changes.overlay(&store), "acc", &key)?, expected);
         assert!(track_undelegation(&store, &mut changes, &OWNER, "uosmo", &Int::zero()).is_err());
         assert_eq!(read(&changes.overlay(&store), "acc", &key)?, expected);
+        Ok(())
+    }
+
+    // Unsupported messages must not reuse the plain bank path with stale locks.
+    #[test]
+    fn a_vesting_signer_requires_only_bank_messages() -> Result<()> {
+        let first = include_str!("../../../tests/fixtures/vesting-refunds.tsv")
+            .lines()
+            .next()
+            .context("first refund")?;
+        let store = Before(hex::decode(first.split('\t').nth(2).context("account")?)?);
+        let mut body = Body {
+            messages: vec![Any {
+                type_url: crate::replay::send::MSG_SEND.into(),
+                value: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let payer = Payer::load(&store, &OWNER, &body, 106)?;
+        assert!(payer.grant.is_some());
+        body.messages.push(Any {
+            type_url: BID.into(),
+            value: Vec::new(),
+        });
+        let error = Payer::load(&store, &OWNER, &body, 106)
+            .err()
+            .context("accepted a mixed batch")?;
+        assert_eq!(error.to_string(), "vesting signer requires bank sends");
+        #[cfg(feature = "wasm")]
+        {
+            body.messages.truncate(1);
+            body.extensions.push(Any::default());
+            let error = Payer::load(&store, &OWNER, &body, 106)
+                .err()
+                .context("accepted an authenticator")?;
+            assert_eq!(error.to_string(), "vesting authenticator unsupported");
+        }
         Ok(())
     }
 }

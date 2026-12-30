@@ -65,7 +65,7 @@ fn native_send_creates_the_recorded_account() -> Result<()> {
         }],
     };
     let mut writes = Changes::default();
-    apply(&before, &sender()?, &send.encode_to_vec(), &mut writes)?;
+    apply(&before, &sender()?, &[], &send.encode_to_vec(), &mut writes)?;
     let to = balances::address(TO)?;
     // The Any value includes the account number and no key or sequence.
     let value = hex::decode(concat!(
@@ -114,7 +114,7 @@ fn multi_send_allocates_once_per_new_address_and_rolls_back_on_collision() -> Re
     let conflict = Before {
         occupied: Some(NEXT + 1),
     };
-    let Err(err) = multi::apply(&conflict, &sender()?, &msg, &mut writes) else {
+    let Err(err) = multi::apply(&conflict, &sender()?, &[], &msg, &mut writes) else {
         anyhow::bail!("expected account number collision");
     };
     assert!(
@@ -123,7 +123,7 @@ fn multi_send_allocates_once_per_new_address_and_rolls_back_on_collision() -> Re
     );
     assert_eq!(writes.iter().count(), 0);
     let before = Before { occupied: None };
-    multi::apply(&before, &sender()?, &msg, &mut writes)?;
+    multi::apply(&before, &sender()?, &[], &msg, &mut writes)?;
     for (n, recipient) in [(NEXT, TO), (NEXT + 1, second)] {
         assert_eq!(
             writes.get(&before, "acc", &auth::number_key(n))?,
@@ -228,6 +228,7 @@ fn factory_send_credits_the_recorded_asset_and_checks_every_denom() -> Result<()
         apply(
             &extra.overlay(&initial.overlay(&before)),
             &signed,
+            &[],
             &msg.encode_to_vec(),
             writes,
         )

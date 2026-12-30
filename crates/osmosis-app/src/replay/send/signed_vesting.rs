@@ -1,0 +1,125 @@
+//! Signed payments run in order against Osmosis v33 SimDeliver.
+use anyhow::{Context as _, Result};
+use osmosis_state::Changes;
+use serde::Deserialize;
+
+use crate::replay::{
+    BlockContext, balances,
+    recorded::{Empty, Rows, records, store_delta},
+    run_admitted, tx,
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Reference {
+    chain: String,
+    height: i64,
+    time: i64,
+    parent: Rows,
+    cases: Vec<Case>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Case {
+    name: String,
+    tx: String,
+    code: u32,
+    gas: i64,
+    #[serde(rename = "Final")]
+    final_: Rows,
+}
+
+#[test]
+fn signed_vesting_bank_payments_match_osmosis_v33() -> Result<()> {
+    let reference: Reference = serde_json::from_str(include_str!("signed-vesting.json"))?;
+    assert_eq!(reference.cases.len(), 32);
+    let mut block = ctypes::Block::default();
+    block.header.chain_id = reference.chain;
+    block.header.height = reference.height;
+    block.header.time = ctypes::Time::from_unix(reference.time, 123_456_789);
+    let mut current = records(&reference.parent)?;
+    let mut measured = 0;
+    for case in reference.cases {
+        let before = current.overlay(&Empty);
+        let index = block.data.txs.len();
+        block.data.txs.push(ctypes::Tx(hex::decode(&case.tx)?));
+        let mut writes = Changes::default();
+        let signed = tx::authenticate_at(
+            &before,
+            &block,
+            index,
+            &mut writes,
+            #[cfg(feature = "wasm")]
+            None,
+        );
+        if case.name.ends_with("/fee") {
+            // A failed ante handler leaves even the tx counter untouched.
+            let error = signed.err().context("spent locked fees")?;
+            assert!(
+                error.is::<balances::InsufficientBalance>(),
+                "{} {error:#}",
+                case.name
+            );
+            assert_eq!(case.code, 5);
+            assert!(case.final_.is_empty());
+            assert_eq!(writes.iter().count(), 0);
+            block.data.txs.pop();
+            continue;
+        }
+        let signed = signed.with_context(|| case.name.clone())?;
+        let delivered = run_admitted(
+            &writes.overlay(&before),
+            &mut BlockContext::new(&block.header),
+            &signed,
+            &[],
+            #[cfg(feature = "wasm")]
+            None,
+            #[cfg(feature = "wasm")]
+            u32::try_from(index)?,
+        )
+        .with_context(|| case.name.clone())?;
+        assert_eq!(delivered.receipt.code, case.code, "{}", case.name);
+        if let Some(gas) = delivered.receipt.gas_used {
+            assert_eq!(gas, case.gas, "{}", case.name);
+            measured += 1;
+        }
+        writes.extend(delivered.changes);
+        assert_eq!(
+            store_delta(&before, &writes, true)?,
+            case.final_,
+            "{}",
+            case.name
+        );
+        current.extend(writes);
+    }
+    assert_eq!(measured, 16);
+    Ok(())
+}
+
+#[test]
+fn invalid_vesting_signature_leaves_fees_and_account_untouched() -> Result<()> {
+    let reference: Reference = serde_json::from_str(include_str!("signed-vesting.json"))?;
+    let initial = records(&reference.parent)?;
+    let mut bytes = hex::decode(&reference.cases.first().context("missing first case")?.tx)?;
+    *bytes.last_mut().context("missing signature")? ^= 1;
+    let mut block = ctypes::Block::default();
+    block.header.chain_id = reference.chain;
+    block.header.height = reference.height;
+    block.header.time = ctypes::Time::from_unix(reference.time, 123_456_789);
+    block.data.txs.push(ctypes::Tx(bytes));
+    let mut writes = Changes::default();
+    let error = tx::authenticate_at(
+        &initial.overlay(&Empty),
+        &block,
+        0,
+        &mut writes,
+        #[cfg(feature = "wasm")]
+        None,
+    )
+    .err()
+    .context("accepted invalid signature")?;
+    assert_eq!(error.to_string(), "invalid direct signature");
+    assert_eq!(writes.iter().count(), 0);
+    Ok(())
+}

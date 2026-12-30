@@ -92,8 +92,7 @@ fn locked_balance(store: &(impl Store + ?Sized), owner: &[u8], denom: &str) -> R
             let vesting = crate::vesting::Account::decode(url, &wrapper.value, owner)?;
             let (seconds, _) = crate::clock::last_block_time(store)?;
             let locked = vesting.locked(seconds)?;
-            let entry = cosmos_sdk_types::coins::find(&locked, denom, |coin| &coin.0);
-            return Ok(entry.map_or_else(Int::zero, |coin| coin.1.clone()));
+            return Ok(locked_amount(&locked, denom));
         }
     };
     ensure!(address(&base.address)? == owner, "account address mismatch");
@@ -166,14 +165,23 @@ impl std::fmt::Display for InsufficientBalance {
 
 impl std::error::Error for InsufficientBalance {}
 
-fn after_debit(denom: &str, balance: &Int, value: &Int) -> Result<Int> {
+fn locked_amount(locked: &[(String, Int)], denom: &str) -> Int {
+    cosmos_sdk_types::coins::find(locked, denom, |c| &c.0).map_or_else(Int::zero, |c| c.1.clone())
+}
+
+fn after_debit(denom: &str, balance: &Int, value: &Int, locked: &[(String, Int)]) -> Result<Int> {
     use cosmos_sdk_coins::bank::{DebitError, debit_unlocked};
 
-    debit_unlocked(crate::SDK_VERSION, denom, balance, &Int::zero(), value).map_err(|error| {
-        match error {
-            DebitError::InsufficientFunds(_) => InsufficientBalance.into(),
-            other => other.into(),
-        }
+    debit_unlocked(
+        crate::SDK_VERSION,
+        denom,
+        balance,
+        &locked_amount(locked, denom),
+        value,
+    )
+    .map_err(|error| match error {
+        DebitError::InsufficientFunds(_) => InsufficientBalance.into(),
+        other => other.into(),
     })
 }
 
@@ -184,6 +192,19 @@ pub(crate) fn transfer(
     to: &[u8],
     denom: &str,
     value: &Int,
+) -> Result<()> {
+    transfer_unlocked(store, changes, from, to, denom, value, &[])
+}
+
+/// Transfer only spendable funds, retaining the locked balance on the sender.
+pub(crate) fn transfer_unlocked(
+    store: &impl Store,
+    changes: &mut Changes,
+    from: &[u8],
+    to: &[u8],
+    denom: &str,
+    value: &Int,
+    locked: &[(String, Int)],
 ) -> Result<()> {
     ensure!(!value.is_negative(), "negative transfer");
     if value.is_zero() {
@@ -198,9 +219,7 @@ pub(crate) fn transfer(
         stored_amount(&raw)
     };
     let start = balance(&debit)?;
-    // Supported transfer sources have no vesting lock. Unsupported
-    // vesting signers remain excluded at admission.
-    let left = after_debit(denom, &start, value)?;
+    let left = after_debit(denom, &start, value, locked)?;
     if from == to {
         // Go debits and then credits the same account. Validate the debit
         // first and keep the write even when the final amount is unchanged.
@@ -220,6 +239,17 @@ pub(crate) fn adjust(
     denom: &str,
     delta: &Int,
 ) -> Result<()> {
+    adjust_unlocked(store, changes, owner, denom, delta, &[])
+}
+
+pub(crate) fn adjust_unlocked(
+    store: &impl Store,
+    changes: &mut Changes,
+    owner: &[u8],
+    denom: &str,
+    delta: &Int,
+    locked: &[(String, Int)],
+) -> Result<()> {
     let current = changes
         .get(store, "bank", &key(owner, denom)?)?
         .as_deref()
@@ -227,7 +257,7 @@ pub(crate) fn adjust(
         .transpose()?
         .unwrap_or_else(Int::zero);
     let next = if delta.is_negative() {
-        after_debit(denom, &current, &delta.neg())?
+        after_debit(denom, &current, &delta.neg(), locked)?
     } else {
         current.checked_add(delta)?
     };

@@ -1,6 +1,7 @@
-//! Canonical Cosmos vesting records shared by bank queries and staking refunds.
+//! Cosmos vesting records shared by bank queries, payments and staking refunds.
 
 use anyhow::{Context as _, Result, bail, ensure};
+use celestia_proto::cosmos::auth::v1beta1::BaseAccount;
 use celestia_proto::cosmos::base::v1beta1::Coin as PbCoin;
 use celestia_proto::cosmos::vesting::v1beta1 as pb;
 use cosmos_sdk_coins::vesting::{self, Amounts, Delegated, DelegatedCoins, Schedule};
@@ -30,6 +31,7 @@ fn amounts(coins: &[PbCoin]) -> Result<Amounts> {
         .collect()
 }
 
+#[derive(Clone)]
 pub(crate) struct Account {
     base: pb::BaseVestingAccount,
     schedule: Schedule,
@@ -111,12 +113,7 @@ impl Account {
     // A refund only changes the delegated balances. Preserve the schedule
     // and account fields when writing the updated record back.
     pub(crate) fn undelegate(mut self, denom: &str, payout: &Int) -> Result<(u64, Vec<u8>)> {
-        let number = self
-            .base
-            .base_account
-            .as_ref()
-            .context("missing base account")?
-            .account_number;
+        let number = self.signer()?.account_number;
         let tracked = DelegatedCoins::track(
             amounts(&self.base.delegated_vesting)?,
             amounts(&self.base.delegated_free)?,
@@ -128,8 +125,24 @@ impl Account {
                 denom,
                 amount: amount.to_string(),
             });
+        Ok((number, self.encode()))
+    }
+
+    pub(crate) fn signer(&self) -> Result<&BaseAccount> {
+        self.base
+            .base_account
+            .as_ref()
+            .context("missing base account")
+    }
+
+    pub(crate) fn with_signer(mut self, account: BaseAccount) -> Vec<u8> {
+        self.base.base_account = Some(account);
+        self.encode()
+    }
+
+    fn encode(self) -> Vec<u8> {
         let base_vesting_account = Some(self.base);
-        let bytes = match self.schedule {
+        match self.schedule {
             Schedule::Continuous { start, .. } => pb::ContinuousVestingAccount {
                 base_vesting_account,
                 start_time: start,
@@ -149,7 +162,6 @@ impl Account {
                 base_vesting_account,
             }
             .encode_to_vec(),
-        };
-        Ok((number, bytes))
+        }
     }
 }

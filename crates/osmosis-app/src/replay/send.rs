@@ -7,6 +7,8 @@ pub(super) mod multi;
 mod recipients;
 #[cfg(test)]
 mod reference;
+#[cfg(test)]
+mod signed_vesting;
 
 pub(super) use recipients::{blocked, module_recipient};
 
@@ -115,12 +117,13 @@ pub(super) struct Send {
 pub(super) fn apply(
     store: &impl Store,
     sender: &tx::Authenticated,
+    locked: &[(String, cosmos_sdk_math::Int)],
     bytes: &[u8],
     changes: &mut Changes,
 ) -> Result<Vec<u8>> {
     let msg: Send = decode(bytes)?;
     ensure!(msg.from == sender.sender, "bank send signer mismatch");
-    pay(store, &sender.address, &msg, changes)
+    pay(store, &sender.address, locked, &msg, changes)
 }
 
 impl Send {
@@ -147,10 +150,11 @@ pub(super) fn payment(coins: &[Coin]) -> Result<Vec<(&str, cosmos_sdk_math::Int)
 pub(super) fn pay(
     store: &impl Store,
     owner: &[u8],
+    locked: &[(String, cosmos_sdk_math::Int)],
     msg: &Send,
     changes: &mut Changes,
 ) -> Result<Vec<u8>> {
-    pay_with_hooks(store, owner, msg, changes, |step, _| {
+    pay_with_hooks(store, owner, locked, msg, changes, |step, _| {
         if step == SendStep::BlockBeforeSend {
             for coin in &msg.coins {
                 check_hook_for(store, &coin.denom)?;
@@ -163,6 +167,7 @@ pub(super) fn pay(
 pub(super) fn pay_with_hooks(
     store: &impl Store,
     owner: &[u8],
+    locked: &[(String, cosmos_sdk_math::Int)],
     msg: &Send,
     changes: &mut Changes,
     mut hooks: impl FnMut(SendStep, &mut Changes) -> Result<()>,
@@ -182,7 +187,14 @@ pub(super) fn pay_with_hooks(
             SendStep::BlockBeforeSend | SendStep::TrackBeforeSend => hooks(step, &mut writes)?,
             SendStep::Debit => {
                 for (denom, value) in &payment {
-                    balances::adjust(store, &mut writes, owner, denom, &value.neg())?;
+                    balances::adjust_unlocked(
+                        store,
+                        &mut writes,
+                        owner,
+                        denom,
+                        &value.neg(),
+                        locked,
+                    )?;
                 }
             }
             SendStep::Credit => {
