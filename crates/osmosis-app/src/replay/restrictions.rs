@@ -39,17 +39,15 @@ pub(super) fn is_recovery(address: &[u8]) -> Result<bool> {
     Ok(address == balances::address(RECOVERY)?)
 }
 
+pub(super) fn frozen(height: i64, sender: &[u8]) -> Result<bool> {
+    static PERMANENT: Cached = OnceLock::new();
+    Ok(height >= ACTIVATION_HEIGHT && accounts(&PERMANENT, FROZEN)?.contains(sender))
+}
+
 /// Apply to both the outer signer and the owner of an authorized action.
 /// The clock comes from the verified block, never from the local machine.
 pub(super) fn check_signer(header: &Header, sender: &[u8]) -> Result<()> {
-    static PERMANENT: Cached = OnceLock::new();
-    if header.height < ACTIVATION_HEIGHT {
-        return Ok(());
-    }
-    ensure!(
-        !accounts(&PERMANENT, FROZEN)?.contains(sender),
-        "frozen Osmosis signer"
-    );
+    ensure!(!frozen(header.height, sender)?, "frozen Osmosis signer");
     ensure!(
         !recovery_locked(header.height, header.time.seconds, sender)?,
         "recovery lock transaction unsupported"

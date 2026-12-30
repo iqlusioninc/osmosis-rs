@@ -26,6 +26,8 @@ struct Case {
     tx: String,
     code: u32,
     gas: i64,
+    gas_wanted: Option<i64>,
+    data: Option<String>,
     #[serde(rename = "Final")]
     final_: Rows,
 }
@@ -48,6 +50,11 @@ fn signed_factory_fees_match_osmosis_v33() -> Result<()> {
 #[test]
 fn signed_factory_authority_matches_osmosis_v33() -> Result<()> {
     check(include_str!("signed-factory-authority.json"), 18, 16)
+}
+
+#[test]
+fn signed_factory_supply_matches_osmosis_v33() -> Result<()> {
+    check(include_str!("signed-factory-supply.json"), 42, 38)
 }
 
 #[test]
@@ -77,6 +84,17 @@ fn check(raw: &str, cases: usize, priced: usize) -> Result<()> {
             #[cfg(feature = "wasm")]
             None,
         );
+        if case.name.ends_with("/mint-zero") || case.name.ends_with("/burn-zero") {
+            let error = signed
+                .err()
+                .context("accepted nonpositive factory amount")?;
+            assert_eq!(error.to_string(), "nonpositive token factory amount");
+            assert_eq!(case.code, 10);
+            assert!(case.final_.is_empty());
+            assert_eq!(writes.iter().count(), 0);
+            block.data.txs.pop();
+            continue;
+        }
         if case.name.ends_with("/bad-metadata") {
             let error = signed.err().context("accepted invalid metadata")?;
             assert_eq!(
@@ -125,6 +143,12 @@ fn check(raw: &str, cases: usize, priced: usize) -> Result<()> {
         )
         .with_context(|| case.name.clone())?;
         assert_eq!(delivered.receipt.code, case.code, "{}", case.name);
+        if let Some(wanted) = case.gas_wanted {
+            assert_eq!(delivered.receipt.gas_wanted, wanted, "{}", case.name);
+        }
+        if let Some(data) = case.data {
+            assert_eq!(delivered.receipt.data, hex::decode(data)?, "{}", case.name);
+        }
         if let Some(gas) = delivered.receipt.gas_used {
             assert_eq!(gas, case.gas, "{}", case.name);
             measured += 1;

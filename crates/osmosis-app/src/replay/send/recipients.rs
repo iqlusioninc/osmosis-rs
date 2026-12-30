@@ -49,7 +49,6 @@ const MODULES: ModuleAccounts = ModuleAccounts {
 };
 
 // Token factory excludes all named modules, including bank receivers.
-#[cfg(feature = "wasm")]
 pub(in crate::replay) fn registered(address: &[u8]) -> bool {
     static REGISTERED: OnceLock<BTreeSet<[u8; 20]>> = OnceLock::new();
     REGISTERED
@@ -90,7 +89,7 @@ pub(in crate::replay) fn module_recipient(address: &[u8], raw: &[u8]) -> Result<
     Ok(())
 }
 
-#[cfg(all(test, feature = "wasm"))]
+#[cfg(test)]
 #[test]
 fn factory_module_check_includes_bank_receivers() {
     let module = balances::module("protorev");

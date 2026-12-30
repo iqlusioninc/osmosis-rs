@@ -3,32 +3,22 @@
 //! creator in the denomination.
 
 use anyhow::{Context as _, Result, ensure};
-use celestia_proto::cosmos::{auth::v1beta1::ModuleAccount, bank::v1beta1::Metadata};
+use celestia_proto::cosmos::bank::v1beta1::Metadata;
 use cosmos_sdk_store::{auth, bank, tokenfactory as keys};
 use osmosis_state::{Changes, Store};
 use prost::Message;
 
-use super::super::{Any, Coin, amount, balances, decode, read, tx};
+use super::super::{Any, amount, balances, decode, read, tx};
 use crate::fees;
-use crate::replay::{meter::Meter, send};
+use crate::replay::{
+    meter::Meter,
+    registration::supply::{SupplyChange, verify_module},
+    send,
+};
 pub(super) use cosmos_sdk_types::tokenfactory::supply::Action;
 use cosmos_sdk_types::tokenfactory::supply::{self, BurnCheck};
 
-pub(super) const MINT: &str = "/osmosis.tokenfactory.v1beta1.MsgMint";
-
-pub(super) const BURN: &str = "/osmosis.tokenfactory.v1beta1.MsgBurn";
-
-// MsgMint and MsgBurn have the same wire layout. Field 3 names the
-// beneficiary or source, defaulting to the admin when empty.
-#[derive(Clone, Message)]
-struct SupplyChange {
-    #[prost(string, tag = "1")]
-    sender: String,
-    #[prost(message, required, tag = "2")]
-    amount: Coin,
-    #[prost(string, tag = "3")]
-    account: String,
-}
+pub(super) use crate::replay::registration::supply::{BURN, MINT};
 
 #[derive(Clone, Message)]
 struct Authority {
@@ -38,21 +28,8 @@ struct Authority {
 
 fn module(store: &impl Store, permission: &str) -> Result<[u8; 20]> {
     let address = balances::module(keys::STORE);
-    let wrapper: Any = decode(&read(store, "acc", &auth::account_key(&address))?)?;
-    ensure!(
-        wrapper.type_url == "/cosmos.auth.v1beta1.ModuleAccount",
-        "expected token factory module account"
-    );
-    let account: ModuleAccount = decode(&wrapper.value)?;
-    let base = account
-        .base_account
-        .context("missing factory base account")?;
-    ensure!(
-        account.name == keys::STORE
-            && balances::address(&base.address)? == address
-            && account.permissions.iter().any(|p| p == permission),
-        "invalid token factory module or permission"
-    );
+    let raw = read(store, "acc", &auth::account_key(&address))?;
+    verify_module(&raw, &address, permission)?;
     Ok(address)
 }
 
