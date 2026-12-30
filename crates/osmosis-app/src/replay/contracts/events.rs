@@ -317,23 +317,12 @@ impl Events {
             return Ok(());
         }
         let token = msg.token.as_ref().context("missing transfer token")?;
-        let height = packet.timeout_height.unwrap_or_default();
         let attributes = crate::IBC_HOST.packet_attributes(
             Operation::Send,
             &events::Packet {
-                sequence: packet.sequence,
-                source_port: &packet.source_port,
-                source_channel: &packet.source_channel,
-                destination_port: &packet.destination_port,
-                destination_channel: &packet.destination_channel,
-                data: &packet.data,
-                timeout_height: cosmos_sdk_ibc::Height::new(
-                    height.revision_number,
-                    height.revision_height,
-                ),
-                timeout_timestamp: packet.timeout_timestamp,
                 ordering: "ORDER_UNORDERED",
                 connection,
+                ..crate::replay::ibc::relay::packet_fields(packet)
             },
         );
         // ChildEvents applies wasmd's stable sort when the reply is prepared.

@@ -134,13 +134,19 @@ fn pending_packet_binds_the_original_data_until_success() -> Result<()> {
     assert_eq!(transfer.memo, sent.memo);
     assert_eq!(transfer.token.context("missing token")?.amount, sent.amount);
     let mut pending = Changes::default();
-    request.remember(
-        &recv,
-        &mut pending,
-        &incoming,
-        &data.sender,
-        outgoing.sequence,
-    )?;
+    let send = |changes: &mut Changes| {
+        request.metadata.send_then_record(
+            changes,
+            |_| Ok(outgoing.sequence),
+            |changes, key| request.remember(&recv, changes, &incoming, &data.sender, key),
+        )
+    };
+    send(&mut pending)?;
+    // A second message in the same transaction sees the staged key.
+    let error = send(&mut pending)
+        .err()
+        .context("accepted a duplicate pending forward")?;
+    assert_eq!(error.to_string(), "duplicate pending forward");
     recv.check(&pending)?;
     // The authenticated receipt is present during forwarding. Its ack is deferred.
     assert_eq!(ack.before[1].2.as_deref(), Some("01"));
@@ -258,12 +264,32 @@ fn pending_packet_rejects_errors_and_competing_handlers() -> Result<()> {
     let mut data = Transfer::decode(&incoming.data)?;
     for memo in [
         r#"{"forward":{"port":"transfer","channel":"channel-100","receiver":"abc"}}"#,
-        r#"{"forward":{"port":"transfer","channel":"channel-208","receiver":"abc","next":"bad"}}"#,
         r#"{"forward":{"port":"transfer","channel":"channel-208","receiver":"abc"},"wasm":{}}"#,
     ] {
         data.memo = memo.into();
         assert!(forward::Decision::parse(&incoming, &data).is_err());
     }
+    Ok(())
+}
+
+// A typed route keeps the next-hop marshal error for the send step.
+#[test]
+fn invalid_next_memo_is_reported_when_building_the_forward() -> Result<()> {
+    let (_, recv, _) = fixture()?;
+    let message: MsgRecvPacket = recv.message(relay::RECV)?;
+    let incoming = message.packet.context("missing original")?;
+    let mut data = Transfer::decode(&incoming.data)?;
+    data.memo =
+        r#"{"forward":{"port":"transfer","channel":"channel-208","receiver":"abc","next":"bad"}}"#
+            .into();
+    let forward::Decision::Forward(request) = forward::Decision::parse(&incoming, &data)? else {
+        bail!("expected a forwarding route");
+    };
+    let error = request
+        .transfer(&data, "ibc/local", 123)
+        .err()
+        .context("unexpectedly built a forward")?;
+    assert!(error.to_string().contains("MarshalJSON"));
     Ok(())
 }
 

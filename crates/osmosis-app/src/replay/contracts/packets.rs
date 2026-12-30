@@ -572,13 +572,16 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         self.changes.extend(received);
         if let Some(request) = forward {
             let msg = request.transfer(&data, &denom, self.header.time.unix_nanos())?;
-            let sent = self.transfer(&request.account, &msg)?;
-            request.remember(
-                self.store,
-                self.changes,
-                packet,
-                &data.sender,
-                sent.sequence,
+            request.metadata.send_then_record(
+                self,
+                |dispatch| {
+                    dispatch
+                        .transfer(&request.account, &msg)
+                        .map(|sent| sent.sequence)
+                },
+                |dispatch, key| {
+                    request.remember(dispatch.store, dispatch.changes, packet, &data.sender, key)
+                },
             )?;
             Ok(ReceiveAck::Forwarded)
         } else if let Some(call) = call {

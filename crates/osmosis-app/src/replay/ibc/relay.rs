@@ -19,6 +19,23 @@ pub(in crate::replay) const RECV: &str = "/ibc.core.channel.v1.MsgRecvPacket";
 pub(in crate::replay) const ACK: &str = "/ibc.core.channel.v1.MsgAcknowledgement";
 pub(in crate::replay) use cosmos_sdk_ibc::acknowledgement::SUCCESS;
 
+/// Borrow a wire packet for keeper events and packet-forward records.
+/// Channel ordering and connection are supplied only for events.
+pub(in crate::replay) fn packet_fields(packet: &Packet) -> cosmos_sdk_ibc::events::Packet<'_> {
+    cosmos_sdk_ibc::events::Packet {
+        sequence: packet.sequence,
+        source_port: &packet.source_port,
+        source_channel: &packet.source_channel,
+        destination_port: &packet.destination_port,
+        destination_channel: &packet.destination_channel,
+        data: &packet.data,
+        timeout_height: wire_height(&packet.timeout_height.unwrap_or_default()),
+        timeout_timestamp: packet.timeout_timestamp,
+        ordering: "",
+        connection: "",
+    }
+}
+
 enum Evidence<'a> {
     Packet(&'a [u8]),
     Acknowledgement { proof: &'a [u8], data: &'a [u8] },
