@@ -857,6 +857,17 @@ ante writes. The 28 signed Go cases compare result codes, gas for the 24
 admitted transactions and recorded store changes, including a successful
 retry after rollback.
 
+Pass `factory-fee-oog` for `signed-factory-fee-oog.json`. The six signed
+single-create transactions cover direct signing with a fresh public key
+and with a public key already on the account. The recorder probes ante and
+keeper gas in disposable caches and records the final receipt from v33
+SimDeliver.
+When the fee's blocking hook catches its gas panic, the classic post-handler
+adds the flat smart-account parameter read charge before it unwinds.
+Tracking-hook exhaustion unwinds during the bank send and skips the
+post-handler. Replay resolves the recovered blocking outcome only for one
+metered native create from a base account.
+
 Pass `factory-authority` for `signed-factory-authority.json`. The 18 signed
 cases compare current administrator checks, metadata changes, handoffs and
 rollback. Replay validates every bank unit and alias before admission and

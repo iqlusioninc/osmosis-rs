@@ -1,5 +1,5 @@
 // From the Osmosis v33.0.0 checkout, go run /path/to/scripts/vesting_sends.go.
-// Pass stake for delegations, factory or factory-fee for token creation,
+// Pass stake for delegations, factory, factory-fee or factory-fee-oog for creation,
 // factory-authority for administration, factory-supply for mint/burn, or factory-force for forced transfers.
 // Use an isolated local chain. These test accounts have no external funds.
 package main
@@ -10,17 +10,20 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	sdkerrors "cosmossdk.io/errors"
 	math "cosmossdk.io/math"
+	storetypes "cosmossdk.io/store/types"
 	abci "github.com/cometbft/cometbft/abci/types"
 	"github.com/cosmos/cosmos-sdk/client"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	typeserrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 	auth "github.com/cosmos/cosmos-sdk/x/auth/types"
@@ -39,8 +42,10 @@ const fee = 10000
 const at = 1750000005
 
 func registration() bool {
-	return len(os.Args) == 2 && (os.Args[1] == "factory" || os.Args[1] == "factory-fee" || os.Args[1] == "factory-authority" || os.Args[1] == "factory-supply" || os.Args[1] == "factory-force")
+	return len(os.Args) == 2 && (os.Args[1] == "factory" || os.Args[1] == "factory-fee" || factoryFeeOOG() || os.Args[1] == "factory-authority" || os.Args[1] == "factory-supply" || os.Args[1] == "factory-force")
 }
+
+func factoryFeeOOG() bool { return len(os.Args) == 2 && os.Args[1] == "factory-fee-oog" }
 
 func factorySupply() bool { return len(os.Args) == 2 && os.Args[1] == "factory-supply" }
 func factoryForce() bool  { return len(os.Args) == 2 && os.Args[1] == "factory-force" }
@@ -54,8 +59,9 @@ type receipt struct {
 	Tx        string
 	Code      uint32
 	Gas       uint64
-	GasWanted uint64 `json:",omitempty"`
-	Data      string `json:",omitempty"`
+	GasWanted uint64    `json:",omitempty"`
+	Data      string    `json:",omitempty"`
+	FeeProbe  *feeProbe `json:",omitempty"`
 	Final     records
 }
 
@@ -217,6 +223,10 @@ func main() {
 		if os.Args[1] == "factory-fee" {
 			params.DenomCreationFee = native(17)
 		}
+		if factoryFeeOOG() {
+			names = []string{"fee-fresh-key", "fee-known-key"}
+			params.DenomCreationFee = sdk.NewCoins(sdk.NewInt64Coin("uatom", 4), sdk.NewInt64Coin("uosmo", 7))
+		}
 		a.TokenFactoryKeeper.SetParams(ctx, params)
 	}
 	if factorySupply() {
@@ -279,7 +289,7 @@ func main() {
 			grant.EndTime = 0
 			ak.SetAccount(ctx, &vest.PermanentLockedAccount{BaseVestingAccount: grant})
 		default:
-			if factorySupply() || factoryForce() {
+			if factorySupply() || factoryForce() || factoryFeeOOG() {
 				ak.SetAccount(ctx, base)
 			}
 		}
@@ -358,12 +368,32 @@ func main() {
 			} else {
 				tx = signed(ctx, cfg, key, account, charge, mode, msgs...)
 			}
+			var probe *feeProbe
+			if factoryFeeOOG() {
+				create := msgs[0].(*factory.MsgCreateDenom)
+				high, trace := probeCreationFee(a, cfg, tx, create)
+				if high.KeeperCode != 0 {
+					panic("high-gas creation fee probe failed")
+				}
+				block, track := creationHookLimits(trace)
+				switch label {
+				case "blocking-hook-post-oog":
+					tx = signedWithGas(ctx, cfg, key, account, charge, mode, high.AnteGas+block, msgs...)
+				case "tracking-hook-oog":
+					tx = signedWithGas(ctx, cfg, key, account, charge, mode, high.AnteGas+track, msgs...)
+				}
+				actual, _ := probeCreationFee(a, cfg, tx, create)
+				if actual.AnteGas != high.AnteGas {
+					panic("replacement gas limit changed ante gas")
+				}
+				probe = &actual
+			}
 			encoded, err := cfg.TxEncoder()(tx)
 			must(err)
 			gas, txResult, deliverErr := a.SimDeliver(cfg.TxEncoder(), tx)
 			after := capture(a, ctx, owners, operator)
-			row := receipt{Name: names[i] + "/" + label, Tx: hex.EncodeToString(encoded), Gas: gas.GasUsed, Final: changes(prev, after)}
-			if factorySupply() || factoryForce() {
+			row := receipt{Name: names[i] + "/" + label, Tx: hex.EncodeToString(encoded), Gas: gas.GasUsed, FeeProbe: probe, Final: changes(prev, after)}
+			if factorySupply() || factoryForce() || factoryFeeOOG() {
 				row.GasWanted = gas.GasWanted
 				if txResult != nil && len(txResult.Data) != 0 {
 					row.Data = hex.EncodeToString(txResult.Data)
@@ -446,6 +476,14 @@ func main() {
 				continue
 			}
 			create := func(sub string) sdk.Msg { return factory.NewMsgCreateDenom(owner.String(), sub) }
+			if factoryFeeOOG() {
+				// The fresh signer recovers before its first successful
+				// message so the probe also covers first-key ante gas.
+				deliver("blocking-hook-post-oog", direct, 4*fee, create("blocked"))
+				deliver("tracking-hook-oog", direct, 4*fee, create("tracked"))
+				deliver("paid", direct, 4*fee, create("paid"))
+				continue
+			}
 			if os.Args[1] == "factory-authority" {
 				other := sdk.AccAddress(signers[1-i].PubKey().Address()).String()
 				denom := func(creator string) string { return "factory/" + creator + "/vault/share" }
@@ -513,4 +551,76 @@ func main() {
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	must(enc.Encode(result))
+}
+
+// feeProbe records the phases of the exact signed bytes without publishing
+// either cache. The receipt itself comes from the app's real SimDeliver.
+type feeProbe struct {
+	AnteGas       uint64
+	ThroughKeeper uint64
+	KeeperCode    uint32
+	Unwound       bool
+}
+
+type feeReadCharge struct {
+	descriptor string
+	units      uint64
+}
+
+type feeReadMeter struct {
+	storetypes.GasMeter
+	charges []feeReadCharge
+}
+
+func (m *feeReadMeter) ConsumeGas(units storetypes.Gas, descriptor string) {
+	m.charges = append(m.charges, feeReadCharge{descriptor, units})
+	m.GasMeter.ConsumeGas(units, descriptor)
+}
+
+func probeCreationFee(a *app.OsmosisApp, cfg client.TxConfig, tx sdk.Tx, create *factory.MsgCreateDenom) (feeProbe, []feeReadCharge) {
+	bz, err := cfg.TxEncoder()(tx)
+	must(err)
+	decoded, err := cfg.TxDecoder()(bz)
+	must(err)
+	before, _ := a.GetContextForFinalizeBlock(bz).CacheContext()
+	ante, err := a.AnteHandler()(before, decoded, false)
+	must(err)
+	trace := &feeReadMeter{GasMeter: ante.GasMeter()}
+	probe := feeProbe{AnteGas: trace.GasConsumed()}
+	msg, _ := ante.WithGasMeter(trace).CacheContext()
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if _, outOfGas := recovered.(storetypes.ErrorOutOfGas); !outOfGas {
+					panic(recovered)
+				}
+				probe.Unwound = true
+				err = typeserrors.ErrOutOfGas
+			}
+		}()
+		_, err = factorykeeper.NewMsgServerImpl(*a.TokenFactoryKeeper).CreateDenom(msg, create)
+	}()
+	probe.ThroughKeeper = trace.GasConsumed()
+	_, probe.KeeperCode, _ = sdkerrors.ABCIInfo(err, false)
+	return probe, trace.charges
+}
+
+func creationHookLimits(trace []feeReadCharge) (uint64, uint64) {
+	gas := storetypes.KVGasConfig()
+	flat := feeReadCharge{storetypes.GasReadCostFlatDesc, gas.ReadCostFlat}
+	keySize := len(factory.GetDenomPrefixStore("uatom")) + len(factory.BeforeSendHookAddressPrefixKey)
+	key := feeReadCharge{storetypes.GasReadPerByteDesc, uint64(keySize) * gas.ReadCostPerByte}
+	empty := feeReadCharge{storetypes.GasReadPerByteDesc, 0}
+	pattern := []feeReadCharge{flat, key, empty, flat, key, empty, flat, key, empty, flat, key, empty}
+	var prefix uint64
+	for i, charge := range trace {
+		if slices.Equal(trace[i:min(i+len(pattern), len(trace))], pattern) {
+			// One byte charge crosses the blocking limit. At the
+			// tracking limit both blocking reads exactly fit.
+			tracking := prefix + 2*(flat.units+key.units)
+			return tracking - 1, tracking
+		}
+		prefix += charge.units
+	}
+	panic("creation fee probe did not identify the four bank hook reads")
 }

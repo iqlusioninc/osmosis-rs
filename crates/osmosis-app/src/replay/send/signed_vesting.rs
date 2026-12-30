@@ -6,7 +6,7 @@ use serde::Deserialize;
 use crate::replay::{
     BlockContext, balances,
     recorded::{Empty, Rows, records, store_delta},
-    run_admitted, tx,
+    registration, run_admitted, tx,
 };
 
 #[derive(Deserialize)]
@@ -28,8 +28,18 @@ struct Case {
     gas: i64,
     gas_wanted: Option<i64>,
     data: Option<String>,
+    fee_probe: Option<FeeProbe>,
     #[serde(rename = "Final")]
     final_: Rows,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct FeeProbe {
+    ante_gas: u64,
+    through_keeper: u64,
+    keeper_code: u32,
+    unwound: bool,
 }
 
 #[test]
@@ -45,6 +55,11 @@ fn signed_factory_creation_matches_osmosis_v33() -> Result<()> {
 #[test]
 fn signed_factory_fees_match_osmosis_v33() -> Result<()> {
     check(include_str!("signed-factory-fee.json"), 20, 16)
+}
+
+#[test]
+fn signed_factory_fee_hook_gas_matches_osmosis_v33() -> Result<()> {
+    check(include_str!("signed-factory-fee-oog.json"), 6, 6)
 }
 
 #[test]
@@ -157,6 +172,10 @@ fn check(raw: &str, cases: usize, priced: usize) -> Result<()> {
             continue;
         }
         let signed = signed.with_context(|| case.name.clone())?;
+        if let Some(probe) = &case.fee_probe {
+            check_fee_probe(&writes.overlay(&before), &block.header, &signed, probe)
+                .with_context(|| case.name.clone())?;
+        }
         let delivered = run_admitted(
             &writes.overlay(&before),
             &mut BlockContext::new(&block.header),
@@ -189,6 +208,55 @@ fn check(raw: &str, cases: usize, priced: usize) -> Result<()> {
         current.extend(writes);
     }
     assert_eq!(measured, priced);
+    Ok(())
+}
+
+fn check_fee_probe(
+    parent: &impl osmosis_state::Store,
+    header: &ctypes::Header,
+    signed: &tx::Admission,
+    probe: &FeeProbe,
+) -> Result<()> {
+    let mut meter = signed.gas.clone().context("missing metered signed ante")?;
+    assert_eq!(meter.test_consumed(), probe.ante_gas);
+    let [message] = signed.tx.messages.as_slice() else {
+        anyhow::bail!("expected a single signed creation message");
+    };
+    let mut staged = Changes::default();
+    let result = registration::apply(
+        parent,
+        header,
+        &signed.tx,
+        message,
+        signed.locked.as_deref().unwrap_or_default(),
+        &mut staged,
+        Some(&mut meter),
+    );
+    assert_eq!(meter.test_consumed(), probe.through_keeper);
+    match (probe.keeper_code, probe.unwound) {
+        (0, false) => assert!(matches!(result?, registration::Outcome::Applied(_))),
+        (12, false) => {
+            let error = result
+                .err()
+                .context("expected recovered blocking hook failure")?;
+            assert!(
+                error.is::<registration::FeeBlockingHookOutOfGas>(),
+                "{error:#}"
+            );
+            assert!(meter.out_of_gas());
+        }
+        (11, true) => {
+            let error = result
+                .err()
+                .context("expected an unwinding tracking hook failure")?;
+            assert!(
+                !error.is::<registration::FeeBlockingHookOutOfGas>(),
+                "{error:#}"
+            );
+            assert!(meter.out_of_gas());
+        }
+        _ => anyhow::bail!("unexpected signed fee probe result"),
+    }
     Ok(())
 }
 

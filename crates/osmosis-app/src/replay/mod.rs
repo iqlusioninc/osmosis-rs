@@ -943,7 +943,18 @@ fn run_messages_after_epoch(
                         gas.as_deref_mut(),
                     ) {
                         Err(error) if error.is::<registration::FeeBlockingHookOutOfGas>() => {
-                            return Err(error);
+                            if tx.messages.len() != 1
+                                || message.type_url != registration::CREATE
+                                || locks.is_some()
+                                || !epoch.is_empty()
+                            {
+                                return Err(error);
+                            }
+                            let Some(meter) = gas.as_deref_mut() else {
+                                return Err(error);
+                            };
+                            meter.charge_recovered_creation_fee_post()?;
+                            return Ok(Delivery::failed(tx, 11));
                         }
                         result => result,
                     };
