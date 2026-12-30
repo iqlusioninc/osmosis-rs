@@ -3,6 +3,7 @@
 pub(super) mod amino;
 mod auction;
 mod basic;
+pub(super) mod grant;
 mod vesting;
 pub(super) use vesting::track_undelegation;
 #[cfg(feature = "wasm")]

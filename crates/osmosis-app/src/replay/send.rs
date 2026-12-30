@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 mod accounts;
+pub(super) mod coins;
 pub(super) mod multi;
 mod recipients;
 #[cfg(test)]
@@ -11,7 +12,7 @@ pub(super) use recipients::{BlockedRecipient, blocked, module_recipient};
 
 use anyhow::{Result, ensure};
 use celestia_proto::cosmos::bank::v1beta1::Params;
-use cosmos_sdk_coins::bank::{SendStep, first_disabled, send_coins};
+use cosmos_sdk_coins::bank::{SendStep, first_disabled_for, send_coins};
 use cosmos_sdk_store::{bank, tokenfactory};
 use osmosis_state::{Changes, Store};
 use prost::Message;
@@ -32,13 +33,18 @@ pub(super) fn enabled_for<'a>(
     mut store: &impl Store,
     denoms: impl IntoIterator<Item = &'a str>,
 ) -> Result<bool> {
-    let disabled = first_disabled(
+    let disabled = first_disabled_for(
+        crate::SDK_VERSION,
         &mut store,
         denoms,
-        |s| {
-            Ok::<_, anyhow::Error>(
-                decode::<Params>(&read(*s, "bank", bank::PARAMS)?)?.default_send_enabled,
-            )
+        |s, lookup| {
+            let params: Params = decode(&read(*s, "bank", bank::PARAMS)?)?;
+            #[expect(deprecated, reason = "only the v0.46 SDK reads the old override list")]
+            let entries = params
+                .send_enabled
+                .iter()
+                .map(|entry| (entry.denom.as_str(), entry.enabled));
+            Ok::<_, anyhow::Error>(lookup.resolve(params.default_send_enabled, entries))
         },
         |s, denom| {
             let key = bank::denom_key(bank::SEND_ENABLED, denom.as_bytes());
