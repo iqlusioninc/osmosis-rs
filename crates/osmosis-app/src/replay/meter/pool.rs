@@ -2,6 +2,7 @@
 //! each isolated CosmWasm call. Only a fully priced prefix can establish
 //! exhaustion. A missing charge ends the measured prefix.
 
+mod concentrated;
 #[cfg(test)]
 mod tests;
 
@@ -58,7 +59,7 @@ pub(in crate::replay) enum Call {
 }
 
 #[derive(Message)]
-struct TransientRoute {
+pub(in crate::replay) struct TransientRoute {
     #[prost(message, repeated, tag = "1")]
     trades: Vec<Swap>,
     #[prost(bytes, tag = "2")]
@@ -129,6 +130,9 @@ impl Meter {
             0 => {
                 self.charge(KV.has())?;
                 self.read(store, "gamm", &pools::gamm_key(id))?;
+            }
+            2 => {
+                self.read(store, "concentratedliquidity", &pools::concentrated_key(id))?;
             }
             3 => {
                 self.read(
@@ -203,12 +207,30 @@ impl Meter {
         self.charge(KV.has())
     }
 
+    // Each native trade rewrites the whole ProtoRev route, bounded by
+    // MAX_HOPS. Contract pools do not append to the transient list.
+    fn transient_swap(&mut self, route: &mut TransientRoute, hop: &Hop, input: &str) -> Result<()> {
+        TRANSIENT.write(8, 1, |cost| self.charge(cost))?;
+        // Reads have a flat cost independent of the previous value.
+        TRANSIENT.read(2, || Ok(None::<&[u8]>), |cost| self.charge(cost))?;
+        if route.trades.is_empty() {
+            route.step_size = b"0".to_vec();
+        }
+        route.trades.push(Swap {
+            pool: hop.pool_id,
+            input: input.to_owned(),
+            output: hop.token_out.clone(),
+        });
+        TRANSIENT.write(2, route.encoded_len(), |cost| self.charge(cost))
+    }
+
     pub(in crate::replay) fn balancer_input(
         &mut self,
         store: &impl Store,
         after: &impl Store,
         input: &Input<'_>,
         pool: &[u8],
+        route: &mut TransientRoute,
     ) -> Result<()> {
         ensure!(input.denom == DENOM, "unmetered volume conversion");
         let paid = self.pool_fee(store, input)?;
@@ -221,19 +243,7 @@ impl Meter {
         self.pool_payment(&paid.overlay(store), after, input.sender, pool, input.denom)?;
         let output = &input.hop.token_out;
         self.pool_payment(store, after, pool, input.sender, output)?;
-        // The first trade marks its TWAP and appends to an empty
-        // transient ProtoRev route. A nil math.Int marshals as "0".
-        TRANSIENT.write(8, 1, |cost| self.charge(cost))?;
-        TRANSIENT.read(2, || Ok(None::<&[u8]>), |cost| self.charge(cost))?;
-        let route = TransientRoute {
-            trades: vec![Swap {
-                pool: id,
-                input: input.denom.to_owned(),
-                output: output.clone(),
-            }],
-            step_size: b"0".to_vec(),
-        };
-        TRANSIENT.write(2, route.encoded_len(), |cost| self.charge(cost))?;
+        self.transient_swap(route, input.hop, input.denom)?;
         for denom in [input.denom, output] {
             let key = [&[3][..], denom.as_bytes()].concat();
             self.read(store, "gamm", &key)?;
@@ -350,6 +360,14 @@ impl Meter {
         msg: &send::Send,
         requested: Option<u64>,
     ) -> Result<bool> {
+        Self::pool_submessage(gas, requested, |child| child.price_bank_send(store, msg))
+    }
+
+    pub(in crate::replay) fn pool_submessage<T>(
+        gas: &mut SudoGas,
+        requested: Option<u64>,
+        price: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         use cosmos_sdk_wasmd::submessage::LimitedGas;
 
         let limit = LimitedGas::select(gas.meter.limit(), gas.meter.consumed(), requested);
@@ -357,18 +375,48 @@ impl Meter {
             Some(cap) => Self::new(cap.units()),
             None => Self(gas.meter.clone()),
         };
-        let result = child.price_bank_send(store, msg);
+        let result = price(&mut child);
         if let Some(cap) = limit {
             let exhausted = child.out_of_gas();
             let (units, label) = cap.charge(child.0.consumed(), exhausted);
             gas.meter
                 .consume(units, label)
                 .map_err(|e| anyhow::anyhow!("pool payout gas: {e:?}"))?;
-            ensure!(!exhausted, "pool bank submessage exceeded its gas limit");
+            ensure!(!exhausted, "pool submessage exceeded its gas limit");
         } else {
             gas.meter = child.0;
         }
         result
+    }
+
+    pub(in crate::replay) fn factory_burn(
+        &mut self,
+        store: &impl Store,
+        after: &impl Store,
+        sender: &str,
+        denom: &str,
+        value: &crate::fees::Int,
+    ) -> Result<()> {
+        let owner = balances::address(sender)?;
+        let module = balances::module(tokenfactory::STORE);
+        self.read(
+            store,
+            tokenfactory::STORE,
+            &tokenfactory::authority_key(denom),
+        )?;
+        // v33 casts the text to AccAddress for the module precheck.
+        // The subsequent payment uses the decoded contract address.
+        self.get(
+            store,
+            "acc",
+            &cosmos_sdk_store::auth::account_key(sender.as_bytes()),
+        )?;
+        self.account(store, &module)?;
+        let mut credit = Changes::default();
+        balances::transfer(store, &mut credit, &owner, &module, denom, value)?;
+        let middle = credit.overlay(store);
+        self.pool_payment(store, &middle, &owner, &module, denom)?;
+        self.module_burn(&middle, after, &module, denom)
     }
 
     fn price_bank_send(&mut self, store: &impl Store, msg: &send::Send) -> Result<bool> {

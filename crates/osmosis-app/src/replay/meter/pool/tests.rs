@@ -221,3 +221,52 @@ fn pool_meter_carries_volume_cost_to_the_next_hop() -> Result<()> {
     assert!(!meter.pool_volume(&records.overlay(&Parent), &writes, 8, "utest")?);
     Ok(())
 }
+
+#[test]
+fn pool_meter_appends_native_hops_to_the_same_transient_route() -> Result<()> {
+    let mut meter = Meter::new(1_000_000);
+    let mut route = TransientRoute::default();
+    let mut total = 0;
+    for (id, input, output) in [(1, "uosmo", "utest"), (129, "utest", "uother")] {
+        let hop = Hop {
+            pool_id: id,
+            token_out: output.into(),
+        };
+        meter.transient_swap(&mut route, &hop, input)?;
+        // TWAP marker, previous trade route lookup, full new route.
+        // Each trade is length-delimited and the step size is the text "0".
+        let bytes = if id == 1 {
+            3 + 2 + 2 + 7 + 7
+        } else {
+            21 + 2 + 3 + 7 + 8
+        };
+        total += 200 + 3 * (8 + 1) + 100 + 200 + 3 * (2 + bytes);
+        assert_eq!(meter.0.consumed(), total);
+    }
+    Ok(())
+}
+
+#[test]
+fn pool_meter_charges_the_full_tick_leaf_before_advancing() -> Result<()> {
+    let key_gas = 18 * KV.read_cost_per_byte;
+    let leaf_gas = 53 * KV.read_cost_per_byte;
+    for limit in [key_gas - 1, key_gas, key_gas + leaf_gas] {
+        let mut meter = Meter::new(limit);
+        let error = meter
+            .pool_step(|m| m.tick_seek(53))
+            .err()
+            .context("expected tick iterator exhaustion")?;
+        let expected = if limit < key_gas {
+            key_gas
+        } else if limit < key_gas + leaf_gas {
+            key_gas + leaf_gas
+        } else {
+            key_gas + leaf_gas + KV.iter_next_cost_flat
+        };
+        assert_eq!(
+            error.downcast_ref::<PoolOutOfGas>().context("tick gas")?.0,
+            expected
+        );
+    }
+    Ok(())
+}

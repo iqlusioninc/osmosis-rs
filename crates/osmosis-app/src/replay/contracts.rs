@@ -602,6 +602,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         let account = balances::address(sender)?;
         let mut route = super::fee_shares::RouteFees::default();
         let mut first = true;
+        let mut transient = super::meter::pool::TransientRoute::default();
         path.settle(|input, leg, value, limit, last| {
             let first_hop = std::mem::take(&mut first);
             let hop = &leg.hop;
@@ -650,28 +651,51 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                         &quote,
                         swaps::Execution::ExactIn,
                     )?;
+                    let payment = super::meter::pool::Input {
+                        sender: &account,
+                        denom: input,
+                        hop,
+                        quote: quote.input(),
+                    };
+                    if let Some(meter) = &mut self.pool_meter {
+                        let complete = meter.pool_step(|m| match (&quote, &prices) {
+                            (pools::Estimate::Balancer(_), super::twap::Prices::Gamm(pool))
+                                if first_hop && input == "uosmo" =>
+                            {
+                                let address = balances::address(pool.address())?;
+                                m.balancer_input(
+                                    &state,
+                                    &delta.overlay(&state),
+                                    &payment,
+                                    &address,
+                                    &mut transient,
+                                )?;
+                                Ok(true)
+                            }
+                            (pools::Estimate::Concentrated(result), _) => {
+                                let priced = m.concentrated_input(
+                                    &state,
+                                    &delta,
+                                    &payment,
+                                    result,
+                                    &mut transient,
+                                )?;
+                                if priced && quote.output() >= limit {
+                                    m.concentrated_finish(&state, &delta, &payment)
+                                } else {
+                                    Ok(false)
+                                }
+                            }
+                            _ => Ok(false),
+                        })?;
+                        if !complete {
+                            self.pool_meter = None;
+                        }
+                    }
                     ensure!(
                         quote.output() >= limit,
                         swaps::MinimumOutput::native(&quote)
                     );
-                    if first_hop
-                        && input == "uosmo"
-                        && let super::twap::Prices::Gamm(pool) = &prices
-                        && let Some(meter) = &mut self.pool_meter
-                    {
-                        let payment = super::meter::pool::Input {
-                            sender: &account,
-                            denom: input,
-                            hop,
-                            quote: quote.input(),
-                        };
-                        let address = balances::address(pool.address())?;
-                        meter.pool_step(|m| {
-                            m.balancer_input(&state, &delta.overlay(&state), &payment, &address)
-                        })?;
-                    } else {
-                        self.pool_meter = None;
-                    }
                     self.events.native(
                         &delta.overlay(&state),
                         sender,
