@@ -7,6 +7,7 @@
 // Use "creations" for validator creation, bank and distribution hooks.
 // Use "evidence" for the x/evidence BeginBlock and staking updates.
 // Use "penalties" for downtime with the distribution and bank keepers.
+// Use "governance" for proposal settlement before validator rotation.
 package main
 
 import (
@@ -19,6 +20,7 @@ import (
 	"os"
 	"time"
 
+	"cosmossdk.io/collections"
 	"cosmossdk.io/core/address"
 	"cosmossdk.io/core/comet"
 	sdkerrors "cosmossdk.io/errors"
@@ -43,6 +45,10 @@ import (
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	distkeeper "github.com/cosmos/cosmos-sdk/x/distribution/keeper"
 	dist "github.com/cosmos/cosmos-sdk/x/distribution/types"
+	"github.com/cosmos/cosmos-sdk/x/gov"
+	govkeeper "github.com/cosmos/cosmos-sdk/x/gov/keeper"
+	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
+	govv1 "github.com/cosmos/cosmos-sdk/x/gov/types/v1"
 	paramtypes "github.com/cosmos/cosmos-sdk/x/params/types"
 	slashkeeper "github.com/cosmos/cosmos-sdk/x/slashing/keeper"
 	slashing "github.com/cosmos/cosmos-sdk/x/slashing/types"
@@ -131,7 +137,7 @@ func main() {
 	cfg.SetBech32PrefixForAccount("osmo", "osmopub")
 	cfg.SetBech32PrefixForValidator("osmovaloper", "osmovaloperpub")
 	cfg.SetBech32PrefixForConsensusNode("osmovalcons", "osmovalconspub")
-	if len(os.Args) == 2 && (os.Args[1] == "creations" || os.Args[1] == "evidence" || os.Args[1] == "penalties") {
+	if len(os.Args) == 2 && (os.Args[1] == "creations" || os.Args[1] == "evidence" || os.Args[1] == "penalties" || os.Args[1] == "governance") {
 		creations(os.Args[1])
 		return
 	}
@@ -516,6 +522,9 @@ func edits(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper.Keeper,
 // and token factory transfer hooks so gas includes both hook lookups.
 func creations(mode string) {
 	keys := store.NewKVStoreKeys("acc", "bank", "staking", "slashing", "distribution", "tokenfactory", "params", "evidence", "consensus")
+	if mode == "governance" {
+		keys["gov"] = store.NewKVStoreKey("gov")
+	}
 	ctx := testutil.DefaultContextWithKeys(keys, nil, nil).WithBlockHeight(41).WithBlockTime(time.Unix(1749999999, 123456789).UTC())
 	ctx = ctx.WithConsensusParams(cmtproto.ConsensusParams{Validator: &cmtproto.ValidatorParams{PubKeyTypes: []string{"ed25519"}}})
 	registry := codectypes.NewInterfaceRegistry()
@@ -531,6 +540,9 @@ func creations(mode string) {
 	permissions := map[string][]string{
 		staking.BondedPoolName: {auth.Staking, auth.Burner}, staking.NotBondedPoolName: {auth.Staking, auth.Burner},
 		dist.ModuleName: nil,
+	}
+	if mode == "governance" {
+		permissions["gov"] = []string{auth.Burner}
 	}
 	ak := authkeeper.NewAccountKeeper(cdc, runtime.NewKVStoreService(keys["acc"]), auth.ProtoBaseAccount, permissions, addr.NewBech32Codec("osmo"), "osmo", authority)
 	bk := bankkeeper.NewBaseKeeper(cdc, runtime.NewKVStoreService(keys["bank"]), ak, nil, authority, log.NewNopLogger())
@@ -574,6 +586,10 @@ func creations(mode string) {
 	_, err = k.ApplyAndReturnValidatorSetUpdates(ctx)
 	must(err)
 	ctx = ctx.WithBlockHeight(42).WithBlockTime(ctx.BlockTime().Add(time.Second))
+	if mode == "governance" {
+		governanceDeadlines(ctx, keys, cdc, ak, bk, k)
+		return
+	}
 	if mode != "creations" {
 		_, err = server.CreateValidator(ctx, makeMsg(2, 12, 1010000))
 		must(err)
@@ -884,4 +900,79 @@ func chargedDowntime(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keep
 	output := json.NewEncoder(os.Stdout)
 	output.SetIndent("", "  ")
 	must(output.Encode(result))
+}
+
+// Run the real stake, bank and governance keepers together. Compare net
+// writes for each deadline, including the deposit account and total supply.
+func governanceDeadlines(ctx sdk.Context, keys map[string]*store.KVStoreKey, cdc codec.Codec,
+	ak authkeeper.AccountKeeper, bk bankkeeper.BaseKeeper, k *keeper.Keeper) {
+	const id uint64 = 37
+	operator := sdk.AccAddress(bytes.Repeat([]byte{1}, 20))
+	voter := sdk.AccAddress(bytes.Repeat([]byte{2}, 20))
+	authority := ak.GetModuleAccount(ctx, "gov").GetAddress().String()
+	g := govkeeper.NewKeeper(cdc, runtime.NewKVStoreService(keys["gov"]), &ak, &bk, k, nil, nil, govtypes.DefaultConfig(), authority)
+	_, err := keeper.NewMsgServerImpl(k).Delegate(ctx, staking.NewMsgDelegate(voter.String(), sdk.ValAddress(operator).String(), sdk.NewInt64Coin("uosmo", 3000001)))
+	must(err)
+	_, err = k.ApplyAndReturnValidatorSetUpdates(ctx)
+	must(err)
+	result := fixture{Parent: snapshot(ctx, keys)}
+	for _, tc := range []struct {
+		name       string
+		fast, burn bool
+		choice     govv1.VoteOption
+	}{
+		{"expired", false, false, 0},
+		{"expired-burn", false, true, 0},
+		{"quorum", false, false, 0},
+		{"quorum-burn", false, true, 0},
+		{"veto", false, true, govv1.OptionNoWithVeto},
+		{"veto-refundable", false, false, govv1.OptionNoWithVeto},
+		{"regular", false, false, govv1.OptionNo},
+		{"abstain", false, false, govv1.OptionAbstain},
+		{"extension", true, false, govv1.OptionNo},
+		{"extension-veto", true, true, govv1.OptionNoWithVeto},
+		{"expedited", true, true, govv1.OptionYes},
+	} {
+		branch, _ := ctx.CacheContext()
+		start := ctx.BlockTime().Add(-30 * time.Minute)
+		end := ctx.BlockTime()
+		period := time.Hour
+		params := govv1.DefaultParams()
+		params.Quorum = "0.4"
+		params.Threshold = "0.5"
+		params.ExpeditedThreshold = "0.667"
+		params.VetoThreshold = "0.33"
+		params.VotingPeriod = &period
+		params.BurnVoteQuorum = tc.burn
+		params.BurnProposalDepositPrevote = tc.burn
+		params.BurnVoteVeto = tc.burn
+		must(g.Params.Set(branch, params))
+		p := govv1.Proposal{Id: id, Status: govv1.StatusVotingPeriod, Expedited: tc.fast, VotingStartTime: &start, VotingEndTime: &end}
+		queue := g.ActiveProposalsQueue
+		if tc.name == "expired" || tc.name == "expired-burn" {
+			queue = g.InactiveProposalsQueue
+			p.Status = govv1.StatusDepositPeriod
+			p.DepositEndTime = &end
+			p.VotingStartTime, p.VotingEndTime = nil, nil
+		}
+		for i, owner := range []sdk.AccAddress{operator, voter} {
+			coins := sdk.NewCoins(sdk.NewInt64Coin("uosmo", 17+int64(i)))
+			must(bk.SendCoinsFromAccountToModule(branch, owner, "gov", coins))
+			must(g.Deposits.Set(branch, collections.Join(id, owner), govv1.NewDeposit(id, owner, coins)))
+			p.TotalDeposit = sdk.Coins(p.TotalDeposit).Add(coins...)
+		}
+		must(g.SetProposal(branch, p))
+		must(queue.Set(branch, collections.Join(end, id), id))
+		if tc.choice != 0 {
+			for i, owner := range []sdk.AccAddress{operator, voter} {
+				option := []govv1.VoteOption{govv1.OptionYes, tc.choice}[i]
+				v := govv1.NewVote(id, owner, govv1.NewNonSplitVoteOption(option), "")
+				must(g.Votes.Set(branch, collections.Join(id, owner), v))
+			}
+		}
+		before := snapshot(branch, keys)
+		must(gov.EndBlocker(branch, g))
+		result.Cases = append(result.Cases, rotation{Name: tc.name, Pending: changes(result.Parent, before), Final: changes(before, snapshot(branch, keys))})
+	}
+	must(json.NewEncoder(os.Stdout).Encode(result))
 }

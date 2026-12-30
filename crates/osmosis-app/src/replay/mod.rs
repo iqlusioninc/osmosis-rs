@@ -274,6 +274,7 @@ fn execute_inner(
         receipts.push(delivered.receipt);
     }
 
+    governance::finish(store, block.header.time, &mut changes)?;
     staking::power::finish_block(store, &block.header, &mut changes)?;
     staking::complete(
         store,

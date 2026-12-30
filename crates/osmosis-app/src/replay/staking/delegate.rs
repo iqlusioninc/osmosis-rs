@@ -96,6 +96,38 @@ pub(in crate::replay) fn legacy(entry: &crate::replay::Any) -> Result<Value> {
     Ok(json!({"type":name,"value":value}))
 }
 
+/// Visit one account's delegation records in ascending SDK key order.
+pub(in crate::replay) fn visit_delegations(
+    store: &impl OrderedStore,
+    sender: &str,
+    address: &[u8],
+    mut visit: impl FnMut(Delegation) -> Result<()>,
+) -> Result<()> {
+    let prefix = address_key(keys::DELEGATION, &length_prefixed(address)?);
+    let end = cosmos_sdk_store::prefix_end(&prefix).context("invalid delegator prefix")?;
+    let mut seek = prefix;
+    for n in 0..=super::MAX_RECORDS {
+        let Some(row) = store.first_in_range(STORE, &seek, &end, false)? else {
+            break;
+        };
+        ensure!(
+            n < super::MAX_RECORDS && row.key > seek && row.key < end,
+            "invalid delegation range"
+        );
+        let d: Delegation = decode(&row.value)?;
+        let field = length_prefixed(&operator(&d.validator_address)?)?;
+        ensure!(
+            d.delegator_address == sender
+                && row.key == keys::delegation(&length_prefixed(address)?, &field),
+            "delegation key mismatch"
+        );
+        seek = row.key;
+        seek.push(0);
+        visit(d)?;
+    }
+    Ok(())
+}
+
 /// A signed direct message and a checked grant identify the same
 /// position by its owner. The grantee's fee account is separate.
 #[derive(Clone, Copy)]

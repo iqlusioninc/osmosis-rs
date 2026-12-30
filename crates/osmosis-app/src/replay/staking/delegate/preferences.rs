@@ -6,7 +6,6 @@ use super::*;
 use crate::fixed::sig_fig_round;
 use crate::replay::Any;
 use celestia_proto::cosmos::base::v1beta1::Coin;
-use cosmos_sdk_store::prefix_end;
 use std::collections::BTreeSet;
 
 #[cfg(test)]
@@ -190,31 +189,12 @@ fn allocations(store: &impl Store, prefs: Preferences, amount: &Int) -> Result<V
 // GetDelegationPreferences falls back to stake in SDK delegation key
 // order. Keep fractional tokens until after the ratios are calculated.
 fn existing(store: &impl OrderedStore, owner: Owner<'_>) -> Result<Preferences> {
-    let prefix = address_key(keys::DELEGATION, &length_prefixed(owner.address)?);
-    let end = prefix_end(&prefix).context("invalid delegator prefix")?;
-    let mut seek = prefix;
     let mut stakes = Vec::new();
     let mut total = LegacyDec::zero();
-    for n in 0..=MAX_RECORDS {
-        let Some(row) = store.first_in_range(STORE, &seek, &end, false)? else {
-            break;
-        };
-        ensure!(
-            n < MAX_RECORDS && row.key > seek && row.key < end,
-            "invalid delegation range"
-        );
-        let d: Delegation = decode(&row.value)?;
-        let field = length_prefixed(&operator(&d.validator_address)?)?;
-        ensure!(
-            d.delegator_address == owner.sender
-                && row.key == keys::delegation(&length_prefixed(owner.address)?, &field),
-            "delegation key mismatch"
-        );
-        seek = row.key;
-        seek.push(0);
+    visit_delegations(store, owner.sender, owner.address, |d| {
         let shares = LegacyDec::unmarshal(d.shares.as_bytes())?;
         if shares.is_zero() {
-            continue;
+            return Ok(());
         }
         let v = validator(store, &d.validator_address)?;
         let tokens = amount(v.tokens.as_bytes())?;
@@ -230,7 +210,8 @@ fn existing(store: &impl OrderedStore, owner: Owner<'_>) -> Result<Preferences> 
         .tokens_from_shares(&shares)?;
         total = total.checked_add(&stake)?;
         stakes.push((d.validator_address, stake));
-    }
+        Ok(())
+    })?;
     ensure!(total.is_positive(), "missing positive delegation balance");
     let preferences = stakes
         .into_iter()

@@ -81,3 +81,88 @@ fn the_voting_deadline_has_an_expired_subject_and_an_active_substitute() -> Resu
     assert_eq!(Consensus::load(&after, &key)?, tip);
     Ok(())
 }
+
+#[test]
+fn a_passed_proposal_reproduces_the_five_authenticated_ibc_writes() -> Result<()> {
+    let rpc = Recording(serde_json::from_str(BLOCK)?);
+    let mut follower = Follower::new(&rpc, 79_042_035, &hex::decode(ANCHOR)?, Config::default())?;
+    let now = Time::from_unix(1_798_195_420, 0);
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let parent = State::new(&rpc, &block);
+    let after = State::new(&rpc, &next);
+    let before = proposal(&parent, v1::ProposalStatus::VotingPeriod)?;
+    let expected = proposal(&after, v1::ProposalStatus::Passed)?;
+    let action: MsgRecoverClient = decode(&before.messages[0].value)?;
+    let time = block.block().header.time;
+    let mut actual = before.clone();
+    let mut changes = Changes::default();
+    crate::replay::governance::execute(&parent, time, &mut actual, &mut changes)?;
+    assert_eq!(actual.status, expected.status);
+    assert_eq!(actual.failed_reason, expected.failed_reason);
+    // Tally and deposits are handled by the caller.
+    actual.final_tally_result = expected.final_tally_result.clone();
+    assert_eq!(actual, expected);
+    let subject = &action.subject_client_id;
+    let substitute = &action.substitute_client_id;
+    let latest = WireHeight::new(1, 12_827_134);
+    let keys = tm_store::ConsensusKeys::new(subject, latest);
+    assert_eq!(changes.iter().count(), 5);
+    let state_key = host::full_client_state_key(subject);
+    for key in [
+        state_key,
+        keys.state(),
+        keys.processed_height(),
+        keys.processed_time(),
+        keys.iteration(),
+    ] {
+        let value = after.get(STORE, &key)?.context("missing subject write")?;
+        assert_ne!(parent.get(STORE, &key)?.as_ref(), Some(&value));
+        assert_eq!(changes.get(&parent, STORE, &key)?.as_ref(), Some(&value));
+    }
+    let substitute_key = host::full_client_state_key(substitute);
+    assert_eq!(
+        parent.get(STORE, &substitute_key)?,
+        after.get(STORE, &substitute_key)?
+    );
+
+    // Missing metadata or an unsupported later action must not publish
+    // an earlier client state into the block cache.
+    let mut broken = Changes::default();
+    broken.remove(
+        STORE,
+        tm_store::ConsensusKeys::new(substitute, latest).processed_time(),
+    );
+    let mut failed = Changes::default();
+    let mut rejected = before.clone();
+    crate::replay::governance::execute(&broken.overlay(&parent), time, &mut rejected, &mut failed)?;
+    assert_eq!(rejected.status, v1::ProposalStatus::Failed as i32);
+    assert_eq!(
+        rejected.failed_reason,
+        concat!(
+            "client recovery failed: failed to validate substitute client: ",
+            "unable to retrieve processed time for substitute client latest height: ",
+            "unable to update light client"
+        )
+    );
+    assert_eq!(failed.iter().count(), 0);
+    // The second action sees the first one's staged recovery. The now
+    // active subject fails that action, discarding both messages.
+    let mut repeated = before.clone();
+    repeated.messages.extend_from_slice(&before.messages);
+    crate::replay::governance::execute(&parent, time, &mut repeated, &mut failed)?;
+    assert_eq!(repeated.status, v1::ProposalStatus::Failed as i32);
+    assert_eq!(
+        repeated.failed_reason,
+        "client recovery failed: cannot recover Active subject client: invalid recovery client"
+    );
+    assert_eq!(failed.iter().count(), 0);
+    let mut bundle = before;
+    bundle.messages.push(celestia_proto::Any {
+        type_url: "/unknown".into(),
+        value: vec![],
+    });
+    assert!(crate::replay::governance::execute(&parent, time, &mut bundle, &mut failed).is_err());
+    assert_eq!(failed.iter().count(), 0);
+    Ok(())
+}

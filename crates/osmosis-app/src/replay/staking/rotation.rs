@@ -47,7 +47,18 @@ fn previous(store: &impl OrderedStore) -> Result<ValidatorSelection> {
     anyhow::bail!("too many previous validators")
 }
 
-fn load(store: &impl Store, op: &[u8]) -> Result<(Vec<u8>, Validator)> {
+pub(in crate::replay) fn voting_params(store: &impl Store) -> Result<(usize, Params)> {
+    let params: Params = decode(&read(store, STORE, keys::PARAMS)?)?;
+    ensure!(params.bond_denom == "uosmo", "unexpected staking token");
+    let limit = usize::try_from(params.max_validators)?;
+    ensure!(
+        (1..=MAX_RECORDS).contains(&limit),
+        "unsupported validator count"
+    );
+    Ok((limit, params))
+}
+
+pub(in crate::replay) fn load(store: &impl Store, op: &[u8]) -> Result<(Vec<u8>, Validator)> {
     ensure!(op.len() == 20, "invalid ranked operator");
     let key = address_key(keys::VALIDATORS, &length_prefixed(op)?);
     let raw = read(store, STORE, &key)?;
@@ -193,13 +204,7 @@ fn select(
 }
 
 pub(super) fn apply(store: &impl OrderedStore, header: &Header) -> Result<Changes> {
-    let params: Params = decode(&read(store, STORE, keys::PARAMS)?)?;
-    ensure!(params.bond_denom == "uosmo", "unexpected staking token");
-    let limit = usize::try_from(params.max_validators)?;
-    ensure!(
-        (1..=MAX_RECORDS).contains(&limit),
-        "unsupported validator count"
-    );
+    let (limit, params) = voting_params(store)?;
     let mut selection = previous(store)?;
     let mut updates = Vec::new();
     let mut writes = Changes::default();

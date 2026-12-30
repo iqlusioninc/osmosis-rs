@@ -240,3 +240,27 @@ fn inconsistent_rank_and_oversized_set_stop_before_writes() -> Result<()> {
     assert_eq!(delta(&base.overlay(&Empty), &pending)?, before);
     Ok(())
 }
+
+// Use the real v33 staking index, delegation shares and module accounts
+// so the tally and escrow transfers are checked together.
+#[test]
+fn governance_deadlines() -> Result<()> {
+    let f: Fixture = serde_json::from_str(include_str!("rotation/governance.json"))?;
+    let state = records(&f.parent)?;
+    let parent = state.overlay(&Empty);
+    assert_eq!(f.cases.len(), 11);
+    for case in f.cases {
+        let staged = records(&case.pending)?;
+        let store = staged.overlay(&parent);
+        let mut writes = Changes::default();
+        crate::replay::governance::finish(&store, header().time, &mut writes)
+            .with_context(|| case.name.clone())?;
+        assert_eq!(
+            store_delta(&store, &writes, true)?,
+            case.expected,
+            "{}",
+            case.name
+        );
+    }
+    Ok(())
+}
