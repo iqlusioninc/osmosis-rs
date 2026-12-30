@@ -157,8 +157,8 @@ fn acknowledgements_must_be_nonempty_and_canonical() -> Result<()> {
     ] {
         assert!(CheckedAck::parse(raw.as_bytes()).is_err(), "{raw}");
     }
-    assert!(CheckedAck::parse(br#"{"result":"AQ=="}"#)?.success);
-    assert!(!CheckedAck::parse(br#"{"error":"denied"}"#)?.success);
+    assert!(CheckedAck::parse(br#"{"result":"AQ=="}"#)?.error.is_none());
+    assert!(CheckedAck::parse(br#"{"error":"denied"}"#)?.error.is_some());
     Ok(())
 }
 
@@ -521,7 +521,7 @@ fn signed_alternative_fee_and_remote_acknowledgement() -> Result<()> {
     let [_, _, _, acknowledged] = cases()?;
     let ack: MsgAcknowledgement = acknowledged.message(relay::ACK)?;
     let checked = CheckedAck::parse(&ack.acknowledgement)?;
-    assert!(checked.success);
+    assert!(checked.error.is_none());
     let original = checked.wire;
     assert_eq!(original.as_slice(), ack.acknowledgement);
     assert_ne!(original.as_slice(), relay::SUCCESS);
@@ -546,7 +546,7 @@ fn signed_alternative_fee_and_remote_acknowledgement() -> Result<()> {
 fn callback_preserves_the_go_escaped_error_bytes() -> Result<()> {
     let wire = br#"{"error":"rate \u003c 1 \u0026 2 \u003e 0\u2028retry\u2029"}"#;
     let ack = CheckedAck::parse(wire)?;
-    assert!(!ack.success);
+    assert!(ack.error.is_some());
     assert_eq!(ack.wire.as_slice(), wire);
     for input in [
         r#"{"error":"a&b"}"#,
@@ -560,7 +560,7 @@ fn callback_preserves_the_go_escaped_error_bytes() -> Result<()> {
 
 #[test]
 fn rejects_ambiguous_empty_and_noncanonical_acknowledgements() -> Result<()> {
-    assert!(!CheckedAck::parse(br#"{"error":"refund"}"#)?.success);
+    assert!(CheckedAck::parse(br#"{"error":"refund"}"#)?.error.is_some());
     for input in [
         r#"{"result":""}"#,
         r#"{"error":" "}"#,

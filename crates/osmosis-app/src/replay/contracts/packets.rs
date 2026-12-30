@@ -368,7 +368,7 @@ pub(in crate::replay) enum Outcome {
 // proven by the relay, including the remote error on a refund.
 struct CheckedAck {
     wire: Binary,
-    success: bool,
+    error: Option<String>,
 }
 
 impl CheckedAck {
@@ -391,9 +391,13 @@ impl CheckedAck {
         let response = ack.as_response();
         let wire = response.marshal_json();
         ensure!(wire == bytes, "noncanonical transfer acknowledgement");
+        let error = match ack {
+            DecodedResponse::Error(message) => Some(message),
+            _ => None,
+        };
         Ok(Self {
             wire: Binary::from(wire),
-            success: response.success(),
+            error,
         })
     }
 
@@ -403,7 +407,7 @@ impl CheckedAck {
         let ack = serde_json::to_string(&self.wire)?;
         Ok(format!(
             r#"{{"ibc_lifecycle_complete": {{"ibc_ack": {{"channel": {channel}, "sequence": {}, "ack": {ack}, "success": {}}}}}}}"#,
-            packet.sequence,self.success
+            packet.sequence,self.error.is_none()
         ).into_bytes())
     }
 }
@@ -573,25 +577,35 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         let ack = CheckedAck::parse(&msg.acknowledgement)?;
         let (packet, callback) =
             relay::acknowledge(self.store, self.header, signer, msg, self.changes)?;
-        forward::settle(
+        let mut data = Transfer::decode(&packet.data)?;
+        alias::rewrite_refund(self.store, &self.header.chain_id, &mut data.denom)?;
+        let exhausted = if let Some(contract) = &callback {
+            ensure!(&data.sender == contract, "unexpected packet callback");
+            ack.error.is_some() && refund_exhausts_callback(self.store, &packet, &data, gas_wanted)?
+        } else {
+            false
+        };
+        // The underlying app settles first. A live callback can spend the
+        // refund in a bank submessage in the same transaction.
+        if ack.error.is_some() && !exhausted {
+            self.update_limit(Limit::UndoSend, &packet, &data)?;
+        }
+        // A pending forward consumes the error itself. Refunding the
+        // intermediary through ICS-20 as well would pay the packet twice.
+        let forwarded = forward::settle(
             self.store,
             self.changes,
             &packet,
-            ack.success.then_some(ack.wire.as_slice()),
+            &data,
+            &ack,
             callback.is_some(),
         )?;
-        let mut data = Transfer::decode(&packet.data)?;
-        alias::rewrite_refund(self.store, &self.header.chain_id, &mut data.denom)?;
-        if let Some(contract) = &callback {
-            ensure!(&data.sender == contract, "unexpected packet callback");
-            if !ack.success && refund_exhausts_callback(self.store, &packet, &data, gas_wanted)? {
-                return Ok(Outcome::CallbackOutOfGas);
-            }
+        // Even the rolled-back callback path needs proof that there
+        // is no competing packet-forward handler for this sequence.
+        if exhausted {
+            return Ok(Outcome::CallbackOutOfGas);
         }
-        // The underlying app settles first. A live callback can spend the
-        // refund in a bank submessage in the same transaction.
-        if !ack.success {
-            self.update_limit(Limit::UndoSend, &packet, &data)?;
+        if ack.error.is_some() && !forwarded {
             let (_, refund) = data.refund_tokens(
                 &self.changes.overlay(self.store),
                 (&packet.source_port, &packet.source_channel),
