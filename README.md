@@ -1425,6 +1425,12 @@ ordered module account reads. A successful SDK reply contains an empty
 `MsgForceTransferResponse`. Replay stops on a gas-capped child or on an
 error the contract could handle with a reply.
 
+The SDK envelope also supports `MsgChangeAdmin` and
+`MsgSetDenomMetadata` from the current administrator contract. Later
+messages see the updated administrator and metadata. Successful replies
+carry the corresponding empty typed response. The metadata event uses
+the v33 keeper's compact protobuf text.
+
 Outgoing ICS-20 transfers resolve the local bank denomination and the
 packet path separately. If the path starts with the sending port and
 channel, ibc-go v8 burns the coins. Otherwise they go to that channel's

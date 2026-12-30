@@ -1,7 +1,7 @@
 //! Meter the Osmosis v33 token factory at each keeper operation. A new
 //! denomination is visible only after every message in its transaction succeeds.
 
-mod authority;
+pub(in crate::replay) mod authority;
 pub(in crate::replay) mod supply;
 
 use anyhow::{Context as _, Result, ensure};
@@ -88,15 +88,17 @@ pub(in crate::replay) fn apply(
         }
         _ => {}
     }
+    if message.type_url != CREATE {
+        let update = authority::Update::decode(&message.type_url, &message.value)?;
+        ensure!(update.sender() == tx.sender, "factory signer mismatch");
+        return update.run(store, writes, meter);
+    }
     let mut keeper = Registration {
         store,
         writes,
         locked,
         meter,
     };
-    if message.type_url != CREATE {
-        return keeper.update(&tx.sender, message);
-    }
     let msg: Create = decode(&message.value)?;
     ensure!(msg.sender == tx.sender, "factory signer mismatch");
     let result = register::execute(

@@ -212,6 +212,36 @@ impl Events {
         }
     }
 
+    pub(super) fn factory_authority(
+        &mut self,
+        message: &crate::replay::registration::authority::Update,
+    ) -> Result<()> {
+        use crate::replay::registration::authority::Update;
+
+        if !self.active {
+            return Ok(());
+        }
+        match message {
+            Update::Change(msg) => self.push(
+                "change_admin",
+                [
+                    ("denom", msg.denom.as_str()),
+                    ("new_admin", msg.new_admin.as_str()),
+                ],
+            ),
+            Update::Set(msg) => {
+                let text = msg.metadata_text();
+                self.push(
+                    "set_denom_metadata",
+                    [
+                        ("denom", msg.metadata.base.as_str()),
+                        ("denom_metadata", text.as_str()),
+                    ],
+                )
+            }
+        }
+    }
+
     pub(super) fn factory_force(
         &mut self,
         fields: cosmos_sdk_types::tokenfactory::force::Message<'_>,

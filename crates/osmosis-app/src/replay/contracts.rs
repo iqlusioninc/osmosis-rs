@@ -8,6 +8,7 @@ mod events;
 mod exact_in;
 mod exact_out;
 mod factory;
+mod factory_authority;
 mod hooks;
 mod ibc;
 mod packets;
@@ -68,6 +69,8 @@ pub(super) fn rejection_code(error: &anyhow::Error) -> Option<u32> {
         Some(cosmos_sdk_wasmd::errors::INVALID_EVENT)
     } else if error.is::<crate::wasm::ContractRejection>() {
         Some(cosmos_sdk_wasmd::errors::EXECUTE_FAILED)
+    } else if let Some(error) = error.downcast_ref::<factory_authority::AuthorityRejected>() {
+        Some(error.0)
     } else {
         error
             .downcast_ref::<factory::ForceTransferRejected>()
@@ -521,6 +524,9 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         bytes: &[u8],
         depth: usize,
     ) -> Result<Vec<u8>> {
+        if matches!(url, factory_authority::CHANGE | factory_authority::SET) {
+            return self.factory_authority(sender, url, bytes);
+        }
         if url == factory::FORCE {
             return self.force_transfer(sender, bytes);
         }
