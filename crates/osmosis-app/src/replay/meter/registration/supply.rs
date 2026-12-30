@@ -152,22 +152,46 @@ pub(super) fn apply(
     } else {
         Action::Burn
     };
-    let mut keeper = Factory::new(
-        store,
-        header,
-        &msg.amount.denom,
-        valid_amount(&msg.amount)?,
-        meter,
-    );
-    let result = supply::execute(
-        osmosis_state::TOKEN_FACTORY_VERSION,
-        action,
-        &msg.sender,
-        &msg.account,
-        &mut keeper,
-    )
-    .map(drop);
-    keeper.finish(result, writes)
+    msg.run(store, header, action, None, writes, meter)
+}
+
+impl SupplyChange {
+    pub(in crate::replay) fn run(
+        &self,
+        store: &impl Store,
+        header: &Header,
+        action: Action,
+        mint_payment: Option<&[u8]>,
+        writes: &mut Changes,
+        meter: Option<&mut Meter>,
+    ) -> Result<Outcome> {
+        let mut keeper = Factory::new(
+            store,
+            header,
+            &self.amount.denom,
+            valid_amount(&self.amount)?,
+            meter,
+        );
+        let result = supply::execute(
+            osmosis_state::TOKEN_FACTORY_VERSION,
+            action,
+            &self.sender,
+            &self.account,
+            &mut keeper,
+        )
+        .and_then(|_| {
+            if let Some(recipient) = mint_payment {
+                // The v33 custom binding checks the recipient only after
+                // minting to the contract, then calls bank.SendCoins.
+                if send::registered(recipient) {
+                    return Err(Error::Rejected(13));
+                }
+                keeper.pay(&address(&self.sender)?, recipient)?;
+            }
+            Ok(())
+        });
+        keeper.finish(result, writes)
+    }
 }
 
 struct Factory<'a, S> {

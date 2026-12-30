@@ -1431,6 +1431,10 @@ credits the community pool and emits the bank transfer events before
 `create_denom`. Rejected creation discards fee and registration writes.
 The v33 custom JSON `create_denom` binding uses the same keeper and emits
 the same events. Its submessage reply carries no SDK response data.
+Custom `mint_tokens` mints to the contract before sending to the requested
+recipient. A rejected payment rolls both steps back. Custom `burn_tokens`
+burns from the contract and ignores the supplied burn address.
+`change_admin` requires a Bech32 recipient and canonicalizes it before handoff.
 
 The SDK envelope also supports `MsgChangeAdmin` and
 `MsgSetDenomMetadata` from the current administrator contract. Later
@@ -1682,14 +1686,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,307,001. The 13,802 transactions and block handlers produced
-715,017 writes across 52,000 consecutive blocks. Each commit matched the
+reached 79,308,001. The 14,084 transactions and block handlers produced
+727,192 writes across 53,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,307,001 all 39 reopened store roots matched proofs from a
+through 79,308,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`D4B456FEAAA3A809A40FDBFBC07FB524D35DC8074A66E3CCC255623F743B3F29`.
+`9F635007D3DED07C8B0B74B130542ED0848462C3B143332BD888EAB635F5D2E6`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

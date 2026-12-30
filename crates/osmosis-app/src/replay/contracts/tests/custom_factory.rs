@@ -1,3 +1,5 @@
+mod receipt;
+
 use super::*;
 use crate::replay::recorded::Empty;
 use cosmos_sdk_store::{tokenfactory, wasmd};
@@ -130,6 +132,128 @@ fn wasm_factory_custom_create_survives_vm_decode_and_has_an_untyped_reply() -> R
             .filter(|event| event.ty == "create_denom")
             .count(),
         2
+    );
+    Ok(())
+}
+
+fn custom(value: serde_json::Value) -> Result<cosmwasm_std::SubMsg<crate::wasm::RawCustom>> {
+    Ok(cosmwasm_std::SubMsg::new(CosmosMsg::Custom(
+        serde_json::value::to_raw_value(&value)?,
+    )))
+}
+
+#[test]
+fn wasm_factory_custom_mint_forwards_burn_ignores_source_and_admin_can_change() -> Result<()> {
+    use serde_json::json;
+
+    let header = Header {
+        height: 1,
+        time: ctypes::Time::from_unix(1_750_000_005, 0),
+        ..Header::default()
+    };
+    let dir = tempfile::tempdir()?;
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let mut initial = super::create::fixture(b"null", b"100")?;
+    let module = balances::module(tokenfactory::STORE);
+    tx::create_module_account(
+        &Empty,
+        &mut initial,
+        &module,
+        tokenfactory::STORE,
+        &["minter", "burner"],
+    )?;
+    let state = initial.overlay(&Empty);
+    let mut writes = Changes::default();
+    let mut touched = swaps::Activity::default();
+    let mut dispatch = Dispatch::new(&state, &mut writes, &mut vm, 0, &header, &mut touched);
+    dispatch.events.start()?;
+    dispatch.dispatch_child_raw(
+        ADAPTER,
+        custom(json!({"create_denom":{"subdenom":"share"}}))?,
+        0,
+    )?;
+    let denom = format!("factory/{ADAPTER}/share");
+
+    // Mint takes precedence over burn, regardless of the object's key order.
+    dispatch.dispatch_child_raw(
+        ADAPTER,
+        custom(json!({
+            "burn_tokens":{"denom":denom,"amount":"1"},
+            "mint_tokens":{"denom":denom,"amount":"19","mint_to_address":RECEIVER}
+        }))?,
+        0,
+    )?;
+    dispatch.dispatch_child_raw(
+        ADAPTER,
+        custom(json!({
+            "mint_tokens":{"denom":denom,"amount":"7","mint_to_address":ADAPTER}
+        }))?,
+        0,
+    )?;
+    dispatch.dispatch_child_raw(
+        ADAPTER,
+        custom(json!({
+            "burn_tokens":{"denom":denom,"amount":"3","burn_from_address":"not-a-bech32-address"}
+        }))?,
+        0,
+    )?;
+
+    let error = dispatch.dispatch_child_raw(ADAPTER, custom(json!({
+        "mint_tokens":{"denom":denom,"amount":"100","mint_to_address":events::module("distribution")?}
+    }))?, 0).err().context("custom mint funded a registered module")?;
+    assert_eq!(crate::replay::contracts::rejection_code(&error), Some(13));
+
+    let no_admin = custom(json!({
+        "change_admin":{"denom":denom,"new_admin_address":""}
+    }))?;
+    assert!(dispatch.dispatch_child_raw(ADAPTER, no_admin, 0).is_err());
+
+    dispatch.dispatch_child_raw(
+        ADAPTER,
+        custom(json!({
+            "change_admin":{"denom":denom,"new_admin_address":RECEIVER.to_uppercase()}
+        }))?,
+        0,
+    )?;
+    let error = dispatch
+        .dispatch_child_raw(
+            ADAPTER,
+            custom(json!({
+                "burn_tokens":{"denom":denom,"amount":"1","burn_from_address":""}
+            }))?,
+            0,
+        )
+        .err()
+        .context("former administrator burned after handoff")?;
+    assert_eq!(crate::replay::contracts::rejection_code(&error), Some(3));
+
+    let after = dispatch.changes.overlay(&state);
+    assert_eq!(balances::balance(&after, ADAPTER, &denom)?.to_string(), "4");
+    assert_eq!(
+        balances::balance(&after, RECEIVER, &denom)?.to_string(),
+        "19"
+    );
+    assert_eq!(balances::supply(&after, &denom)?.to_string(), "23");
+    let key = tokenfactory::authority_key(&denom);
+    let admin: String = decode(&read(&after, tokenfactory::STORE, &key)?)?;
+    assert_eq!(admin, RECEIVER);
+
+    let events = dispatch.events.finish();
+    let mints = events
+        .iter()
+        .filter(|event| event.ty == "tf_mint")
+        .collect::<Vec<_>>();
+    assert_eq!(mints.len(), 2);
+    assert_eq!(mints[0].attributes[1].value, ADAPTER);
+    let burns = events
+        .iter()
+        .filter(|event| event.ty == "tf_burn")
+        .collect::<Vec<_>>();
+    assert_eq!(burns.len(), 1);
+    assert_eq!(burns[0].attributes[1].value, ADAPTER);
+    assert_eq!(
+        events.last().context("missing handoff event")?.ty,
+        "change_admin"
     );
     Ok(())
 }
