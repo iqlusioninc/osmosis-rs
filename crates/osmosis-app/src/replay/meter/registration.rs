@@ -21,9 +21,9 @@ use crate::replay::{Any, Coin, balances, decode, read, rewards::community, send,
 pub(in crate::replay) const CREATE: &str = "/osmosis.tokenfactory.v1beta1.MsgCreateDenom";
 
 #[derive(Clone, Message)]
-struct Create {
+pub(in crate::replay) struct Create {
     #[prost(string, tag = "1")]
-    sender: String,
+    pub(in crate::replay) sender: String,
     #[prost(string, tag = "2")]
     subdenom: String,
 }
@@ -48,21 +48,84 @@ pub(in crate::replay) fn validate(message: &Any) -> Result<()> {
         CREATE => {}
         _ => return authority::validate(message),
     }
-    let msg: Create = decode(&message.value)?;
-    balances::address(&msg.sender)?;
-    cosmos_sdk_types::tokenfactory::create(
-        DenomRules::for_sdk(crate::SDK_VERSION),
-        &msg.sender,
-        &msg.subdenom,
-    )
-    .map_err(|_| anyhow::anyhow!("invalid token factory denomination"))?;
-    Ok(())
+    decode::<Create>(&message.value)?.validate()
+}
+
+impl Create {
+    pub(in crate::replay) fn validate(&self) -> Result<()> {
+        balances::address(&self.sender)?;
+        cosmos_sdk_types::tokenfactory::create(
+            DenomRules::for_sdk(crate::SDK_VERSION),
+            &self.sender,
+            &self.subdenom,
+        )
+        .map_err(|_| anyhow::anyhow!("invalid token factory denomination"))?;
+        Ok(())
+    }
+
+    pub(in crate::replay) fn run(
+        &self,
+        store: &impl Store,
+        locked: &[(String, Int)],
+        writes: &mut Changes,
+        meter: Option<&mut Meter>,
+    ) -> Result<Outcome> {
+        let mut keeper = Registration {
+            store,
+            writes,
+            locked,
+            meter,
+        };
+        let result = register::execute(
+            osmosis_state::TOKEN_FACTORY_VERSION,
+            DenomRules::for_sdk(crate::SDK_VERSION),
+            &self.sender,
+            &self.subdenom,
+            &mut keeper,
+        );
+        match result {
+            // MsgCreateDenomResponse has a single string field with tag 1.
+            Ok(denom) => Ok(Outcome::Applied(denom.encode_to_vec())),
+            Err(register::Error::Native) => Ok(Outcome::Rejected(1)),
+            Err(register::Error::Exists) => Ok(Outcome::Rejected(2)),
+            Err(register::Error::Keeper(error)) if error.is::<balances::InsufficientBalance>() => {
+                Ok(Outcome::Rejected(5))
+            }
+            Err(register::Error::Keeper(error)) => Err(error),
+            // ValidateBasic precedes message dispatch. Preserve the replay
+            // stop when unvalidated input reaches this keeper.
+            Err(register::Error::Invalid(error)) => {
+                anyhow::bail!("invalid creation message: {error:?}")
+            }
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
 struct FeeCoin {
     denom: String,
     amount: String,
+}
+
+const CREATION_FEE: &[u8] = b"tokenfactory/DenomCreationFee";
+
+fn fee_coins(raw: &[u8]) -> Result<Option<Vec<Coin>>> {
+    // The amino parameter decoder treats an empty coin list as nil.
+    let fee: Option<Vec<FeeCoin>> = serde_json::from_slice(raw)?;
+    Ok(fee.filter(|coins| !coins.is_empty()).map(|coins| {
+        coins
+            .into_iter()
+            .map(|coin| Coin {
+                denom: coin.denom,
+                amount: coin.amount.into_bytes(),
+            })
+            .collect()
+    }))
+}
+
+#[cfg(feature = "wasm")]
+pub(in crate::replay) fn creation_fee(store: &impl Store) -> Result<Option<Vec<Coin>>> {
+    fee_coins(&read(store, "params", CREATION_FEE)?)
 }
 
 pub(in crate::replay) enum Outcome {
@@ -93,36 +156,9 @@ pub(in crate::replay) fn apply(
         ensure!(update.sender() == tx.sender, "factory signer mismatch");
         return update.run(store, writes, meter);
     }
-    let mut keeper = Registration {
-        store,
-        writes,
-        locked,
-        meter,
-    };
     let msg: Create = decode(&message.value)?;
     ensure!(msg.sender == tx.sender, "factory signer mismatch");
-    let result = register::execute(
-        osmosis_state::TOKEN_FACTORY_VERSION,
-        DenomRules::for_sdk(crate::SDK_VERSION),
-        &msg.sender,
-        &msg.subdenom,
-        &mut keeper,
-    );
-    match result {
-        // MsgCreateDenomResponse has a single string field with tag 1.
-        Ok(denom) => Ok(Outcome::Applied(denom.encode_to_vec())),
-        Err(register::Error::Native) => Ok(Outcome::Rejected(1)),
-        Err(register::Error::Exists) => Ok(Outcome::Rejected(2)),
-        Err(register::Error::Keeper(error)) if error.is::<balances::InsufficientBalance>() => {
-            Ok(Outcome::Rejected(5))
-        }
-        Err(register::Error::Keeper(error)) => Err(error),
-        // ValidateBasic runs before account changes. Never label its errors
-        // as failed deliveries that preserve the signer's ante writes.
-        Err(register::Error::Invalid(error)) => {
-            anyhow::bail!("invalid creation message: {error:?}")
-        }
-    }
+    msg.run(store, locked, writes, meter)
 }
 
 struct Registration<'a, S> {
@@ -184,24 +220,13 @@ impl<S: Store> register::Keeper for Registration<'_, S> {
 
     fn cost(&mut self) -> Result<Cost<Self::Fee>> {
         let fee = self
-            .get("params", b"tokenfactory/DenomCreationFee")?
+            .get("params", CREATION_FEE)?
             .context("missing creation fee")?;
         let gas = self
             .get("params", b"tokenfactory/DenomCreationGasConsume")?
             .context("missing creation gas")?;
-        // The amino parameter decoder treats an empty coin list as nil.
-        let fee: Option<Vec<FeeCoin>> = serde_json::from_slice(&fee)?;
-        let fee = fee.filter(|coins| !coins.is_empty()).map(|coins| {
-            coins
-                .into_iter()
-                .map(|c| Coin {
-                    denom: c.denom,
-                    amount: c.amount.into_bytes(),
-                })
-                .collect()
-        });
         Ok(Cost {
-            fee,
+            fee: fee_coins(&fee)?,
             gas: serde_json::from_slice::<String>(&gas)?.parse()?,
             community_pool: true,
         })

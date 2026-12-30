@@ -212,6 +212,33 @@ impl Events {
         }
     }
 
+    pub(super) fn factory_create(
+        &mut self,
+        before: &impl Store,
+        creator: &str,
+        denom: &str,
+    ) -> Result<()> {
+        use crate::replay::{registration, send};
+
+        if !self.active {
+            return Ok(());
+        }
+        // The keeper already read these immutable params. Recover the
+        // charged coins for the SDK bank events without billing a second read.
+        if let Some(fee) = registration::creation_fee(before)? {
+            let coins = send::payment(&fee)?
+                .into_iter()
+                .map(|(denom, value)| format!("{value}{denom}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            self.transfer(creator, &module("distribution")?, &coins)?;
+        }
+        self.push(
+            "create_denom",
+            [("creator", creator), ("new_token_denom", denom)],
+        )
+    }
+
     pub(super) fn factory_authority(
         &mut self,
         message: &crate::replay::registration::authority::Update,

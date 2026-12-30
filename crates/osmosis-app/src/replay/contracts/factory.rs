@@ -5,7 +5,7 @@
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::bank::v1beta1::Metadata;
 use cosmos_sdk_store::{auth, bank, tokenfactory as keys};
-use osmosis_state::{Changes, OrderedStore, Store};
+use osmosis_state::{Changes, OrderedStore, Overlay, Store};
 use prost::Message;
 
 use super::super::{Any, amount, balances, decode, read, tx};
@@ -257,17 +257,44 @@ impl<S: Store> supply::Keeper for Factory<'_, S> {
 }
 
 #[derive(Debug)]
-pub(super) struct ForceTransferRejected(pub(super) u32);
+pub(super) struct Rejected {
+    operation: &'static str,
+    pub(super) code: u32,
+}
 
-impl std::fmt::Display for ForceTransferRejected {
+impl std::fmt::Display for Rejected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "force transfer rejected with code {}", self.0)
+        write!(f, "{} rejected with code {}", self.operation, self.code)
     }
 }
 
-impl std::error::Error for ForceTransferRejected {}
+impl std::error::Error for Rejected {}
 
 impl<S: OrderedStore> super::Dispatch<'_, '_, S> {
+    // All native factory calls share one child cache. Meter the keeper
+    // even on failure, but expose writes only after reply events succeed.
+    pub(super) fn apply_factory(
+        &mut self,
+        operation: &'static str,
+        run: impl FnOnce(&Overlay<'_, S>, &mut Changes, Option<&mut Meter>) -> Result<Outcome>,
+        emit: impl FnOnce(&mut super::events::Events, &Overlay<'_, S>, &[u8]) -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        let before = self.changes.overlay(self.store);
+        let mut changes = Changes::default();
+        let outcome = match &mut self.pool_meter {
+            Some(meter) => meter.pool_step(|child| run(&before, &mut changes, Some(child)))?,
+            None => run(&before, &mut changes, None)?,
+        };
+        match outcome {
+            Outcome::Applied(data) => {
+                emit(&mut self.events, &before, &data)?;
+                self.changes.extend(changes);
+                Ok(data)
+            }
+            Outcome::Rejected(code) => Err(Rejected { operation, code }.into()),
+        }
+    }
+
     pub(super) fn force_transfer(&mut self, sender: &str, bytes: &[u8]) -> Result<Vec<u8>> {
         ensure!(
             bytes.len() <= 512 * 1024,
@@ -279,22 +306,12 @@ impl<S: OrderedStore> super::Dispatch<'_, '_, S> {
         message.check_signer(&signer)?;
         restrictions::check_signer(self.header, &signer)?;
 
-        let before = self.changes.overlay(self.store);
-        let mut changes = Changes::default();
-        let result = match &mut self.pool_meter {
-            Some(meter) => meter
-                .pool_step(|child| message.run(&before, self.header, &mut changes, Some(child)))?,
-            None => message.run(&before, self.header, &mut changes, None)?,
-        };
-        match result {
-            Outcome::Applied(data) => {
-                self.events
-                    .factory_force(message.addresses(), &message.amount)?;
-                self.changes.extend(changes);
-                Ok(data)
-            }
-            Outcome::Rejected(code) => Err(ForceTransferRejected(code).into()),
-        }
+        let header = self.header;
+        self.apply_factory(
+            "force transfer",
+            |state, changes, meter| message.run(state, header, changes, meter),
+            |events, _, _| events.factory_force(message.addresses(), &message.amount),
+        )
     }
 }
 

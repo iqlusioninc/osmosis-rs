@@ -1425,6 +1425,11 @@ ordered module account reads. A successful SDK reply contains an empty
 `MsgForceTransferResponse`. Replay stops on a gas-capped child or on an
 error the contract could handle with a reply.
 
+A Wasm SDK `MsgCreateDenom` uses the native creation keeper and returns
+the full denomination in its typed response. A configured creation fee
+credits the community pool and emits the bank transfer events before
+`create_denom`. Rejected creation discards fee and registration writes.
+
 The SDK envelope also supports `MsgChangeAdmin` and
 `MsgSetDenomMetadata` from the current administrator contract. Later
 messages see the updated administrator and metadata. Successful replies
