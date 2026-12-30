@@ -3,6 +3,7 @@
 mod alias;
 mod forward;
 mod refund;
+mod registration;
 mod unescrow;
 
 use super::*;
@@ -229,7 +230,7 @@ fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Re
         1_798_466_498_871_400_200_u64
     );
     assert_eq!(
-        local_token(&state, &packet, &data.denom)?.1,
+        resolve_token(&state, local_token(&packet, &data.denom))?.1,
         "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4"
     );
     assert_eq!(
@@ -267,7 +268,7 @@ fn juno_voucher_binds_the_remote_contract_and_local_transfer_port() -> Result<()
         .context("expected a fresh receipt from Juno")?;
     assert!(packet.source_port.starts_with("wasm.juno1"));
     let data = Transfer::decode(&packet.data)?;
-    let (action, denom) = local_token(&state, &packet, &data.denom)?;
+    let (action, denom) = resolve_token(&state, local_token(&packet, &data.denom))?;
     assert_eq!(action, ReceiveAction::Mint);
     assert_eq!(
         denom,

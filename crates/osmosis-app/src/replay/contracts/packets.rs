@@ -1,11 +1,13 @@
 //! Direct, Wasm and forwarded ICS-20 receipts on known denominations.
 
 mod forward;
+mod registration;
+use registration::proven_voucher;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use bech32::{ToBase32 as _, Variant};
 use celestia_proto::ibc::{
-    applications::transfer::v1::{DenomTrace, Params},
+    applications::transfer::v1::Params,
     core::channel::v1::{
         MsgAcknowledgement, MsgAcknowledgementResponse, MsgRecvPacketResponse, Packet,
         ResponseResultType,
@@ -165,12 +167,20 @@ impl Transfer {
             value.to_string() == self.amount,
             "noncanonical token amount"
         );
-        let token = local_token(store, packet, &self.denom)?;
+        let local = local_token(packet, &self.denom);
+        let mut changes = Changes::default();
+        let token = match local.action {
+            ReceiveAction::Mint => (
+                local.action,
+                registration::register(store, &mut changes, local.trace())?,
+            ),
+            ReceiveAction::Unescrow => resolve_token(store, local)?,
+        };
         let destination = (
             packet.destination_port.as_str(),
             packet.destination_channel.as_str(),
         );
-        Self::credit(store, destination, token, &self.receiver, value)
+        Self::credit(store, destination, token, &self.receiver, value, changes)
     }
 
     fn refund_tokens(&self, store: &impl Store, source: (&str, &str)) -> Result<(String, Changes)> {
@@ -178,7 +188,14 @@ impl Transfer {
         let token = resolve_token(store, local)?;
         let value = amount(self.amount.as_bytes())?;
         ensure!(value.is_positive(), "empty voucher transfer");
-        Self::credit(store, source, token, &self.sender, value)
+        Self::credit(
+            store,
+            source,
+            token,
+            &self.sender,
+            value,
+            Changes::default(),
+        )
     }
 
     fn credit(
@@ -187,8 +204,8 @@ impl Transfer {
         (action, denom): (ReceiveAction, String),
         recipient: &str,
         value: cosmos_sdk_math::Int,
+        mut changes: Changes,
     ) -> Result<(String, Changes)> {
-        let mut changes = Changes::default();
         let owner = tx::receive_account(store, &mut changes, recipient)?;
         match action {
             ReceiveAction::Mint => {
@@ -223,17 +240,12 @@ fn intermediary(channel: &str, sender: &str) -> Result<String> {
     )?)
 }
 
-fn local_token(
-    store: &impl Store,
-    packet: &Packet,
-    denom: &str,
-) -> Result<(ReceiveAction, String)> {
-    let local = crate::IBC_HOST.receive_denom(
+fn local_token(packet: &Packet, denom: &str) -> transfer::ReceivedDenom {
+    crate::IBC_HOST.receive_denom(
         (&packet.source_port, &packet.source_channel),
         (&packet.destination_port, &packet.destination_channel),
         denom,
-    );
-    resolve_token(store, local)
+    )
 }
 
 fn resolve_token(
@@ -246,24 +258,6 @@ fn resolve_token(
         return Ok((local.action, local.base));
     }
     Ok((local.action, proven_voucher(store, local.trace())?))
-}
-
-fn proven_voucher(store: &impl Store, parsed: transfer::Trace<'_>) -> Result<String> {
-    ensure!(
-        !parsed.path.is_empty() && parsed.hops().all(|(port, _)| port == transfer::PORT_ID),
-        "unsupported transfer path"
-    );
-    validate_denom(parsed.base)?;
-    ensure!(!parsed.base.ends_with('/'), "blank transfer base");
-    let trace = DenomTrace {
-        path: parsed.path.to_owned(),
-        base_denom: parsed.base.to_owned(),
-    };
-    let hash = transfer::denom_trace_hash(&trace.path, &trace.base_denom);
-    let key = crate::IBC_HOST.denom_key(&hash);
-    let proven: DenomTrace = decode(&read(store, transfer::PORT_ID, &key)?)?;
-    ensure!(proven == trace, "inbound denomination trace mismatch");
-    Ok(transfer::ibc_denom(&trace.path, &trace.base_denom))
 }
 
 impl Limit {

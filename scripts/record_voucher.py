@@ -17,6 +17,7 @@ def capture(height, checkpoint, receiver, channel, sequence, base):
     denom = b"ibc/" + trace.hex().upper().encode()
     ack = f"acks/ports/transfer/channels/{channel}/sequences/{sequence}".encode()
     record.query("transfer", b"\x02" + trace)
+    record.query("bank", b"\x01" + denom)
     record.query("acc", b"\x01" + receiver)
     record.query("params", b"rate-limited-ibc/contract")
     for h in (height, height + 1):
