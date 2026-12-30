@@ -226,17 +226,6 @@ fn store_account(
     Ok(())
 }
 
-#[cfg(feature = "wasm")]
-pub(super) fn receive_account(
-    store: &impl Store,
-    changes: &mut Changes,
-    sender: &str,
-) -> Result<Vec<u8>> {
-    let address = balances::address(sender)?;
-    ensure_recipient(store, changes, &address)?;
-    Ok(address)
-}
-
 pub(super) fn allocate(
     lookup: impl FnMut(&[u8]) -> Result<Option<Vec<u8>>>,
 ) -> Result<auth::Allocation> {
