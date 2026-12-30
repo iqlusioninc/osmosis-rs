@@ -156,6 +156,12 @@ impl Meter {
         f: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
         let result = f(self);
+        if result
+            .as_ref()
+            .is_err_and(|error| error.is::<super::registration::FeeBlockingHookOutOfGas>())
+        {
+            return result;
+        }
         if self.0.is_past_limit() {
             let error = anyhow::Error::new(PoolOutOfGas(self.0.consumed()));
             if result

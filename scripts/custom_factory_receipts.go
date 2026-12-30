@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"slices"
 	"strings"
 
 	errorsmod "cosmossdk.io/errors"
@@ -26,6 +27,8 @@ import (
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	bankkeeper "github.com/cosmos/cosmos-sdk/x/bank/keeper"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	distkeeper "github.com/cosmos/cosmos-sdk/x/distribution/keeper"
+	disttypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
 	params "github.com/cosmos/cosmos-sdk/x/params/types"
 	"github.com/osmosis-labs/osmosis/v33/wasmbinding"
 	tfkeeper "github.com/osmosis-labs/osmosis/v33/x/tokenfactory/keeper"
@@ -42,6 +45,7 @@ func (f *fallback) DispatchMsg(_ sdk.Context, _ sdk.AccAddress, _ string, _ wasm
 type env struct {
 	ctx             sdk.Context
 	bank            bankkeeper.BaseKeeper
+	distribution    distkeeper.Keeper
 	tf              *tfkeeper.Keeper
 	contract, other sdk.AccAddress
 	msg             wasmkeeper.Messenger
@@ -54,7 +58,8 @@ type env struct {
 func setup(contractBytes int) *env {
 	akKey, bankKey, tfKey := storetypes.NewKVStoreKey("auth"), storetypes.NewKVStoreKey("bank"), storetypes.NewKVStoreKey("tokenfactory")
 	paramKey, transKey := storetypes.NewKVStoreKey("params"), storetypes.NewTransientStoreKey("transient")
-	ctx := testutil.DefaultContextWithKeys(map[string]*storetypes.KVStoreKey{"auth": akKey, "bank": bankKey, "tokenfactory": tfKey, "params": paramKey}, map[string]*storetypes.TransientStoreKey{"transient": transKey}, nil)
+	distributionKey := storetypes.NewKVStoreKey("distribution")
+	ctx := testutil.DefaultContextWithKeys(map[string]*storetypes.KVStoreKey{"auth": akKey, "bank": bankKey, "tokenfactory": tfKey, "params": paramKey, "distribution": distributionKey}, map[string]*storetypes.TransientStoreKey{"transient": transKey}, nil)
 	registry := codectypes.NewInterfaceRegistry()
 	authtypes.RegisterInterfaces(registry)
 	cdc := codec.NewProtoCodec(registry)
@@ -65,7 +70,11 @@ func setup(contractBytes int) *env {
 	blocked := map[string]bool{distributionAddr: true, authtypes.NewModuleAddress("tokenfactory").String(): true, protorevAddr: false}
 	bank := bankkeeper.NewBaseKeeper(cdc, runtime.NewKVStoreService(bankKey), ak, blocked, "osmo1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmcn030", log.NewNopLogger())
 	space := params.NewSubspace(cdc, codec.NewLegacyAmino(), paramKey, transKey, "tokenfactory")
-	tf := tfkeeper.NewKeeper(tfKey, space, perms, ak, &bank, nil)
+	distribution := distkeeper.NewKeeper(cdc, runtime.NewKVStoreService(distributionKey), ak, &bank, nil, "fee_collector", "osmo1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqmcn030")
+	if err := distribution.FeePool.Set(ctx, disttypes.InitialFeePool()); err != nil {
+		panic(err)
+	}
+	tf := tfkeeper.NewKeeper(tfKey, space, perms, ak, &bank, distribution)
 	bank.SetHooks(banktypes.NewMultiBankHooks(tf.Hooks()))
 	tf.SetParams(ctx, tftypes.DefaultParams())
 	feeRaw := space.GetRaw(ctx, tftypes.KeyDenomCreationFee)
@@ -83,7 +92,7 @@ func setup(contractBytes int) *env {
 	}
 	fb := &fallback{}
 	msg := wasmbinding.CustomMessageDecorator(&bank, &tf)(fb)
-	return &env{ctx: ctx, bank: bank, tf: &tf, contract: contract, other: other, msg: msg, fb: fb, feeRaw: feeRaw, feeValue: feeValue}
+	return &env{ctx: ctx, bank: bank, distribution: distribution, tf: &tf, contract: contract, other: other, msg: msg, fb: fb, feeRaw: feeRaw, feeValue: feeValue}
 }
 
 func fullDenom(addr sdk.AccAddress, sub string) string {
@@ -247,7 +256,12 @@ func main() {
 	cfg.SetBech32PrefixForValidator("osmovaloper", "osmovaloperpub")
 	cfg.SetBech32PrefixForConsensusNode("osmovalcons", "osmovalconspub")
 	caps := flag.Bool("caps", false, "run the capped submessage cases")
+	fees := flag.Bool("fees", false, "record multi-denomination creation fees")
 	flag.Parse()
+	if *fees {
+		runFees()
+		return
+	}
 	if *caps {
 		runCaps()
 		return
@@ -333,4 +347,115 @@ func runCaps() {
 	cappedCase("module-failure-ample-cap", 200000, 100000, distribution.String())
 	cappedCase("module-failure-cap-exact", 200000, 42413, distribution.String())
 	cappedCase("module-failure-cap-one-below", 200000, 42412, distribution.String())
+}
+
+type feeCharge struct {
+	Label string
+	Units uint64
+}
+
+type feeMeter struct {
+	storetypes.GasMeter
+	Trace []feeCharge
+}
+
+func (m *feeMeter) ConsumeGas(units storetypes.Gas, description string) {
+	m.Trace = append(m.Trace, feeCharge{description, units})
+	m.GasMeter.ConsumeGas(units, description)
+}
+
+func feeCase(name string, limit uint64, short bool) []feeCharge {
+	f := setup(32)
+	const first = "aaa"
+	const second = "longerfee"
+	params := tftypes.DefaultParams()
+	params.DenomCreationFee = sdk.NewCoins(sdk.NewInt64Coin(first, 4), sdk.NewInt64Coin(second, 7))
+	f.tf.SetParams(f.ctx, params)
+	var secondFunds int64 = 13
+	if short {
+		secondFunds = 6
+	}
+	funds := sdk.NewCoins(sdk.NewInt64Coin(first, 4), sdk.NewInt64Coin(second, secondFunds))
+	if err := f.bank.MintCoins(f.ctx, "tokenfactory", funds); err != nil {
+		panic(err)
+	}
+	if err := f.bank.SendCoinsFromModuleToAccount(f.ctx, "tokenfactory", f.contract, funds); err != nil {
+		panic(err)
+	}
+
+	meter := &feeMeter{GasMeter: storetypes.NewGasMeter(limit)}
+	f.ctx = f.ctx.WithGasMeter(meter).WithEventManager(sdk.NewEventManager())
+	var dispatchErr error
+	status := "ok"
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if _, isOutOfGas := recovered.(storetypes.ErrorOutOfGas); isOutOfGas {
+					status = "panic"
+					dispatchErr = sdkerrors.ErrOutOfGas
+					return
+				}
+				panic(recovered)
+			}
+		}()
+		dispatchErr = f.dispatch(`{"create_denom":{"subdenom":"paid"}}`)
+		if dispatchErr != nil {
+			status = "error"
+		}
+	}()
+
+	before := meter.GasConsumed()
+	f.ctx = f.ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	module := authtypes.NewModuleAddress("distribution")
+	pool, err := f.distribution.FeePool.Get(f.ctx)
+	if err != nil {
+		panic(err)
+	}
+	_, registered := f.bank.GetDenomMetaData(f.ctx, f.denom("paid"))
+	state := map[string]string{
+		"creator_first":  balance(f, f.contract, first),
+		"creator_second": balance(f, f.contract, second),
+		"pool_first":     balance(f, module, first),
+		"pool_second":    balance(f, module, second),
+		"registered":     fmt.Sprint(registered),
+		"community":      pool.CommunityPool.String(),
+	}
+	stateJSON := compactJSON(state)
+	_, code, _ := errorsmod.ABCIInfo(dispatchErr, false)
+	fmt.Printf("%s\t%d\t%s\t%d\t%d\t%s\n", name, limit, status, code, before, stateJSON)
+	return meter.Trace
+}
+
+func runFees() {
+	fmt.Println("case\tlimit\toutcome\tcode\tgas\tstate_json")
+	trace := feeCase("paid-two-denoms", 2_000_000, false)
+	feeCase("insufficient-second-denom", 2_000_000, true)
+	blocking, tracking := feeHookLimits(trace)
+	feeCase("blocking-second-denom", blocking, false)
+	feeCase("tracking-first-denom", tracking, false)
+}
+
+func feeHookLimits(trace []feeCharge) (uint64, uint64) {
+	config := storetypes.KVGasConfig()
+	keyCost := func(denom string) uint64 {
+		size := len(tftypes.GetDenomPrefixStore(denom)) + len(tftypes.BeforeSendHookAddressPrefixKey)
+		return uint64(size) * config.ReadCostPerByte
+	}
+	flat := feeCharge{storetypes.GasReadCostFlatDesc, config.ReadCostFlat}
+	first := feeCharge{storetypes.GasReadPerByteDesc, keyCost("aaa")}
+	second := feeCharge{storetypes.GasReadPerByteDesc, keyCost("longerfee")}
+	empty := feeCharge{storetypes.GasReadPerByteDesc, 0}
+	// Locate the four absent hook-key reads using their distinct key costs.
+	pattern := []feeCharge{flat, first, empty, flat, second, empty, flat, first, empty, flat, second, empty}
+	var prefix uint64
+	for i, charge := range trace {
+		if slices.Equal(trace[i:min(i+len(pattern), len(trace))], pattern) {
+			// A paired short-denom tracking read would fit at the blocking
+			// limit. The actual next blocking read has the longer key.
+			return prefix + 2*flat.Units + 2*first.Units,
+				prefix + 2*flat.Units + first.Units + second.Units
+		}
+		prefix += charge.Units
+	}
+	panic("configured fee trace did not contain the expected hook reads")
 }

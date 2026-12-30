@@ -55,7 +55,7 @@ fn go_event_rows(events: &[GoEvent]) -> EventRows<'_> {
         .collect()
 }
 
-fn prep(contract: &str, other: &str, seed: Option<&str>) -> Result<Changes> {
+pub(super) fn prep(contract: &str, other: &str, seed: Option<&str>) -> Result<Changes> {
     let mut state = Changes::default();
     let creator = balances::address(contract)?;
     tx::ensure_recipient(&Empty, &mut state, &creator)?;
