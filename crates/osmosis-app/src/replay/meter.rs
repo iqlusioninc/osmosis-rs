@@ -72,7 +72,10 @@ pub(super) fn covers(
         #[cfg(feature = "wasm")]
         super::ibc::TRANSFER => super::ibc::decode_transfer(&msg.value)?.token.is_some(),
         #[cfg(feature = "wasm")]
-        super::swaps::EXACT_IN => pool::supported(store, &decode(&msg.value)?)?,
+        // Both v33 message servers call the same pool manager router.
+        super::swaps::EXACT_IN | super::swaps::GAMM_EXACT_IN => {
+            pool::supported(store, &decode(&msg.value)?)?
+        }
         #[cfg(feature = "wasm")]
         super::contracts::EXEC => {
             let exec: celestia_proto::cosmos::authz::v1beta1::MsgExec = decode(&msg.value)?;

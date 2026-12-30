@@ -345,7 +345,7 @@ impl Delivery {
         error: anyhow::Error,
     ) -> Result<Self> {
         #[cfg(feature = "wasm")]
-        if matches!(tx.messages.as_slice(), [msg] if msg.type_url == swaps::EXACT_IN)
+        if matches!(tx.messages.as_slice(), [msg] if matches!(msg.type_url.as_str(), swaps::EXACT_IN | swaps::GAMM_EXACT_IN))
             && let Some(exhausted) = error.downcast_ref::<meter::pool::PoolOutOfGas>()
         {
             let mut failed = Self::failed(tx, 11);
@@ -553,7 +553,7 @@ fn run_admitted(
     // These keepers carry the meter across contract calls. They record
     // the total only on fully metered paths, including a proven overrun.
     #[cfg(feature = "wasm")]
-    if matches!(admitted.tx.messages.as_slice(), [msg] if matches!(msg.type_url.as_str(), ibc::TRANSFER | swaps::EXACT_IN | contracts::EXEC))
+    if matches!(admitted.tx.messages.as_slice(), [msg] if matches!(msg.type_url.as_str(), ibc::TRANSFER | swaps::EXACT_IN | swaps::GAMM_EXACT_IN | contracts::EXEC))
     {
         return Ok(delivery);
     }
@@ -1015,6 +1015,24 @@ fn run_messages_after_epoch(
                             dispatcher.pool_meter = gas.as_deref().cloned();
                         }
                         dispatcher.exact_in(&tx.sender, path, 0)
+                    } else if matches!(
+                        message.type_url.as_str(),
+                        swaps::EXACT_IN | swaps::GAMM_EXACT_IN
+                    ) && epoch.is_empty()
+                        && let Some(meter) = gas.as_deref_mut()
+                    {
+                        trade
+                            .settle_metered_input(
+                                &parent,
+                                &mut writes,
+                                header.time,
+                                &mut touched,
+                                meter,
+                            )
+                            .map(|(data, total)| {
+                                gas_used = total;
+                                data
+                            })
                     } else {
                         trade.settle(&parent, &mut writes, header.time, &mut touched)
                     };

@@ -15,7 +15,22 @@ impl Meter {
         KV.seek(Some((18, value_bytes)), |cost| self.charge(cost))
     }
 
-    pub(in crate::replay) fn concentrated_input(
+    pub(in crate::replay) fn concentrated_step(
+        &mut self,
+        store: &impl Store,
+        delta: &Changes,
+        input: &Input<'_>,
+        quote: &Quote,
+        route: &mut TransientRoute,
+        minimum: &crate::fees::Int,
+    ) -> Result<bool> {
+        if !self.concentrated_input(store, delta, input, quote, route)? || &quote.output < minimum {
+            return Ok(false);
+        }
+        self.concentrated_finish(store, delta, input)
+    }
+
+    fn concentrated_input(
         &mut self,
         store: &impl Store,
         delta: &Changes,
@@ -77,7 +92,7 @@ impl Meter {
     }
 
     // Price impact protection precedes the total-liquidity writes.
-    pub(in crate::replay) fn concentrated_finish(
+    fn concentrated_finish(
         &mut self,
         store: &impl Store,
         delta: &Changes,
