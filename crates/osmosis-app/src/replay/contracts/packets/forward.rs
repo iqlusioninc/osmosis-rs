@@ -14,7 +14,6 @@ use cosmos_sdk_ibc::{forward as pfm, host, transfer::PORT_ID};
 use cosmos_sdk_json::decode::{Kind, parse};
 use cosmos_sdk_types::address::bech32::Codec;
 use osmosis_state::{Changes, Store};
-use prost::Message;
 
 use super::{CheckedAck, Transfer, acknowledgement, amount, decode, relay, transfer};
 use crate::{
@@ -74,10 +73,7 @@ fn route(memo: &str) -> Result<Option<pfm::ForwardMetadata>> {
 }
 
 pub(super) struct Request {
-    port: String,
-    channel: String,
-    receiver: String,
-    next: String,
+    pub(super) metadata: pfm::ForwardMetadata,
     pub(super) account: String,
     timeout_ns: i64,
     retries: u8,
@@ -115,13 +111,11 @@ impl Decision {
             route.port == PORT_ID && route.channel == packet.destination_channel,
             "unsupported forwarding path"
         );
-        let next = route
-            .next
-            .transpose()
-            .map_err(anyhow::Error::msg)?
-            .map(String::from_utf8)
-            .transpose()?
-            .unwrap_or_default();
+        // Keep parsed metadata intact. The Go middleware's next memo is raw
+        // bytes here, but this generated MsgTransfer stores it as a String.
+        if let Some(Ok(next)) = route.next.as_ref() {
+            std::str::from_utf8(next)?;
+        }
         let (timeout_ns, retries) = pfm::timeout_and_retries(
             route.timeout,
             route.retries,
@@ -134,10 +128,7 @@ impl Decision {
         );
         let account = Codec::Auth("osmo").encode(&bytes)?;
         Ok(Self::Forward(Request {
-            port: route.port,
-            channel: route.channel,
-            receiver: route.receiver,
-            next,
+            metadata: route,
             account,
             timeout_ns,
             retries,
@@ -154,18 +145,37 @@ impl Request {
     ) -> Result<MsgTransfer> {
         let value = amount(data.amount.as_bytes())?;
         ensure!(value.is_positive(), "empty forwarded transfer");
+        let forwarded = MIDDLEWARE
+            .forward_transfer(
+                &self.metadata,
+                Coin {
+                    denom: denom.to_owned(),
+                    amount: value.to_string(),
+                },
+                &self.account,
+                now_ns,
+                self.timeout_ns,
+                false,
+            )
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        let height = forwarded.timeout_height;
+        let memo = forwarded
+            .memo
+            .map(|memo| std::str::from_utf8(memo).map(str::to_owned))
+            .transpose()?
+            .unwrap_or_default();
         Ok(MsgTransfer {
-            source_port: self.port.clone(),
-            source_channel: self.channel.clone(),
-            token: Some(Coin {
-                denom: denom.to_owned(),
-                amount: value.to_string(),
+            source_port: forwarded.port.to_owned(),
+            source_channel: forwarded.channel.to_owned(),
+            token: Some(forwarded.token),
+            sender: forwarded.sender.to_owned(),
+            receiver: forwarded.receiver.to_owned(),
+            timeout_timestamp: forwarded.timeout_timestamp,
+            timeout_height: Some(celestia_proto::ibc::core::client::v1::Height {
+                revision_number: height.revision_number,
+                revision_height: height.revision_height,
             }),
-            sender: self.account.clone(),
-            receiver: self.receiver.clone(),
-            timeout_timestamp: pfm::timeout_timestamp(now_ns, self.timeout_ns),
-            timeout_height: Some(Default::default()),
-            memo: self.next.clone(),
+            memo,
         })
     }
 
@@ -175,28 +185,19 @@ impl Request {
         changes: &mut Changes,
         packet: &Packet,
         sender: &str,
-        sequence: u64,
+        key: Vec<u8>,
     ) -> Result<()> {
-        let key = pfm::refund_packet_key(&self.channel, &self.port, sequence);
         ensure!(
-            store.get(pfm::STORE_KEY, &key)?.is_none(),
+            changes.get(store, pfm::STORE_KEY, &key)?.is_none(),
             "duplicate pending forward"
         );
-        let height = packet.timeout_height.unwrap_or_default();
-        let record = InFlightPacket {
-            original_sender_address: sender.to_owned(),
-            refund_channel_id: packet.destination_channel.clone(),
-            refund_port_id: packet.destination_port.clone(),
-            packet_src_channel_id: packet.source_channel.clone(),
-            packet_src_port_id: packet.source_port.clone(),
-            packet_timeout_timestamp: packet.timeout_timestamp,
-            packet_timeout_height: format!("{}-{}", height.revision_number, height.revision_height),
-            packet_data: packet.data.clone(),
-            refund_sequence: packet.sequence,
-            retries_remaining: i32::from(self.retries),
-            timeout: u64::try_from(self.timeout_ns)?,
-            nonrefundable: false,
-        };
+        let record = pfm::InFlight::from_packet(
+            relay::packet_fields(packet),
+            sender,
+            u64::try_from(self.timeout_ns)?,
+            self.retries,
+            false,
+        );
         changes.set(pfm::STORE_KEY, key, record.encode_to_vec());
         Ok(())
     }
