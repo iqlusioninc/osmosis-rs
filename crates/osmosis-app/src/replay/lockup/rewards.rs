@@ -5,8 +5,6 @@ use super::*;
 use crate::fees::Int;
 use cosmos_sdk_store::inclusive_end;
 
-const MAX_LOCKS: usize = 65_536;
-
 pub(in crate::replay) struct Stake {
     pub owner: String,
     pub receiver: String,

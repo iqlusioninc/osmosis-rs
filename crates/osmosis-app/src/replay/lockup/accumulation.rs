@@ -1,12 +1,11 @@
-//! Existing leaves in osmoutils' lock-duration sum tree. Replacing a
-//! leaf updates one child total at each ancestor, without a node split.
+//! Signed increments and decrements in the osmoutils duration sum tree.
 
 use anyhow::{Context as _, Result, ensure};
 use cosmos_sdk_math::Int;
 use osmosis_state::{Changes, OrderedStore};
 use prost::Message;
 
-use super::{STORE, amount, decode, read};
+use super::{STORE, decode, read};
 
 // The lockup keeper calls NewTree with m=10. Even a binary tree of
 // distinct eight-byte durations cannot require more than 64 branches.
@@ -54,7 +53,7 @@ impl Node {
         let mut sum = Int::zero();
         let mut found = false;
         for c in &mut self.children {
-            let old = amount(&c.total)?;
+            let old = signed(&c.total)?;
             sum = sum.checked_add(&old)?;
             if c.index == index {
                 ensure!(
@@ -119,7 +118,11 @@ pub(super) fn increase(
     );
     let mut index = duration.to_be_bytes().to_vec();
     let leaf_key = key(&tree, 0, &index);
-    let mut leaf = Node::parse(&read(store, STORE, &leaf_key)?)?;
+    let Some(raw) = store.get(STORE, &leaf_key)? else {
+        ensure!(add.is_negative(), "missing duration in accumulation tree");
+        return insert(store, changes, &tree, index, add);
+    };
+    let mut leaf = Node::parse(&raw)?;
     ensure!(leaf.children.len() == 1, "invalid accumulation leaf");
     let mut old = leaf.increase(&index, None, add)?;
     changes.set(STORE, leaf_key, leaf.encode_to_vec());
@@ -136,6 +139,116 @@ pub(super) fn increase(
         old = branch.increase(&index, Some(&old), add)?;
         changes.set(STORE, key(&tree, level, &start), branch.encode_to_vec());
         index = start;
+    }
+    anyhow::bail!("accumulation tree too deep")
+}
+
+// Synthetic locks are indexed at the synthetic duration on creation,
+// but deletion subtracts at the underlying period lock's duration.
+// The keeper can therefore store a negative total at a new key.
+fn signed(raw: &[u8]) -> Result<Int> {
+    let value = Int::unmarshal(raw)?;
+    ensure!(value.marshal() == raw, "noncanonical lock accumulation");
+    Ok(value)
+}
+
+impl Node {
+    fn total(&self) -> Result<Int> {
+        self.children.iter().try_fold(Int::zero(), |sum, c| {
+            Ok(sum.checked_add(&signed(&c.total)?)?)
+        })
+    }
+
+    // Write one node and return the link its parent must contain.
+    fn save(&self, changes: &mut Changes, tree: &[u8], level: u16) -> Result<Child> {
+        let index = self
+            .children
+            .first()
+            .context("empty accumulation node")?
+            .index
+            .clone();
+        let total = self.total()?.marshal();
+        changes.set(STORE, key(tree, level, &index), self.encode_to_vec());
+        Ok(Child { index, total })
+    }
+}
+
+// Insert one absent duration. A full branch with eleven children splits
+// into six and five. Propagate the replacement link and optional sibling
+// together so no ancestor sees a partially updated total.
+fn insert(
+    store: &impl OrderedStore,
+    changes: &mut Changes,
+    tree: &[u8],
+    index: Vec<u8>,
+    delta: &Int,
+) -> Result<()> {
+    let leaf = Node {
+        children: vec![Child {
+            index,
+            total: delta.marshal(),
+        }],
+    };
+    let mut link = leaf.save(changes, tree, 0)?;
+    let mut previous = None;
+    let mut sibling = None;
+    for level in 1..=MAX_LEVEL {
+        let Some((start, mut branch)) = parent(store, tree, level, &link.index)? else {
+            ensure!(
+                level > 1 && link.index.is_empty(),
+                "missing accumulation root"
+            );
+            if let Some(right) = sibling {
+                Node {
+                    children: vec![link, right],
+                }
+                .save(changes, tree, level)?;
+            }
+            return Ok(());
+        };
+        ensure!(
+            branch.children[0].index == start,
+            "accumulation branch key mismatch"
+        );
+        let old = branch.total()?;
+        let at = branch
+            .children
+            .binary_search_by(|child| child.index.cmp(&link.index));
+        match (at, previous) {
+            (Err(at), None) if at > 0 => branch.children.insert(at, link),
+            (Ok(at), Some(total)) => {
+                ensure!(
+                    signed(&branch.children[at].total)? == total,
+                    "inconsistent accumulation parent"
+                );
+                branch.children[at] = link;
+                if let Some(right) = sibling.take() {
+                    ensure!(
+                        branch
+                            .children
+                            .get(at + 1)
+                            .is_none_or(|next| right.index < next.index),
+                        "invalid accumulation split"
+                    );
+                    branch.children.insert(at + 1, right);
+                }
+            }
+            _ => anyhow::bail!("inconsistent accumulation path"),
+        }
+        previous = Some(old);
+        if branch.children.len() > FANOUT {
+            let right = Node {
+                children: branch.children.split_off(FANOUT / 2 + 1),
+            };
+            ensure!(
+                store
+                    .get(STORE, &key(tree, level, &right.children[0].index))?
+                    .is_none(),
+                "occupied accumulation split"
+            );
+            sibling = Some(right.save(changes, tree, level)?);
+        }
+        link = branch.save(changes, tree, level)?;
     }
     anyhow::bail!("accumulation tree too deep")
 }

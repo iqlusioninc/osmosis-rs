@@ -46,21 +46,38 @@ pub(in crate::replay) fn legacy(raw: &[u8]) -> Result<Value> {
     }))
 }
 
-fn lock_key(id: u64) -> Vec<u8> {
+pub(super) fn lock_key(id: u64) -> Vec<u8> {
     [b"\x02\xff".as_slice(), &id.to_be_bytes()].concat()
 }
 
-// utils.go combines each scope with a duration or a length-prefixed UTC
-// timestamp. The ID is the final key component and the complete value.
-fn references(lock: &PeriodLock, owner: &[u8], prefix: u8, ns: u64) -> Vec<Vec<u8>> {
-    let id = lock.id.to_be_bytes();
-    let stamp = sortable(lock.end.seconds, lock.end.nanos);
-    let time = [
+// The time index uses the SDK's fixed-width, length-prefixed UTC text.
+pub(super) fn time_key(seconds: i64, nanos: i32) -> Vec<u8> {
+    let stamp = sortable(seconds, nanos);
+    [
         b"\x05".as_slice(),
         &(stamp.len() as u64).to_be_bytes(),
         stamp.as_bytes(),
     ]
-    .concat();
+    .concat()
+}
+
+pub(super) fn references(lock: &PeriodLock, owner: &[u8], prefix: u8, ns: u64) -> Vec<Vec<u8>> {
+    reference_keys(lock, owner, prefix, ns, &lock.end, None)
+}
+
+// A synthetic lock contributes only the two denomination-specific
+// indexes for each ordering. Its expiry and duration can both differ
+// from those of the native lock.
+pub(super) fn reference_keys(
+    lock: &PeriodLock,
+    owner: &[u8],
+    prefix: u8,
+    ns: u64,
+    end: &Timestamp,
+    synthetic: Option<&str>,
+) -> Vec<Vec<u8>> {
+    let id = lock.id.to_be_bytes();
+    let time = time_key(end.seconds, end.nanos);
     let duration = [b"\x06\xff".as_slice(), &ns.to_be_bytes()].concat();
     let mut keys = Vec::new();
     for (base, index) in [(7, &duration), (11, &time)] {
@@ -75,11 +92,16 @@ fn references(lock: &PeriodLock, owner: &[u8], prefix: u8, ns: u64) -> Vec<Vec<u
             key.extend_from_slice(&id);
             keys.push(key);
         };
-        add(base, &[]);
-        add(base + 1, &[owner]);
-        for coin in &lock.coins {
-            add(base + 2, &[coin.denom.as_bytes()]);
-            add(base + 3, &[owner, coin.denom.as_bytes()]);
+        if let Some(denom) = synthetic {
+            add(base + 2, &[denom.as_bytes()]);
+            add(base + 3, &[owner, denom.as_bytes()]);
+        } else {
+            add(base, &[]);
+            add(base + 1, &[owner]);
+            for coin in &lock.coins {
+                add(base + 2, &[coin.denom.as_bytes()]);
+                add(base + 3, &[owner, coin.denom.as_bytes()]);
+            }
         }
     }
     keys

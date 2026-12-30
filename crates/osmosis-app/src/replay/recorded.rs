@@ -124,6 +124,9 @@ impl Store for Empty {
     }
 }
 impl OrderedStore for Empty {
+    fn first_at_or_after(&self, _: &str, _: &[u8]) -> Result<Option<Leaf>> {
+        Ok(None)
+    }
     fn neighbors(&self, _: &str, _: &[u8]) -> Result<Neighbors> {
         Ok(Neighbors {
             left: None,
