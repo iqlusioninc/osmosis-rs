@@ -26,7 +26,7 @@ fn ordinary_refund_restores_the_sender_and_releases_the_channel_quota() -> Resul
     let ack: MsgAcknowledgement = decode(&body.messages[1].value)?;
     assert!(!CheckedAck::parse(&ack.acknowledgement)?.success);
     let packet = ack.packet.context("packet")?;
-    let data: Transfer = serde_json::from_slice(&packet.data)?;
+    let data = Transfer::decode(&packet.data)?;
     let undo: Value = serde_json::from_slice(&Limit::UndoSend.message(&packet, &data)?)?;
     let sent = &undo["undo_send"]["packet"];
     assert_eq!(sent["sequence"], 112264);
@@ -112,7 +112,7 @@ fn live_callback_spends_the_refunded_voucher() -> Result<()> {
     assert_eq!(body.messages[1].type_url, relay::ACK);
     let ack: MsgAcknowledgement = decode(&body.messages[1].value)?;
     let packet = ack.packet.context("packet")?;
-    let data: Transfer = serde_json::from_slice(&packet.data)?;
+    let data = Transfer::decode(&packet.data)?;
     let hook = b"channel-188::195741";
     assert_eq!(packet.sequence, 195741);
     assert_eq!(packet.source_channel, "channel-188");

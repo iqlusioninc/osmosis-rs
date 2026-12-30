@@ -1311,6 +1311,13 @@ return via channel-19774 released native factory tokens. The fixtures
 check the balances, module totals, unchanged supply and acknowledgements.
 The empty reverse index values are checked against the balances.
 
+The v8 transfer and alias layers use the shared protobuf JSON decoder.
+Wasm hooks read the same bytes into a Go struct. Replay stops if the
+two interpretations differ, except when the alias layer has already
+replaced the packet with newly encoded data. The channel still verifies
+the original bytes. Callbacks require a nonempty, canonical result or
+error from the shared acknowledgement codec.
+
 On osmosis-1, returning native WBTC vouchers are paid in allBTC after the
 WBTC total escrow reaches zero. The original packet still authenticates
 the receipt. A non-null forward instruction instead writes the alias

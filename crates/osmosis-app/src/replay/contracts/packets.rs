@@ -31,14 +31,13 @@ use crate::replay::{
     read, swaps, tx,
 };
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 struct Transfer {
     denom: String,
     amount: String,
     sender: String,
     receiver: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(skip_serializing_if = "String::is_empty")]
     memo: String,
 }
 
@@ -93,7 +92,47 @@ fn wasm_call(memo: &str) -> Result<Call> {
     })
 }
 
+impl From<transfer::DecodedPacketData> for Transfer {
+    fn from(data: transfer::DecodedPacketData) -> Self {
+        let [denom, amount, sender, receiver, memo] = data.into_fields();
+        Self {
+            denom,
+            amount,
+            sender,
+            receiver,
+            memo,
+        }
+    }
+}
+
 impl Transfer {
+    fn decode(raw: &[u8]) -> Result<Self> {
+        Ok(crate::IBC_HOST
+            .decode_packet_json(raw)?
+            .context("nil transfer packet")?
+            .into())
+    }
+
+    // Aliasing reads the protobuf module codec first. When it rewrites
+    // the packet, GetBytes sends fresh JSON to every inner middleware.
+    // Otherwise the Wasm hooks decode the original bytes into a concrete
+    // struct. Replay only a common interpretation of those fields.
+    fn incoming(store: &impl Store, chain: &str, packet: &Packet) -> Result<Option<Self>> {
+        let mut data = Self::decode(&packet.data)?;
+        match alias::receive(store, chain, packet, &mut data.denom, &data.memo)? {
+            alias::Receive::ForwardDisabled => return Ok(None),
+            alias::Receive::Rewritten => {}
+            alias::Receive::Deliver => {
+                let hooks = crate::IBC_HOST.decode_packet_struct(&packet.data)?;
+                ensure!(
+                    data == Self::from(hooks),
+                    "inconsistent transfer middleware inputs"
+                );
+            }
+        }
+        Ok(Some(data))
+    }
+
     // The limiter and the transfer module see the intermediary only
     // for a Wasm hook. The packet proof always covers the original data.
     fn prepare(&mut self, channel: &str) -> Result<Option<Call>> {
@@ -328,13 +367,6 @@ pub(in crate::replay) enum Outcome {
     CallbackOutOfGas,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Acknowledgement {
-    Result(Binary),
-    Error(String),
-}
-
 // Every callback receives the complete acknowledgement whose bytes were
 // proven by the relay, including the remote error on a refund.
 struct CheckedAck {
@@ -344,19 +376,22 @@ struct CheckedAck {
 
 impl CheckedAck {
     fn parse(bytes: &[u8]) -> Result<Self> {
-        let ack: Acknowledgement = serde_json::from_slice(bytes)?;
+        use acknowledgement::DecodedResponse;
+        let ack = acknowledgement::decode_json(bytes).map_err(anyhow::Error::msg)?;
         // The replay subset requires a nonempty response. Preserve the
         // transfer codec's exact escaping in the authenticated callback.
-        let response = match &ack {
-            Acknowledgement::Result(data) => {
+        match &ack {
+            DecodedResponse::Result(Some(data)) => {
                 ensure!(!data.is_empty(), "empty acknowledgement result");
-                acknowledgement::Response::Result(Some(data.as_slice()))
             }
-            Acknowledgement::Error(error) => {
+            DecodedResponse::Error(error) => {
                 ensure!(!error.trim().is_empty(), "empty acknowledgement error");
-                acknowledgement::Response::Error(error.as_bytes())
             }
-        };
+            DecodedResponse::Empty | DecodedResponse::Result(None) => {
+                bail!("empty acknowledgement result");
+            }
+        }
+        let response = ack.as_response();
         let wire = response.marshal_json();
         ensure!(wire == bytes, "noncanonical transfer acknowledgement");
         Ok(Self {
@@ -480,19 +515,9 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
     }
 
     fn receive_transfer(&mut self, packet: &Packet) -> Result<ReceiveAck> {
-        let mut data: Transfer = serde_json::from_slice(&packet.data)?;
-        // Denomination aliasing is outside ibc-hooks, the rate limiter
-        // and packet forwarding. Verify the unmodified packet first.
-        if alias::receive(
-            self.store,
-            &self.header.chain_id,
-            packet,
-            &mut data.denom,
-            &data.memo,
-        )? == alias::Receive::ForwardDisabled
-        {
+        let Some(mut data) = Transfer::incoming(self.store, &self.header.chain_id, packet)? else {
             return Ok(ReceiveAck::ForwardDisabled);
-        }
+        };
         let params: Params = decode(&read(self.store, transfer::PORT_ID, transfer::PARAMS_KEY)?)?;
         ensure!(params.receive_enabled, "IBC receives disabled");
         ensure!(!data.sender.trim().is_empty(), "empty transfer sender");
@@ -548,7 +573,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             ack.success.then_some(ack.wire.as_slice()),
             callback.is_some(),
         )?;
-        let mut data: Transfer = serde_json::from_slice(&packet.data)?;
+        let mut data = Transfer::decode(&packet.data)?;
         alias::rewrite_refund(self.store, &self.header.chain_id, &mut data.denom)?;
         if let Some(contract) = &callback {
             ensure!(&data.sender == contract, "unexpected packet callback");

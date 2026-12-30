@@ -41,8 +41,8 @@ fn pending_packet_binds_the_original_data_until_success() -> Result<()> {
     let incoming = message.packet.context("missing original")?;
     let msg: MsgAcknowledgement = ack.message(relay::ACK)?;
     let outgoing = msg.packet.context("missing forward")?;
-    let data: Transfer = serde_json::from_slice(&incoming.data)?;
-    let sent: Transfer = serde_json::from_slice(&outgoing.data)?;
+    let data = Transfer::decode(&incoming.data)?;
+    let sent = Transfer::decode(&outgoing.data)?;
     let request = forward::Request::parse(&incoming, &data)?.context("forwarding memo")?;
     let transfer = request.transfer(&data, "ibc/local", now)?;
     assert_eq!(transfer.source_port, outgoing.source_port);
@@ -89,7 +89,7 @@ fn pending_packet_rejects_errors_and_competing_handlers() -> Result<()> {
     }
     let message: MsgRecvPacket = recv.message(relay::RECV)?;
     let incoming = message.packet.context("missing original")?;
-    let mut data: Transfer = serde_json::from_slice(&incoming.data)?;
+    let mut data = Transfer::decode(&incoming.data)?;
     for memo in [
         r#"{"forward":{"port":"transfer","channel":"channel-100","receiver":"abc"}}"#,
         r#"{"forward":{"port":"transfer","channel":"channel-208","receiver":"abc","next":"bad"}}"#,
@@ -105,7 +105,7 @@ fn outgoing(fields: &str) -> Result<MsgTransfer> {
     let (_, recv, _) = fixture()?;
     let message: MsgRecvPacket = recv.message(relay::RECV)?;
     let incoming = message.packet.context("missing original")?;
-    let mut data: Transfer = serde_json::from_slice(&incoming.data)?;
+    let mut data = Transfer::decode(&incoming.data)?;
     data.memo =
         r#"{"forward":{"port":"transfer","channel":"channel-208","receiver":"abc",FIELDS}}"#
             .replace("FIELDS", fields);
