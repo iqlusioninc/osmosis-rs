@@ -1539,6 +1539,11 @@ key. At 79,260,414 a Juno Wasm contract sent 5,548,998 units of a CW20
 voucher from channel 47 to Osmosis channel 169. The fixture checks the
 receipt, the existing denomination trace and the acknowledgement.
 
+When a receipt mints a voucher, the v8 transfer keeper checks the trace
+and bank metadata independently. It creates missing records in the same
+cache as the mint and transfer, preserving any existing custom metadata.
+A missing proof or a trace inconsistent with the local path stops replay.
+
 A return removes the source hop and transfers from the destination
 channel's escrow account. The module-wide total decreases without
 changing supply. A remaining voucher trace must already exist. A native
