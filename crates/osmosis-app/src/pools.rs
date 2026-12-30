@@ -10,6 +10,8 @@ use crate::Store;
 #[cfg(feature = "wasm")]
 mod contract;
 #[cfg(feature = "wasm")]
+pub(crate) mod output;
+#[cfg(feature = "wasm")]
 pub(crate) use contract::{CosmWasmPool, stargate_estimate, stargate_liquidity, stargate_pool};
 
 mod ranking;

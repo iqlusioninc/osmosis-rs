@@ -305,6 +305,7 @@ pub(crate) fn stargate_estimate(
     store: &impl OrderedStore,
     data: &[u8],
     kind: super::Kind,
+    smart: impl FnMut(&str, &[u8]) -> Result<Vec<u8>>,
 ) -> Result<Vec<u8>> {
     ensure!(data.len() <= 2048, "oversized swap quote");
     let amount = match kind {
@@ -323,12 +324,11 @@ pub(crate) fn stargate_estimate(
             let req: EstimateOut = decode(data)?;
             let (value, denom) = quoted_coin(&req.token_out)?;
             let (input, hops) = super::trading_order(&req.routes, denom, kind)?;
-            let legs = super::route(store, input, &hops, &value, kind)?;
+            let legs = super::output::plan(store, input, &hops, &value, smart)?;
             EstimateAmount::TokenInAmount(
                 legs.first()
                     .context("empty quote route")?
-                    .input()
-                    .gross
+                    .gross()
                     .to_string(),
             )
         }

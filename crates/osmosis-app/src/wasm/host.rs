@@ -267,22 +267,19 @@ impl<'a> Host<'a> {
                 crate::pools::stargate_pool(&self.changes.overlay(self.base), &data)?
             }
             QueryRequest::Stargate { path, data }
-                if path == "/osmosis.poolmanager.v1beta1.Query/EstimateSwapExactAmountIn" =>
+                if path == "/osmosis.poolmanager.v1beta1.Query/EstimateSwapExactAmountIn"
+                    || path == "/osmosis.poolmanager.v1beta1.Query/EstimateSwapExactAmountOut" =>
             {
-                crate::pools::stargate_estimate(
-                    &self.changes.overlay(self.base),
-                    &data,
-                    crate::pools::Kind::ExactIn,
-                )?
-            }
-            QueryRequest::Stargate { path, data }
-                if path == "/osmosis.poolmanager.v1beta1.Query/EstimateSwapExactAmountOut" =>
-            {
-                crate::pools::stargate_estimate(
-                    &self.changes.overlay(self.base),
-                    &data,
-                    crate::pools::Kind::ExactOut,
-                )?
+                let kind = if path.ends_with("AmountIn") {
+                    crate::pools::Kind::ExactIn
+                } else {
+                    crate::pools::Kind::ExactOut
+                };
+                let state = self.changes.overlay(self.base);
+                crate::pools::stargate_estimate(&state, &data, kind, |contract, msg| {
+                    let query = self.smart.as_mut().context("smart query outside runtime")?;
+                    query(&state, contract, msg)
+                })?
             }
             QueryRequest::Stargate { path, data }
                 if path == "/osmosis.twap.v1beta1.Query/ArithmeticTwapToNow" =>

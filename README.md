@@ -310,12 +310,21 @@ uosmo of raw supply and an offset of −51,522,146,129,429 uosmo. Regenerate
 the fixture with `scripts/record_supply_offset.py`. Contracts can also
 read Balancer, Stableswap, concentrated and CosmWasm pool records, compute an
 arithmetic TWAP to the current block time and estimate exact input or
-exact output routes in base units. The quote uses at most eight distinct
-native pools. Each hop includes the directional taker fee. Exact output
-quotes work backwards from the requested coin and return the gross
-input. The Go encoder in `scripts/quote_queries.go` supplies twelve
-request and response pairs from the 79,256,000 recording. Unsupported host queries stop
-execution.
+exact output routes in base units. Estimates allow up to eight hops and
+include each directional taker fee. Exact input estimates require distinct
+native pools. Exact output estimates work backwards from the requested
+coin and return the gross input. They can revisit a pool and mix native
+and CosmWasm pools, using the same read-only state for each visit.
+The Go encoder in `scripts/quote_queries.go` supplies twelve request and
+response pairs from the 79,256,000 recording. Unsupported host queries
+stop execution.
+
+At 79,292,500 a contract requested a route through pool 1212 in both
+directions and then pool 1251. Replay matched the next signed header
+after 178 writes. The offline test checks the reverse order of the first
+two legs using recorded pool and fee proofs and simulated smart query
+responses. The v33 estimate for these two legs was 926,103 units for
+926,103 units out. Record the proofs with `scripts/record_pool_1212.py`.
 
 The offline tests use the signed state at 79,256,258 for the TWAP and
 quote calls. Pool 1221 followed by pool 1 returns 3,480,579 units for
@@ -913,8 +922,8 @@ Supported messages include bank sends to new or existing base accounts
 and exact-input and exact-output swaps. Replay accepts up to eight paths, eight
 hops per path and sixteen hops total. Each visit counts. Exact-input
 execution can revisit a pool in the same path. Each hop reads the
-reserves left by earlier swaps. Exact-output paths and read-only user
-quotes still require distinct pools within a path. The split at
+reserves left by earlier swaps. Native exact-output execution and
+read-only CLI routes still require distinct pools within a path. The split at
 79,255,657 starts all three paths in pool 3497 and traverses nine hops
 altogether.
 

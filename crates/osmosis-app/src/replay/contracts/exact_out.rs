@@ -8,101 +8,19 @@ use osmosis_state::{Changes, OrderedStore};
 use prost::Message as _;
 use serde_json::{Value, json};
 
-use super::{Dispatch, Pool, amount, balances, swaps};
-use crate::fees::{self, Int};
-use crate::pools::{self, Estimate, Hop, Kind};
+use super::{Dispatch, amount, balances, swaps};
+use crate::fees::Int;
+use crate::pools::{
+    Hop,
+    output::{self, ContractStep, Step, token},
+};
 
 pub(in crate::replay) enum SwapResult {
     Data(Vec<u8>),
     Rejected,
 }
 
-enum Step {
-    Native(Box<Estimate>),
-    Contract(Box<ContractStep>),
-}
-
-struct ContractStep {
-    pool: Pool,
-    address: Vec<u8>,
-    payment: fees::Quote,
-    output: Int,
-}
-
-fn token(denom: &str, value: &Int) -> Value {
-    json!({"denom":denom,"amount":value.to_string()})
-}
-
-fn required(result: &Value, denom: &str) -> Result<Int> {
-    let input = &result["token_in"];
-    ensure!(
-        input["denom"] == denom,
-        "contract quoted another denomination"
-    );
-    let value = amount(
-        input["amount"]
-            .as_str()
-            .context("missing input amount")?
-            .as_bytes(),
-    )?;
-    ensure!(value.is_positive(), "nonpositive swap input");
-    Ok(value)
-}
-
 impl<S: OrderedStore> Dispatch<'_, '_, S> {
-    fn quote_output(&mut self, path: &swaps::OutputPath<'_>) -> Result<Vec<Step>> {
-        let mut output = path.specified.clone();
-        let mut steps = Vec::with_capacity(path.hops.len());
-        for (index, hop) in path.hops.iter().enumerate().rev() {
-            let input = if index == 0 {
-                path.input
-            } else {
-                &path.hops[index - 1].token_out
-            };
-            fees::validate_denom(input)?;
-            fees::validate_denom(&hop.token_out)?;
-            ensure!(input != hop.token_out, "same denomination swap");
-            let id = hop.pool_id;
-            if pools::protocol_type(&self.changes.overlay(self.store), id)? == 3 {
-                let (pool, address, spread) = self.check_pool(id)?;
-                let state = self.changes.overlay(self.store);
-                let query = serde_json::to_vec(&json!({
-                    "calc_in_amt_given_out":{
-                        "token_in_denom":input,"token_out":token(&hop.token_out, &output),
-                        "swap_fee":spread.to_string()
-                    }
-                }))?;
-                let result = self
-                    .vm
-                    .query(&state, Some(self.index), &pool.address, &query)?;
-                let net = required(&serde_json::from_slice(&result)?, input)?;
-                let rate = fees::trading_pair_fee(&state, input, &hop.token_out)?;
-                let payment = fees::exact_out(&net, &rate)?;
-                let gross = payment.gross.clone();
-                steps.push(Step::Contract(Box::new(ContractStep {
-                    pool,
-                    address,
-                    payment,
-                    output,
-                })));
-                output = gross;
-            } else {
-                let quote = pools::quote(
-                    &self.changes.overlay(self.store),
-                    id,
-                    input,
-                    &hop.token_out,
-                    &output,
-                    Kind::ExactOut,
-                )?;
-                output = quote.input().gross.clone();
-                steps.push(Step::Native(Box::new(quote)));
-            }
-        }
-        steps.reverse();
-        Ok(steps)
-    }
-
     pub(in crate::replay) fn exact_out(
         &mut self,
         sender: &str,
@@ -120,11 +38,15 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         path: &swaps::OutputPath<'_>,
         maximum: Option<&Int>,
     ) -> Result<Option<Int>> {
-        let steps = self.quote_output(path)?;
-        let gross = match steps.first().context("empty exact-output route")? {
-            Step::Contract(step) => &step.payment.gross,
-            Step::Native(quote) => &quote.input().gross,
-        };
+        let state = self.changes.overlay(self.store);
+        let steps = output::plan(
+            &state,
+            path.input,
+            &path.hops,
+            &path.specified,
+            |address, msg| self.vm.query(&state, Some(self.index), address, msg),
+        )?;
+        let gross = steps.first().context("empty exact-output route")?.gross();
         let account = balances::address(sender)?;
         let mut input = path.input;
         let mut route = crate::replay::fee_shares::RouteFees::default();
@@ -181,9 +103,10 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
     ) -> Result<bool> {
         // The keeper queries the fee again in trading order. A
         // contract can observe writes made by earlier hops.
+        let address = step.pool.account(&self.changes.overlay(self.store))?;
         let spread = self.pool_spread(&step.pool.address)?;
         let from = balances::address(sender)?;
-        balances::transfer(self.store, self.changes, &from, &step.address, input, max)?;
+        balances::transfer(self.store, self.changes, &from, &address, input, max)?;
         let request = serde_json::to_vec(&json!({
             "swap_exact_amount_out":{
                 "sender":sender,"token_in_denom":input,"token_in_max_amount":max.to_string(),
@@ -223,14 +146,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             "contract output credit mismatch"
         );
         let refund = max.checked_sub(&spent)?;
-        balances::transfer(
-            self.store,
-            self.changes,
-            &step.address,
-            &from,
-            input,
-            &refund,
-        )?;
+        balances::transfer(self.store, self.changes, &address, &from, input, &refund)?;
         balances::transfer(
             self.store,
             self.changes,
