@@ -4,6 +4,8 @@
 
 mod concentrated;
 #[cfg(test)]
+mod route_tests;
+#[cfg(test)]
 mod tests;
 
 use anyhow::{Context as _, Result, ensure};
@@ -58,12 +60,25 @@ impl std::fmt::Display for CappedBlockingHookOutOfGas {
 impl std::error::Error for CappedBlockingHookOutOfGas {}
 
 pub(super) fn supported(store: &impl Store, msg: &swaps::ExactIn) -> Result<bool> {
+    // Meter selection runs before the trade's route validation.
+    if msg.routes.len() > pools::MAX_HOPS {
+        return Ok(false);
+    }
     let Some(first) = msg.routes.first() else {
         return Ok(false);
     };
     match pools::protocol_type(store, first.pool_id)? {
         3 => Ok(true),
-        2 if msg.routes.len() == 1 => Ok(true),
+        2 => {
+            // All hops must have a metered keeper before we start charging
+            // a native route. Mixed contract routes have their own dispatcher.
+            for hop in &msg.routes[1..] {
+                if pools::known_protocol(store, hop.pool_id)? != Some(2) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
         0 if msg.token_in.denom == DENOM && msg.routes.len() >= 2 => {
             Ok(pools::protocol_type(store, msg.routes[1].pool_id)? == 3)
         }
@@ -392,14 +407,18 @@ impl Meter {
             };
             let reference = u64::from_be_bytes(pair.as_slice().try_into()?);
             let route = self.read(store, "poolmanager", &pools::route_key(reference))?;
+            // trackVolume prices the trade after the swap has updated
+            // reserves. Its reference can be the very pool just written.
+            // The previous volume below still comes from the prior state.
+            let after = writes.overlay(store);
             match pools::decode_route(reference, &route)? {
                 0 => {
                     self.charge(KV.has())?;
-                    self.read(store, "gamm", &pools::gamm_key(reference))?;
+                    self.read(&after, "gamm", &pools::gamm_key(reference))?;
                 }
                 2 => {
                     self.read(
-                        store,
+                        &after,
                         "concentratedliquidity",
                         &pools::concentrated_key(reference),
                     )?;

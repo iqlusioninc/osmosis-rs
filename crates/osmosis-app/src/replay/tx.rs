@@ -800,7 +800,7 @@ mod tests {
                 assert_eq!(store, "poolmanager");
                 match key {
                     b"\x021" => Ok(Some(Vec::new())),
-                    b"\x022" => Ok(Some(vec![8, 2])),
+                    b"\x022" | b"\x025" => Ok(Some(vec![8, 2])),
                     b"\x023" => Ok(Some(vec![8, 3])),
                     _ => anyhow::bail!("missing route"),
                 }
@@ -829,7 +829,7 @@ mod tests {
             }
             .encode_to_vec(),
         };
-        for ids in [&[3][..], &[1, 3, 2], &[2]] {
+        for ids in [&[3][..], &[1, 3, 2], &[2], &[2, 5], &[2, 2]] {
             for url in [swaps::EXACT_IN, swaps::GAMM_EXACT_IN] {
                 let mut msg = swap(ids, "uosmo");
                 msg.type_url = url.into();
@@ -841,7 +841,7 @@ mod tests {
             }
         }
         assert!(meter::covers(&Routes, &fee, &[swap(&[2], "ucash")], true)?);
-        for ids in [&[1][..], &[2, 3], &[2, 2], &[1, 1, 3]] {
+        for ids in [&[1][..], &[2, 3], &[2, 5, 1], &[1, 1, 3]] {
             assert!(!meter::covers(&Routes, &fee, &[swap(ids, "uosmo")], true)?);
         }
         assert!(!meter::covers(
@@ -851,6 +851,7 @@ mod tests {
             true
         )?);
         assert!(meter::covers(&Routes, &fee, &[swap(&[4], "uosmo")], true).is_err());
+        assert!(meter::covers(&Routes, &fee, &[swap(&[2, 4], "uosmo")], true).is_err());
         Ok(())
     }
 

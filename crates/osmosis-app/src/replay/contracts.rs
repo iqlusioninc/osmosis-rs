@@ -690,6 +690,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                         quote,
                         prices,
                         step,
+                        ..
                     } = event
                     {
                         self.events.native(

@@ -141,14 +141,23 @@ fn gamm(bytes: &[u8], id: u64) -> Result<Fields> {
 // GAMM pool type identifies both CFMM variants without needing an
 // empty-value membership proof. CL and contract pools have no GAMM record.
 pub(crate) fn protocol_type(store: &impl Store, id: u64) -> Result<i32> {
+    known_protocol(store, id)?.with_context(|| format!("pool {id} not found"))
+}
+
+// A preflight check may inspect a later hop before that hop executes.
+// Distinguish a proven missing pool from a failed store or proof read.
+pub(crate) fn known_protocol(store: &impl Store, id: u64) -> Result<Option<i32>> {
     match gamm_record(store, id)? {
-        Some(Fields::Balancer(_)) => Ok(0),
-        Some(Fields::Stableswap(_)) => Ok(1),
+        Some(Fields::Balancer(_)) => Ok(Some(0)),
+        Some(Fields::Stableswap(_)) => Ok(Some(1)),
         Some(_) => bail!("unexpected GAMM record"),
         None => {
-            let kind = route_type(store, id)?;
+            let Some(bytes) = store.get("poolmanager", &route_key(id))? else {
+                return Ok(None);
+            };
+            let kind = decode_route(id, &bytes)?;
             ensure!(matches!(kind, 2 | 3), "missing GAMM pool {id}");
-            Ok(kind)
+            Ok(Some(kind))
         }
     }
 }
