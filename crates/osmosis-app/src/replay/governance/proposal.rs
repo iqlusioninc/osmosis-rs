@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 const STORE: &str = "gov";
 pub(in crate::replay) const SUBMIT: &str = "/cosmos.gov.v1.MsgSubmitProposal";
 
-fn recovery(msg: &celestia_proto::Any) -> Result<MsgRecoverClient> {
+pub(super) fn recovery(msg: &celestia_proto::Any) -> Result<MsgRecoverClient> {
     ensure!(
         msg.type_url == MsgRecoverClient::type_url(),
         "unsupported governance action {}",
@@ -73,7 +73,7 @@ pub(in crate::replay) enum Outcome {
 
 // Governance checks the action and its signer now. The IBC keeper
 // consults the two clients only if the proposal eventually passes.
-fn validate_action(action: &MsgRecoverClient) -> Option<u32> {
+pub(super) fn validate_action(action: &MsgRecoverClient) -> Option<u32> {
     use cosmos_sdk_types::address::bech32::Codec;
 
     let Ok(signer) = Codec::Sdk("osmo").decode(action.signer.as_bytes()) else {

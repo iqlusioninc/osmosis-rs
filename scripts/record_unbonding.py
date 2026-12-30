@@ -54,6 +54,12 @@ def main():
             if record.query("epochs", start, height)["value"] is not None:
                 raise ValueError("unexpected epoch probe value")
     save("epoch-queues.json")
+    # A missing queue prefix proves the first deadline. Check both queues.
+    for height in [*PARENTS, HEIGHT]:
+        for prefix in (b"\x02", b"\x01"):
+            if record.query("gov", prefix, height)["value"] is not None:
+                raise ValueError("unexpected governance queue prefix value")
+    save("governance-queues.json")
     for height in [*PARENTS, HEIGHT]:
         record.query("twap", b"\x01", height)
     save("twap-prune.json")

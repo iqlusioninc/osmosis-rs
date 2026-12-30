@@ -82,7 +82,7 @@ fn valid(coins: &Payment<'_>) -> bool {
     true
 }
 
-fn payment(coins: &[Coin]) -> Result<Payment<'_>> {
+pub(super) fn payment(coins: &[Coin]) -> Result<Payment<'_>> {
     let result = decode_payment(coins)?;
     ensure!(valid(&result), "invalid stored governance amount");
     Ok(result)

@@ -919,11 +919,26 @@ and proposals carrying metadata alone. The handler checks the governance
 authority, stages the initial deposit, and sets the deposit or voting
 deadline. At 78,450,083 the original 7,500 OSMO payment created proposal
 1074. The signed Amino transaction and the resulting keeper records are
-captured by `scripts/record_proposal.py`. Replay records the proposed
-action. Before processing a header or packet, the v8 keeper checks the
-latest Tendermint client status. The proofs in `scripts/record_recovery.py`
-check that proposal 1074 had an expired subject and an active substitute
-at 79,042,036. Executing a passed proposal remains outside this subset.
+captured by `scripts/record_proposal.py`.
+
+At end block the v33 governance keeper settles expired deposits before
+active votes, using the staking power index before validator rotation.
+The shared SDK applies delegator overrides, quorum and veto rules, and
+decides whether to refund, burn or retain deposits. Replay stops if a
+queue has more than 64 due proposals, a vote or deposit scan exceeds
+65,536 records, or validator selection needs more than 4,096 ranks.
+Run `go run /path/to/osmosis-rs/scripts/record_rotation.go governance`
+in the v33.0.0 checkout to reproduce the eleven tally, escrow and
+expedited extension cases in `staking/tests/rotation/governance.json`.
+
+A passed proposal can execute IBC client recovery. The v8 keeper checks
+the latest Tendermint status before recovery, header updates and packets.
+The proofs in `scripts/record_recovery.py` cover an expired subject and an
+active substitute for proposal 1074 at 79,042,036. The test takes the
+passed result from the signed state and compares all five recovery
+writes. It does not reconstruct that historical vote. If an action fails,
+the keeper discards all actions in that proposal. Unsupported actions and
+incomplete proofs stop replay.
 
 The shared `cosmos-sdk-signing` crate writes the outer sign document.
 Osmosis supplies its registered message names and canonical JSON values. The signed

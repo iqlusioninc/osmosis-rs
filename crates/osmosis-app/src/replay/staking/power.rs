@@ -253,6 +253,12 @@ impl Index {
     }
 }
 
+/// Governance runs before rotation, after all messages have updated
+/// the power index. Replay defers those rank writes until end block.
+pub(in crate::replay) fn voting_ranks(store: &impl Store, changes: &Changes) -> Result<Changes> {
+    Ok(Index::stage(store, changes)?.ranks)
+}
+
 pub(in crate::replay) fn finish_block(
     store: &impl OrderedStore,
     header: &Header,

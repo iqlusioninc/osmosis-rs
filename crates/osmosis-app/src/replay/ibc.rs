@@ -11,6 +11,8 @@ pub(super) mod relay;
 #[cfg(feature = "wasm")]
 pub(super) mod transfer;
 
+mod recovery;
+pub(super) use recovery::{Recovery, recover};
 mod transfer_wire;
 pub(super) use transfer_wire::decode_transfer;
 
@@ -202,12 +204,19 @@ fn nanos(duration: &Duration) -> Result<i64> {
 
 impl Client {
     fn load(store: &impl Store, id: &str) -> Result<Self> {
+        Self::find(store, id)?.context("missing IBC client state")
+    }
+
+    fn find(store: &impl Store, id: &str) -> Result<Option<Self>> {
         tendermint_id(id)?;
-        let wrapper: Any = decode(&read(store, STORE, &host::full_client_state_key(id))?)?;
+        let Some(record) = store.get(STORE, &host::full_client_state_key(id))? else {
+            return Ok(None);
+        };
+        let wrapper: Any = decode(&record)?;
         ensure!(wrapper.type_url == CLIENT, "wrong client state type");
         let client: Self = decode(&wrapper.value)?;
         authorize_tendermint(store)?;
-        Ok(client)
+        Ok(Some(client))
     }
 
     // A frozen client doesn't read consensus state. Keep the authenticated
@@ -260,6 +269,14 @@ fn active_client(store: &impl Store, now: Time, id: &str) -> Result<(Client, Con
 }
 
 impl Consensus {
+    fn wrapped(&self) -> Vec<u8> {
+        Any {
+            type_url: CONSENSUS.to_owned(),
+            value: self.encode_to_vec(),
+        }
+        .encode_to_vec()
+    }
+
     fn block_time(&self) -> Result<Time> {
         ensure!(
             (0..1_000_000_000).contains(&self.time.nanos),
@@ -500,11 +517,7 @@ pub(super) fn apply(
         host::full_client_state_key(&update.id),
         client.wrapped(),
     );
-    let wrapped = Any {
-        type_url: CONSENSUS.to_owned(),
-        value: state.encode_to_vec(),
-    };
-    changes.set(STORE, state_key, wrapped.encode_to_vec());
+    changes.set(STORE, state_key, state.wrapped());
     let processed = u64::try_from(host.time.unix_nanos())?;
     let local_height = block_height(host)?;
     for (relative, value) in tm_store::consensus_metadata(candidate, local_height, processed) {

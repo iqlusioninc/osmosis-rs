@@ -5,6 +5,7 @@ pub(super) mod edit;
 pub(super) mod power;
 mod rotation;
 pub(super) mod slash;
+pub(super) use rotation::{load as ranked_validator, voting_params};
 mod validators;
 
 use anyhow::{Context as _, Result, ensure};
