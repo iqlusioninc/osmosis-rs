@@ -536,7 +536,7 @@ fn run_admitted(
         epoch,
         TxContext {
             gas: gas.as_mut(),
-            locked: &admitted.locked,
+            locked: admitted.locked.as_deref(),
         },
         #[cfg(feature = "wasm")]
         vm,
@@ -581,7 +581,7 @@ fn run_messages(
 #[derive(Default)]
 struct TxContext<'a> {
     gas: Option<&'a mut meter::Meter>,
-    locked: &'a [(String, cosmos_sdk_math::Int)],
+    locked: Option<&'a [(String, cosmos_sdk_math::Int)]>,
 }
 
 fn run_messages_after_epoch(
@@ -594,6 +594,7 @@ fn run_messages_after_epoch(
     #[cfg(feature = "wasm")] index: u32,
 ) -> Result<Delivery> {
     let header = context.header;
+    let mut locks = locked.map(std::borrow::Cow::Borrowed);
     let mut changes = Changes::default();
     let mut touched = swaps::Activity::default();
     let mut responses = Vec::with_capacity(tx.messages.len());
@@ -736,13 +737,48 @@ fn run_messages_after_epoch(
                         &mut writes,
                     )?
                 }
-                staking::delegate::DELEGATE => staking::delegate::apply(
-                    &parent,
-                    header.height,
-                    tx,
-                    &message.value,
-                    &mut writes,
-                )?,
+                staking::delegate::DELEGATE => {
+                    let payment = match staking::delegate::apply(
+                        &parent,
+                        header.height,
+                        tx,
+                        &message.value,
+                        &mut writes,
+                    ) {
+                        Ok(value) => Some(value),
+                        Err(err) if err.is::<staking::delegate::InsufficientStake>() => None,
+                        Err(err) => return Err(err),
+                    };
+                    if let (Some(locked), Some(value)) = (&mut locks, &payment) {
+                        *locked = std::borrow::Cow::Owned(tx::track_delegation(
+                            &parent,
+                            &mut writes,
+                            tx,
+                            header.time.seconds,
+                            value,
+                        )?);
+                    }
+                    // On rejection the reward period has still been advanced
+                    // in the message cache. Charge it before discarding it.
+                    if let Some(m) = &mut gas {
+                        let charge = m.delegate(
+                            &parent,
+                            &writes,
+                            &tx.address,
+                            &message.value,
+                            u64::try_from(header.height)?,
+                            payment.is_none(),
+                        );
+                        if m.out_of_gas() {
+                            return Ok(Delivery::failed(tx, 11));
+                        }
+                        charge?;
+                    }
+                    if payment.is_none() {
+                        return Ok(Delivery::failed(tx, 5));
+                    }
+                    Vec::new()
+                }
                 lockup::LOCK => lockup::apply(&parent, tx, &message.value, &mut writes)?,
                 lockup::unlock::BEGIN => match lockup::unlock::begin(
                     &parent,
@@ -883,6 +919,7 @@ fn run_messages_after_epoch(
                 // The auction keeper has already charged the bidder in ante.
                 tx::BID => Vec::new(),
                 send::MSG_SEND | send::multi::MULTI_SEND => {
+                    let locked = locks.as_deref().unwrap_or_default();
                     let outcome = if message.type_url == send::MSG_SEND {
                         send::apply(&parent, tx, locked, &message.value, &mut writes)
                     } else {
@@ -890,13 +927,25 @@ fn run_messages_after_epoch(
                     };
                     // Discard message writes on SDK rejection. Unsupported
                     // account and hook behavior must still stop replay.
-                    match outcome {
-                        Ok(value) => value,
+                    let (value, code) = match outcome {
+                        Ok(value) => (value, 0),
                         Err(error) => match send::rejection_code(&error) {
-                            Some(code) => return Ok(Delivery::failed(tx, code)),
+                            Some(code) => (Vec::new(), code),
                             None => return Err(error),
                         },
+                    };
+                    if let Some(m) = &mut gas {
+                        let charge =
+                            m.native_send(&parent, &writes, &tx.address, &message.value, code);
+                        if m.out_of_gas() {
+                            return Ok(Delivery::failed(tx, 11));
+                        }
+                        charge?;
                     }
+                    if code != 0 {
+                        return Ok(Delivery::failed(tx, code));
+                    }
+                    value
                 }
                 swaps::EXACT_IN
                 | swaps::GAMM_EXACT_IN

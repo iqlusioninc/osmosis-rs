@@ -1,4 +1,4 @@
-//! Preserve the vesting wrapper on signed bank payments and stake refunds.
+//! Preserve the vesting wrapper on signed bank payments, delegations and refunds.
 use super::*;
 use cosmos_sdk_math::Int;
 
@@ -35,9 +35,11 @@ impl Payer {
         ensure!(
             body.messages.iter().all(|msg| matches!(
                 msg.type_url.as_str(),
-                crate::replay::send::MSG_SEND | crate::replay::send::multi::MULTI_SEND
+                crate::replay::send::MSG_SEND
+                    | crate::replay::send::multi::MULTI_SEND
+                    | crate::replay::staking::delegate::DELEGATE
             )),
-            "vesting signer requires bank sends"
+            "vesting signer requires bank sends or delegations"
         );
         let record = crate::vesting::Account::decode(&wrapper.type_url, &wrapper.value, address)?;
         Ok(Self {
@@ -59,6 +61,29 @@ pub(super) fn wrap(grant: Option<Grant>, account: &Account) -> Any {
             value: grant.record.with_signer(account.clone()),
         },
     }
+}
+
+/// The staking keeper settles rewards before taking the delegation.
+/// Reconstruct the actual pre-debit balance from the staged debit. This
+/// also includes any reward credited during the same message.
+pub(in crate::replay) fn track_delegation(
+    store: &impl Store,
+    writes: &mut Changes,
+    signer: &Authenticated,
+    now: i64,
+    payment: &Int,
+) -> Result<cosmos_sdk_coins::vesting::Amounts> {
+    let address = &signer.address;
+    let key = auth::account_key(address);
+    let staged = writes.overlay(store);
+    let mut wrapper: Any = decode(&read(&staged, "acc", &key)?)?;
+    let mut account = crate::vesting::Account::decode(&wrapper.type_url, &wrapper.value, address)?;
+    let number = account.signer()?.account_number;
+    let balance = balances::balance(&staged, &signer.sender, "uosmo")?.checked_add(payment)?;
+    let locked = account.delegate(now, "uosmo", balance, payment)?;
+    wrapper.value = account.encode();
+    store_account(store, writes, address, number, &wrapper, Some(number))?;
+    Ok(locked)
 }
 
 /// Bank TrackUndelegation runs before crediting the payout. This path only
@@ -188,7 +213,7 @@ mod tests {
 
     // Unsupported messages must not reuse the plain bank path with stale locks.
     #[test]
-    fn a_vesting_signer_requires_only_bank_messages() -> Result<()> {
+    fn a_vesting_signer_requires_supported_messages() -> Result<()> {
         let first = include_str!("../../../tests/fixtures/vesting-refunds.tsv")
             .lines()
             .next()
@@ -210,7 +235,10 @@ mod tests {
         let error = Payer::load(&store, &OWNER, &body, 106)
             .err()
             .context("accepted a mixed batch")?;
-        assert_eq!(error.to_string(), "vesting signer requires bank sends");
+        assert_eq!(
+            error.to_string(),
+            "vesting signer requires bank sends or delegations"
+        );
         #[cfg(feature = "wasm")]
         {
             body.messages.truncate(1);

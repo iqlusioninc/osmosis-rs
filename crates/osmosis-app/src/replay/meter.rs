@@ -39,6 +39,11 @@ pub(super) struct Ante<'a> {
     pub first_key: Option<Vec<u8>>,
 }
 
+fn native_payment(msg: &Any) -> Result<bool> {
+    let msg: send::Send = decode(&msg.value)?;
+    Ok(matches!(msg.coins.as_slice(), [coin] if coin.denom == DENOM))
+}
+
 pub(super) fn covers(
     store: &impl Store,
     fee: &tx::FeePayment<'_>,
@@ -48,19 +53,27 @@ pub(super) fn covers(
     if !messages.is_empty() && messages.iter().all(|msg| msg.type_url == WITHDRAW) {
         return Ok(had_key && fee.pool.is_none());
     }
+    if messages.len() > 1 && fee.pool.is_none() {
+        for msg in messages {
+            match msg.type_url.as_str() {
+                DELEGATE => {}
+                send::MSG_SEND if native_payment(msg)? => {}
+                _ => return Ok(false),
+            }
+        }
+        return Ok(true);
+    }
     let [msg] = messages else { return Ok(false) };
     let supported = match msg.type_url.as_str() {
-        DELEGATE | UNJAIL | edit::EDIT | create::CREATE => {
+        DELEGATE => return Ok(fee.pool.is_none()),
+        UNJAIL | edit::EDIT | create::CREATE => {
             return Ok(had_key && fee.pool.is_none());
         }
         #[cfg(feature = "wasm")]
         super::ibc::TRANSFER => super::ibc::decode_transfer(&msg.value)?.token.is_some(),
         #[cfg(feature = "wasm")]
         super::swaps::EXACT_IN => pool::supported(store, &decode(&msg.value)?)?,
-        send::MSG_SEND => {
-            let msg: send::Send = decode(&msg.value)?;
-            matches!(msg.coins.as_slice(), [coin] if coin.denom == DENOM)
-        }
+        send::MSG_SEND => native_payment(msg)?,
         _ => false,
     };
     if !supported {
@@ -91,16 +104,13 @@ impl Meter {
         header: &ctypes::Header,
         mut delivery: Delivery,
     ) -> Result<Delivery> {
-        let height = header.height;
         let charged = match tx.messages[0].type_url.as_str() {
             create::CREATE => self.create_validator(store, &delivery, tx, header),
             edit::EDIT => self.validator_edit(store, tx, header.time, delivery.receipt.code),
             UNJAIL => self.unjail(store, &delivery, tx),
-            DELEGATE => self.delegate(store, &delivery.changes, tx, u64::try_from(height)?),
-            // Each withdrawal uses its own before and after state, so it
-            // has already been charged by the message loop.
-            WITHDRAW => Ok(()),
-            send::MSG_SEND => self.native_send(store, &delivery, tx),
+            // Only the message loop has the intermediate reward and bank
+            // writes, including those discarded on a rejected delegation.
+            DELEGATE | WITHDRAW | send::MSG_SEND => Ok(()),
             _ => anyhow::bail!("unmetered transaction"),
         }
         .and_then(|()| {

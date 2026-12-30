@@ -568,8 +568,11 @@ override against each signed bank root using a native IAVL trace.
 Refresh the RPC responses with
 `python3 scripts/record_send_gas.py HTTPS_RPC_URL`.
 
-For a single direct or legacy Amino delegation with an existing key
-and native fee, replay also checks gas used. The shared SDK meter charges
+With a native fee, replay also checks gas for direct and legacy Amino
+delegations and for batches of delegations and single-coin native sends.
+Each message sees the previous message's bank and account changes. A
+later rejection discards those changes but still charges for earlier
+work. The shared SDK meter charges
 for intermediate reward periods, repeated account reads and the two bank
 transfers before staking writes the new shares. It charges the final
 smart-account parameter read as part of the post-handler. A failed store
@@ -824,18 +827,27 @@ unchanged. Pass `receivers` to the Go recorder for nine cases including
 repeated recipients and a transfer to both new and existing accounts.
 
 An ordinary secp256k1 signer with a standard vesting account can use
-`MsgSend` and single-input `MsgMultiSend`. Replay computes locked coins at
-the block time and checks fees and payments against each successive
-balance. Self-sends must cover the full debit. Key and sequence changes
-preserve the original account type, schedule and delegation records.
-A fee shortfall stops admission. Other messages and smart-account
-authenticators remain unsupported for these signers.
+`MsgDelegate`, `MsgSend` and single-input `MsgMultiSend`. Replay checks
+the locked balance at block time before paying fees and before each
+ordinary transfer. Self-sends must cover the full debit. A delegation
+can use locked coins. The bank updates delegated vesting and free
+balances, preserving the original schedule, account type and signing
+records. Later sends use the updated lock. A fee shortfall stops
+admission. Other messages and smart-account authenticators remain
+unsupported for these signers.
 
 Run `go run /path/to/osmosis-rs/scripts/vesting_sends.go` in the v33.0.0
 checkout to reproduce `crates/osmosis-app/src/replay/send/signed-vesting.json`.
 The fixture contains 32 signed transactions on an isolated Go app.
 It compares bank and account changes, result codes and the gas used by
-the 16 single native sends that reached message execution.
+20 native transfers and batches that reached message execution.
+
+Pass `stake` to the same recorder to reproduce `signed-delegations.json`.
+It runs 24 signed transactions against a local validator. The Rust tests
+compare every result code, gas total and recorded change to the bank,
+account, staking and distribution stores. The cases cover all four
+standard vesting schedules, including successful batches and rollback
+after the bank refuses a debit.
 
 A transfer to a new address creates
 a base account using the same counter and index as an incoming voucher.

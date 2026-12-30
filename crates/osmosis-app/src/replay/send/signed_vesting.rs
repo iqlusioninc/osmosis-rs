@@ -32,8 +32,17 @@ struct Case {
 
 #[test]
 fn signed_vesting_bank_payments_match_osmosis_v33() -> Result<()> {
-    let reference: Reference = serde_json::from_str(include_str!("signed-vesting.json"))?;
-    assert_eq!(reference.cases.len(), 32);
+    check(include_str!("signed-vesting.json"), 32, 20)
+}
+
+#[test]
+fn signed_vesting_delegations_match_osmosis_v33() -> Result<()> {
+    check(include_str!("signed-delegations.json"), 24, 24)
+}
+
+fn check(raw: &str, cases: usize, priced: usize) -> Result<()> {
+    let reference: Reference = serde_json::from_str(raw)?;
+    assert_eq!(reference.cases.len(), cases);
     let mut block = ctypes::Block::default();
     block.header.chain_id = reference.chain;
     block.header.height = reference.height;
@@ -93,7 +102,7 @@ fn signed_vesting_bank_payments_match_osmosis_v33() -> Result<()> {
         );
         current.extend(writes);
     }
-    assert_eq!(measured, 16);
+    assert_eq!(measured, priced);
     Ok(())
 }
 
