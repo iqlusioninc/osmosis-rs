@@ -2,6 +2,7 @@
 //! state come from the parent height. Model the preceding transfer into
 //! the adapter, then dispatch the native swap it requests.
 
+mod authority;
 mod community;
 mod crossing;
 mod force;

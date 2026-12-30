@@ -4,10 +4,12 @@ use cosmos_sdk_types::{
     metadata,
     tokenfactory::{authority, parts},
 };
-use osmosis_state::TOKEN_FACTORY_VERSION;
+use osmosis_state::{Changes, TOKEN_FACTORY_VERSION};
 
-use super::{Any, Metadata, Outcome, Registration, Store, balances, bank, decode, keys, register};
-use anyhow::{Context as _, Result, ensure};
+use super::{
+    Any, Metadata, Meter, Outcome, Registration, Store, balances, bank, decode, keys, register,
+};
+use anyhow::{Context as _, Result};
 use cosmos_sdk_types::DenomRules;
 use prost::Message;
 
@@ -15,24 +17,29 @@ pub(in crate::replay) const CHANGE: &str = "/osmosis.tokenfactory.v1beta1.MsgCha
 pub(in crate::replay) const SET: &str = "/osmosis.tokenfactory.v1beta1.MsgSetDenomMetadata";
 
 #[derive(Clone, Message)]
-struct Change {
+pub(in crate::replay) struct Change {
     #[prost(string, tag = "1")]
     sender: String,
     #[prost(string, tag = "2")]
-    denom: String,
+    pub(in crate::replay) denom: String,
     #[prost(string, tag = "3")]
-    new_admin: String,
+    pub(in crate::replay) new_admin: String,
 }
 
 #[derive(Clone, Message)]
-struct Set {
+pub(in crate::replay) struct Set {
     #[prost(string, tag = "1")]
     sender: String,
     #[prost(message, required, tag = "2")]
-    metadata: Metadata,
+    pub(in crate::replay) metadata: Metadata,
 }
 
-fn validate_metadata(record: &Metadata) -> Result<&str> {
+fn bank_record(
+    record: &Metadata,
+) -> (
+    metadata::Record<'_>,
+    impl Iterator<Item = metadata::Unit<'_>>,
+) {
     let fields = metadata::Metadata {
         name: &record.name,
         symbol: &record.symbol,
@@ -44,10 +51,30 @@ fn validate_metadata(record: &Metadata) -> Result<&str> {
         exponent: unit.exponent,
         aliases: &unit.aliases,
     });
+    let fields = metadata::Record {
+        metadata: fields,
+        description: &record.description,
+        uri: &record.uri,
+        uri_hash: &record.uri_hash,
+    };
+    (fields, units)
+}
+
+fn validate_metadata(record: &Metadata) -> Result<&str> {
+    let (fields, units) = bank_record(record);
     fields
+        .metadata
         .validate(DenomRules::for_sdk(crate::SDK_VERSION), units)
         .map_err(|e| anyhow::Error::msg(e.to_string()))?;
     Ok(&record.base)
+}
+
+#[cfg(feature = "wasm")]
+impl Set {
+    pub(in crate::replay) fn metadata_text(&self) -> String {
+        let (record, units) = bank_record(&self.metadata);
+        record.compact_text(units)
+    }
 }
 
 fn check_denom(denom: &str) -> Result<()> {
@@ -57,43 +84,65 @@ fn check_denom(denom: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate(message: &Any) -> Result<()> {
-    match message.type_url.as_str() {
-        CHANGE => {
-            let msg: Change = decode(&message.value)?;
-            balances::address(&msg.sender)?;
-            balances::address(&msg.new_admin)?;
-            check_denom(&msg.denom)
-        }
-        SET => {
-            let msg: Set = decode(&message.value)?;
-            balances::address(&msg.sender)?;
-            check_denom(validate_metadata(&msg.metadata)?)
-        }
-        _ => anyhow::bail!("unexpected token authority message"),
-    }
+pub(in crate::replay) enum Update {
+    Change(Change),
+    Set(Set),
 }
 
-impl<S: Store> Registration<'_, S> {
-    pub(super) fn update(&mut self, sender: &str, message: &Any) -> Result<Outcome> {
-        let result = match message.type_url.as_str() {
-            CHANGE => {
-                let msg: Change = decode(&message.value)?;
-                ensure!(msg.sender == sender, "factory signer mismatch");
-                authority::change_admin(
-                    TOKEN_FACTORY_VERSION,
-                    sender,
-                    &msg.denom,
-                    &msg.new_admin,
-                    self,
-                )
-            }
-            SET => {
-                let msg: Set = decode(&message.value)?;
-                ensure!(msg.sender == sender, "factory signer mismatch");
-                authority::set_metadata(TOKEN_FACTORY_VERSION, true, sender, &msg.metadata, self)
-            }
+impl Update {
+    pub(in crate::replay) fn decode(url: &str, bytes: &[u8]) -> Result<Self> {
+        match url {
+            CHANGE => Ok(Self::Change(decode(bytes)?)),
+            SET => Ok(Self::Set(decode(bytes)?)),
             _ => anyhow::bail!("unexpected token authority message"),
+        }
+    }
+
+    pub(in crate::replay) fn sender(&self) -> &str {
+        match self {
+            Self::Change(msg) => &msg.sender,
+            Self::Set(msg) => &msg.sender,
+        }
+    }
+
+    pub(in crate::replay) fn validate(&self) -> Result<()> {
+        balances::address(self.sender())?;
+        match self {
+            Self::Change(msg) => {
+                balances::address(&msg.new_admin)?;
+                check_denom(&msg.denom)
+            }
+            Self::Set(msg) => check_denom(validate_metadata(&msg.metadata)?),
+        }
+    }
+
+    pub(in crate::replay) fn run(
+        &self,
+        store: &impl Store,
+        writes: &mut Changes,
+        meter: Option<&mut Meter>,
+    ) -> Result<Outcome> {
+        let mut keeper = Registration {
+            store,
+            writes,
+            locked: &[],
+            meter,
+        };
+        let result = match self {
+            Self::Change(msg) => authority::change_admin(
+                TOKEN_FACTORY_VERSION,
+                &msg.sender,
+                &msg.denom,
+                &msg.new_admin,
+                &mut keeper,
+            ),
+            Self::Set(msg) => authority::set_metadata(
+                TOKEN_FACTORY_VERSION,
+                true,
+                &msg.sender,
+                &msg.metadata,
+                &mut keeper,
+            ),
         };
         match result {
             Ok(()) => Ok(Outcome::Applied(Vec::new())),
@@ -104,6 +153,10 @@ impl<S: Store> Registration<'_, S> {
             }
         }
     }
+}
+
+pub(super) fn validate(message: &Any) -> Result<()> {
+    Update::decode(&message.type_url, &message.value)?.validate()
 }
 
 impl<S: Store> authority::Keeper for Registration<'_, S> {
