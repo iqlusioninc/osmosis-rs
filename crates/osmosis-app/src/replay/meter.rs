@@ -7,6 +7,7 @@ mod outgoing;
 mod payment;
 #[cfg(feature = "wasm")]
 pub(super) mod pool;
+pub(super) mod registration;
 mod unjail;
 
 use anyhow::{Context as _, Result, ensure};
@@ -56,7 +57,7 @@ pub(super) fn covers(
     if messages.len() > 1 && fee.pool.is_none() {
         for msg in messages {
             match msg.type_url.as_str() {
-                DELEGATE => {}
+                DELEGATE | registration::CREATE => {}
                 send::MSG_SEND if native_payment(msg)? => {}
                 _ => return Ok(false),
             }
@@ -65,7 +66,7 @@ pub(super) fn covers(
     }
     let [msg] = messages else { return Ok(false) };
     let supported = match msg.type_url.as_str() {
-        DELEGATE => return Ok(fee.pool.is_none()),
+        DELEGATE | registration::CREATE => return Ok(fee.pool.is_none()),
         UNJAIL | edit::EDIT | create::CREATE => {
             return Ok(had_key && fee.pool.is_none());
         }
@@ -118,7 +119,7 @@ impl Meter {
             UNJAIL => self.unjail(store, &delivery, tx),
             // Only the message loop has the intermediate reward and bank
             // writes, including those discarded on a rejected delegation.
-            DELEGATE | WITHDRAW | send::MSG_SEND => Ok(()),
+            DELEGATE | WITHDRAW | send::MSG_SEND | registration::CREATE => Ok(()),
             _ => anyhow::bail!("unmetered transaction"),
         }
         .and_then(|()| {

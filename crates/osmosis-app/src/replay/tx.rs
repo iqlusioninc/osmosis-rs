@@ -404,6 +404,11 @@ fn envelope(bytes: &[u8], height: i64) -> Result<Envelope> {
     let body: Body = decode(&fields)?;
     let auth: Auth = decode(&raw.auth)?;
     check_message_count(&body.messages)?;
+    for message in &body.messages {
+        if message.type_url == super::registration::CREATE {
+            super::registration::validate(&message.value)?;
+        }
+    }
     Rules::for_sdk(crate::SDK_VERSION)
         .check_height(Phase::Deliver, height, body.timeout())
         .context("transaction expired")?;

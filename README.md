@@ -830,9 +830,9 @@ unchanged. Pass `receivers` to the Go recorder for nine cases including
 repeated recipients and a transfer to both new and existing accounts.
 
 An ordinary secp256k1 signer with a standard vesting account can use
-`MsgDelegate`, `MsgSend` and single-input `MsgMultiSend`. Replay checks
-the locked balance at block time before paying fees and before each
-ordinary transfer. Self-sends must cover the full debit. A delegation
+`MsgDelegate`, `MsgSend`, single-input `MsgMultiSend` and `MsgCreateDenom`.
+Replay checks the locked balance at block time before paying fees and
+before each ordinary transfer. Self-sends must cover the full debit. A delegation
 can use locked coins. The bank updates delegated vesting and free
 balances, preserving the original schedule, account type and signing
 records. Later sends use the updated lock. A fee shortfall stops
@@ -844,6 +844,17 @@ checkout to reproduce `crates/osmosis-app/src/replay/send/signed-vesting.json`.
 The fixture contains 32 signed transactions on an isolated Go app.
 It compares bank and account changes, result codes and the gas used by
 20 native transfers and batches that reached message execution.
+
+Pass `factory` or `factory-fee` to reproduce `signed-factory.json` or
+`signed-factory-fee.json`. The v33 registration keeper checks native supply
+and bank metadata before charging the optional community pool fee and
+creation gas. It installs the bank metadata, administrator and creator
+index together. Replay uses spendable funds for the creation fee. A failed
+batch discards all registrations and pool credits but keeps the transaction
+fee and sequence change. Invalid denomination syntax stops replay before
+ante writes. The 28 signed Go cases compare result codes, gas for the 24
+admitted transactions and recorded store changes, including a successful
+retry after rollback.
 
 Pass `stake` to the same recorder to reproduce `signed-delegations.json`.
 It runs 24 signed transactions against a local validator. The Rust tests
@@ -1618,14 +1629,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,305,001. The 13,403 transactions and block handlers produced
-694,182 writes across 50,000 consecutive blocks. Each commit matched the
+reached 79,306,001. The 13,632 transactions and block handlers produced
+705,008 writes across 51,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,305,001 all 39 reopened store roots matched proofs from a
+through 79,306,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`BDBD931FCF2ECE98766E54F17E52F004E0B0F66C9CEBF7F9F2920E20321A772C`.
+`C9E4CC1FC31F333F9636A44E2EE1DFE22D4EA443B5D593361F914C3BE27261E3`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

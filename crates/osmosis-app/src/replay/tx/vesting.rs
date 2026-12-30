@@ -38,8 +38,9 @@ impl Payer {
                 crate::replay::send::MSG_SEND
                     | crate::replay::send::multi::MULTI_SEND
                     | crate::replay::staking::delegate::DELEGATE
+                    | crate::replay::registration::CREATE
             )),
-            "vesting signer requires bank sends or delegations"
+            "unsupported message from vesting signer"
         );
         let record = crate::vesting::Account::decode(&wrapper.type_url, &wrapper.value, address)?;
         Ok(Self {
@@ -235,10 +236,7 @@ mod tests {
         let error = Payer::load(&store, &OWNER, &body, 106)
             .err()
             .context("accepted a mixed batch")?;
-        assert_eq!(
-            error.to_string(),
-            "vesting signer requires bank sends or delegations"
-        );
+        assert_eq!(error.to_string(), "unsupported message from vesting signer");
         #[cfg(feature = "wasm")]
         {
             body.messages.truncate(1);
