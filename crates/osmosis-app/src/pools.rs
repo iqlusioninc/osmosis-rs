@@ -10,7 +10,7 @@ use crate::Store;
 #[cfg(feature = "wasm")]
 mod contract;
 #[cfg(feature = "wasm")]
-pub(crate) use contract::{CosmWasmPool, stargate_estimate, stargate_pool};
+pub(crate) use contract::{CosmWasmPool, stargate_estimate, stargate_liquidity, stargate_pool};
 
 mod ranking;
 pub(crate) use ranking::{candidate, comparable, within_pair_cap};
@@ -351,6 +351,18 @@ pub(crate) struct Concentrated {
     #[prost(bytes, tag = "13")]
     #[serde(skip)]
     pub(crate) last_liquidity_update: Vec<u8>,
+}
+
+impl Concentrated {
+    // TotalPoolLiquidity uses the pool account's two balances, independent
+    // of which positions currently cover the tick.
+    fn reserves(&self, store: &impl Store) -> Result<[crate::fees::Int; 2]> {
+        ensure!(self.token0 != self.token1, "duplicate pool denomination");
+        Ok([
+            crate::bank::balance(store, &self.address, &self.token0)?,
+            crate::bank::balance(store, &self.address, &self.token1)?,
+        ])
+    }
 }
 
 impl Balancer {

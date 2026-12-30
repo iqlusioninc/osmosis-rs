@@ -16,6 +16,63 @@ struct PoolRequest {
 }
 
 #[derive(Serialize)]
+struct LiquidityResponse {
+    liquidity: Vec<Coin>,
+}
+
+/// Both v33 services return SDK coins. The legacy GAMM route can only
+/// look up its own pool records.
+pub(crate) fn stargate_liquidity(
+    store: &impl Store,
+    data: &[u8],
+    gamm_only: bool,
+) -> Result<Vec<u8>> {
+    ensure!(data.len() <= 11, "oversized TotalPoolLiquidity request");
+    let PoolRequest { id } = decode(data)?;
+    let fields = if gamm_only {
+        ensure!(id != 0, "pool IDs start at one");
+        super::gamm_record(store, id)?.context("missing GAMM pool")?
+    } else {
+        pool_fields(store, id)?
+    };
+    let mut totals = cosmos_sdk_coins::CoinTotals::default();
+    match fields {
+        Fields::Balancer(pool) => {
+            for asset in pool.pool_assets {
+                let coin = asset.token;
+                crate::fees::validate_denom(&coin.denom)?;
+                totals.add(coin.denom, super::positive(&coin.amount)?)?;
+            }
+        }
+        Fields::Stableswap(pool) => {
+            // The keeper returns its stored coin list in the original order.
+            let liquidity = pool.pool_liquidity;
+            for coin in &liquidity {
+                crate::fees::validate_denom(&coin.denom)?;
+                super::positive(&coin.amount)?;
+            }
+            return Ok(serde_json::to_vec(&LiquidityResponse { liquidity })?);
+        }
+        Fields::Concentrated(pool) => {
+            let [first, second] = pool.reserves(store)?;
+            totals.add(pool.token0, first)?;
+            totals.add(pool.token1, second)?;
+        }
+        Fields::Cosmwasm {} => anyhow::bail!("contract pool liquidity requires a smart query"),
+    }
+    // Balancer adds assets with Coins.Add. CL uses NewCoins, which
+    // removes empty balances and orders the remaining denominations.
+    let liquidity = totals
+        .into_iter()
+        .map(|(denom, amount)| Coin {
+            denom,
+            amount: amount.to_string(),
+        })
+        .collect();
+    Ok(serde_json::to_vec(&LiquidityResponse { liquidity })?)
+}
+
+#[derive(Serialize)]
 struct Response<T> {
     pool: T,
 }

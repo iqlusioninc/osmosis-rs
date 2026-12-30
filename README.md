@@ -286,6 +286,16 @@ the Osmosis v33 Go codec. This returns the original initialization
 bytes and does not query the contract. Replay of the trigger at
 79,257,863 matched all three receipts and 69 writes for the block.
 
+Contracts can query native reserves through poolmanager's
+`TotalPoolLiquidity` route. The GAMM route covers Balancer and
+Stableswap pools. Both read stored assets. Concentrated pools use
+the pool account's current balances for its two tokens, including
+changes earlier in the same transaction. The signed bank and pool
+proofs for pool 1922 at 79,291,531 can be recorded with
+`scripts/record_pool_liquidity.py`. Tests compare the response bytes
+with the v33 Go codec. Querying a CosmWasm pool through this route
+still requires a nested smart query.
+
 The VM uses the local staking history for the block height and time. It
 checks the Wasm file against the checksum in the code record before
 compiling it. The host supports contract storage, Osmosis addresses and

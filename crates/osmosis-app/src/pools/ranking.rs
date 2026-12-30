@@ -64,9 +64,7 @@ fn rank(store: &impl Store, id: u64, selection: Selection) -> Result<Option<Cand
             )
         }
         Fields::Concentrated(pool) => {
-            // GetTotalPoolLiquidity uses the bank, not active tick liquidity.
-            let first = crate::bank::balance(store, &pool.address, &pool.token0)?;
-            let second = crate::bank::balance(store, &pool.address, &pool.token1)?;
+            let [first, second] = pool.reserves(store)?;
             (pool.token0, pool.token1, first, second, pool.spread_factor)
         }
         // The caller has ruled out weighted CosmWasm pools.
