@@ -147,14 +147,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         );
         let refund = max.checked_sub(&spent)?;
         balances::transfer(self.store, self.changes, &address, &from, input, &refund)?;
-        balances::transfer(
-            self.store,
-            self.changes,
-            &from,
-            &balances::module("taker_fee_collector"),
-            input,
-            &step.payment.fee,
-        )?;
+        swaps::charge_taker_fee(self.store, self.changes, &from, input, &step.payment.fee)?;
         let mut writes = Changes::default();
         swaps::update_volume(
             &self.changes.overlay(self.store),

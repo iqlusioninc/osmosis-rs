@@ -137,6 +137,7 @@ fn pool(dir: &std::path::Path) -> Result<Changes> {
             amount: vec![Funds::new(3u128, "uout")],
         })
         .set_data(br#"{"token_in_amount":"7"}"#.as_slice());
+    reply(sudo("7"), json!({"ok":response}))?;
     reply(sudo("12"), json!({"ok":response}))?;
     let input = json!({"denom":"ucash","amount":"7"});
     reply(
@@ -174,6 +175,61 @@ fn pool(dir: &std::path::Path) -> Result<Changes> {
         b"\x0a\x0a\x0a\x05uosmo\x12\x015".to_vec(),
     );
     Ok(state)
+}
+
+// The contract consumes the last seven units of input. Its swap
+// succeeds, then poolmanager cannot collect the additional one-unit fee.
+#[test]
+fn output_fee_failure_reaches_delivery_through_contract_dispatch() -> Result<()> {
+    use crate::replay::{Any, run_messages, tx};
+
+    let dir = tempfile::tempdir()?;
+    let mut fixture = pool(dir.path())?;
+    let address = balances::address(TRADER)?;
+    fixture.set(
+        "bank",
+        [balances::prefix(&address)?, b"ucash".to_vec()].concat(),
+        b"7".to_vec(),
+    );
+    fixture.set(
+        "params",
+        b"poolmanager/ReducedTakerFeeByWhitelist".to_vec(),
+        b"[]".to_vec(),
+    );
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 1,
+        time: ctypes::Time::from_unix(1_798_380_000, 0),
+        ..Default::default()
+    };
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let msg = swaps::ExactOut {
+        sender: TRADER.into(),
+        routes: vec![swaps::Route {
+            pool_id: 9,
+            denom: "ucash".into(),
+        }],
+        maximum_input: b"7".to_vec(),
+        token_out: Coin {
+            denom: "uout".into(),
+            amount: b"3".to_vec(),
+        },
+    };
+    let tx = tx::Authenticated {
+        sender: TRADER.into(),
+        address,
+        messages: vec![Any {
+            type_url: swaps::EXACT_OUT.into(),
+            value: msg.encode_to_vec(),
+        }],
+        gas_wanted: 500_000,
+    };
+    let failed = run_messages(&fixture.overlay(&Empty), &header, &tx, Some(&mut vm), 0)?;
+    assert_eq!(failed.receipt.code, 5);
+    assert!(failed.changes.iter().next().is_none());
+    assert!(failed.failed_cache.is_none());
+    assert!(failed.touched.swaps.is_empty());
+    Ok(())
 }
 
 #[test]

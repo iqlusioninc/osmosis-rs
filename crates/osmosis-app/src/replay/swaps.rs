@@ -105,15 +105,15 @@ pub(super) fn legacy_swap(entry: &Any) -> Result<serde_json::Value> {
 }
 
 #[derive(Clone, Message)]
-struct ExactOut {
+pub(super) struct ExactOut {
     #[prost(string, tag = "1")]
-    sender: String,
+    pub sender: String,
     #[prost(message, repeated, tag = "2")]
-    routes: Vec<Route>,
+    pub routes: Vec<Route>,
     #[prost(bytes, tag = "3")]
-    maximum_input: Vec<u8>,
+    pub maximum_input: Vec<u8>,
     #[prost(message, required, tag = "4")]
-    token_out: Coin,
+    pub token_out: Coin,
 }
 
 #[derive(Clone, Message)]

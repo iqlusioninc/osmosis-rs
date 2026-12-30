@@ -355,6 +355,18 @@ impl Delivery {
         {
             return Ok(Self::failed(tx, 1));
         }
+        // Exact output settles the hop before charging its fee. Go
+        // returns the bank error unchanged. The current hop is absent
+        // from writes, so no failed cache is available for confirmation.
+        if let [message] = tx.messages.as_slice()
+            && matches!(
+                message.type_url.as_str(),
+                swaps::EXACT_OUT | swaps::GAMM_EXACT_OUT | swaps::SPLIT_OUT
+            )
+            && error.is::<swaps::UnpaidTakerFee>()
+        {
+            return Ok(Self::failed(tx, 5));
+        }
         // Poolmanager checks a split limit only after all paths have
         // settled. The post handler sees those writes even on failure.
         // Earlier per-pool and per-path checks cannot use this cache.
@@ -833,7 +845,13 @@ fn run_messages_after_epoch(
                             Ok(contracts::SwapResult::Rejected) => {
                                 return Ok(Delivery::failed(tx, 5));
                             }
-                            Err(error) if error.is::<swaps::MaximumInput>() => Err(error),
+                            // Mixed routes settle native hops through the same keeper.
+                            Err(error)
+                                if error.is::<swaps::MaximumInput>()
+                                    || error.is::<swaps::UnpaidTakerFee>() =>
+                            {
+                                Err(error)
+                            }
                             Err(error) => return Err(error),
                         }
                     } else if matches!(
@@ -1106,6 +1124,57 @@ mod tests {
         assert_eq!(reverted.changes.iter().count(), 0);
         tx.messages.push(tx.messages[0].clone());
         assert!(Delivery::failed_swap(&tx, exhausted()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn exact_output_taker_fee_failure_reverts_the_settled_paths() -> Result<()> {
+        // At 79,295,029 the pool was paid before poolmanager tried
+        // to collect the additional fee from the remaining balance.
+        struct AfterPayment;
+        impl osmosis_state::Store for AfterPayment {
+            fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+                Ok(Some(b"283212".to_vec()))
+            }
+        }
+        for route in [swaps::SPLIT_OUT, swaps::EXACT_OUT, swaps::GAMM_EXACT_OUT] {
+            let tx = tx::Authenticated {
+                sender: String::new(),
+                address: vec![9; 20],
+                messages: vec![Any {
+                    type_url: route.to_owned(),
+                    value: Vec::new(),
+                }],
+                gas_wanted: 1_000_000,
+            };
+            let fee = amount(b"294276")?;
+            let debit = || {
+                swaps::charge_taker_fee(
+                    &AfterPayment,
+                    &mut Changes::default(),
+                    &tx.address,
+                    "uosmo",
+                    &fee,
+                )
+                .err()
+                .context("expected an unpaid fee")
+            };
+            let mut settled = Changes::default();
+            settled.set("bank", vec![7], vec![2]);
+            let reverted = Delivery::failed_direct_swap(&tx, settled, debit()?)?;
+            assert_eq!(reverted.receipt.code, 5);
+            assert_eq!(reverted.receipt.gas_wanted, tx.gas_wanted);
+            assert_eq!(reverted.receipt.gas_used, None);
+            assert!(reverted.receipt.data.is_empty());
+            assert!(reverted.changes.iter().next().is_none());
+            assert!(reverted.touched.swaps.is_empty());
+            #[cfg(feature = "wasm")]
+            assert!(reverted.confirm(|_| Ok(Changes::default())).is_err());
+            let failure = debit()?;
+            let mut multiple = tx;
+            multiple.messages.push(multiple.messages[0].clone());
+            assert!(Delivery::failed_direct_swap(&multiple, Changes::default(), failure).is_err());
+        }
         Ok(())
     }
 
