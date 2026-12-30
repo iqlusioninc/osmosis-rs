@@ -147,6 +147,20 @@ fn contract_account(
     Ok(base)
 }
 
+fn bank_message(sender: &str, to: &str, amount: &[Funds]) -> send::Send {
+    send::Send {
+        from: sender.to_owned(),
+        to: to.to_owned(),
+        coins: amount
+            .iter()
+            .map(|coin| Coin {
+                denom: coin.denom.clone(),
+                amount: coin.amount.to_string().into_bytes(),
+            })
+            .collect(),
+    }
+}
+
 fn funds(coin: &Coin) -> Result<Funds> {
     let amount = amount(&coin.amount)?.to_string().parse::<u128>()?;
     Ok(Funds::new(amount, &coin.denom))
@@ -234,17 +248,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             return Ok(());
         }
         ensure!(amount.len() <= MAX_FUNDS, "invalid coin count");
-        let msg = send::Send {
-            from: sender.to_owned(),
-            to: to.to_owned(),
-            coins: amount
-                .iter()
-                .map(|coin| Coin {
-                    denom: coin.denom.clone(),
-                    amount: coin.amount.to_string().into_bytes(),
-                })
-                .collect(),
-        };
+        let msg = bank_message(sender, to, amount);
         let mut writes = Changes::default();
         self.pay(&msg, &mut writes)?;
         self.payment_event(sender, to, amount)?;

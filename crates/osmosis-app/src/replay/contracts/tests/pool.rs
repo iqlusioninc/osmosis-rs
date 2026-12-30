@@ -1006,3 +1006,78 @@ fn orderbook_liquidity_requires_matching_sudo_and_query_rejections() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn pool_meter_prices_the_first_bank_payout_with_the_selected_allowance() -> Result<()> {
+    use crate::wasm::SudoGas;
+    use cosmos_sdk_gas::TransactionGas;
+    use cosmwasm_std::{BankMsg, Response, SubMsg};
+    let dir = tempfile::tempdir()?;
+    let fixture = pool(dir.path())?;
+    let store = fixture.overlay(&Empty);
+    let payout = |limit| {
+        let mut sub = SubMsg::new(BankMsg::Send {
+            to_address: TRADER.into(),
+            amount: vec![Funds::new(3u128, "uout")],
+        });
+        sub.gas_limit = limit;
+        sub
+    };
+    let price = |gas: &mut SudoGas, response: &mut Response| {
+        exact_in::price_payout(gas, &store, ADAPTER, response)
+    };
+    let mut probe = SudoGas::new(TransactionGas::new(u64::MAX));
+    price(
+        &mut probe,
+        &mut Response::new().add_submessage(payout(None)),
+    )?;
+    let cost = probe.meter.consumed();
+    assert!(cost > 0);
+    let bank = crate::replay::send::Send {
+        from: ADAPTER.to_owned(),
+        to: TRADER.to_owned(),
+        coins: vec![Coin {
+            denom: "uout".to_owned(),
+            amount: b"3".to_vec(),
+        }],
+    };
+    let mut encoded = SubMsg::new(CosmosMsg::Any(cosmwasm_std::AnyMsg {
+        type_url: crate::replay::send::MSG_SEND.to_owned(),
+        value: bank.encode_to_vec().into(),
+    }));
+    encoded.gas_limit = Some(cost);
+    let mut response = Response::new().add_submessage(encoded);
+    let mut meter = SudoGas::new(TransactionGas::new(cost + 1));
+    price(&mut meter, &mut response)?;
+    assert_eq!(meter.meter.consumed(), cost);
+    assert!(response.messages[0].gas_limit.is_none());
+    for cap in [0, cost - 1, cost, cost + 1, cost + 2] {
+        let mut gas = SudoGas::new(TransactionGas::new(cost + 1));
+        let mut response = Response::new()
+            .add_submessage(payout(Some(cap)))
+            .add_submessage(payout(Some(1)));
+        let result = price(&mut gas, &mut response);
+        if cap < cost {
+            assert!(result.is_err());
+            assert_eq!(response.messages[0].gas_limit, Some(cap));
+        } else {
+            result?;
+            assert!(response.messages[0].gas_limit.is_none());
+        }
+        assert_eq!(response.messages[1].gas_limit, Some(1));
+        assert_eq!(gas.meter.consumed(), cap.min(cost));
+        assert!(!gas.meter.is_past_limit());
+    }
+    // Equality with the remaining allowance runs directly on the parent.
+    let mut gas = SudoGas::new(TransactionGas::new(cost - 1));
+    let mut response = Response::new().add_submessage(payout(Some(cost - 1)));
+    assert!(price(&mut gas, &mut response).is_err());
+    assert!(gas.meter.is_past_limit());
+    assert_eq!(gas.meter.consumed(), cost);
+    assert_eq!(
+        crate::bank::balance(&store, ADAPTER, "uout")?,
+        Int::from_u64(5)
+    );
+    assert_eq!(crate::bank::balance(&store, TRADER, "uout")?, Int::zero());
+    Ok(())
+}

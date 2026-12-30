@@ -89,7 +89,7 @@ fn pool_meter_preserves_the_account_read_after_tracking() -> Result<()> {
 }
 
 #[test]
-fn pool_meter_requires_complete_accounting() -> Result<()> {
+fn pool_meter_never_certifies_an_incomplete_overrun() -> Result<()> {
     let contract = bech32::encode("osmo", CONTRACT.to_base32(), Variant::Bech32)?;
     let mut meter = Meter::new(CALL_LIMIT);
     let error = meter
@@ -102,5 +102,34 @@ fn pool_meter_requires_complete_accounting() -> Result<()> {
         .err()
         .context("expected an incomplete meter")?;
     assert!(!error.is::<PoolOutOfGas>());
+    Ok(())
+}
+
+#[test]
+fn pool_meter_partial_calls_keep_the_result_and_original_errors() -> Result<()> {
+    let contract = bech32::encode("osmo", CONTRACT.to_base32(), Variant::Bech32)?;
+    for call in [Call::Query, Call::Sudo] {
+        let mut meter = Meter::new(CALL_LIMIT);
+        let result = meter.pool_step(|m| {
+            m.pool_call(&Parent, &contract, call, |gas| {
+                gas.complete = false;
+                Ok("contract result")
+            })
+        })?;
+        assert_eq!(result, ("contract result", false));
+        assert_eq!(meter.0.consumed(), 0);
+
+        let failure = meter
+            .pool_step(|m| {
+                m.pool_call(&Parent, &contract, call, |gas| -> Result<()> {
+                    gas.complete = false;
+                    anyhow::bail!("host failure")
+                })
+            })
+            .err()
+            .context("host error must propagate")?;
+        assert_eq!(failure.to_string(), "host failure");
+        assert_eq!(meter.0.consumed(), 0);
+    }
     Ok(())
 }

@@ -64,21 +64,31 @@ impl Meter {
             self.get(store, "bank", &Self::balance_key(&tx.address)?)?;
             return Ok(());
         }
-        if tx.address == to {
-            // Reconstruct the intermediate debit. Crediting a self-send
-            // reads that balance even when the final value is unchanged.
-            let mut debit = Changes::default();
-            let value = amount(&msg.coins[0].amount)?;
-            balances::adjust(store, &mut debit, &to, DENOM, &value.neg())?;
-            let middle = debit.overlay(store);
-            self.balance(store, &middle, &to)?;
-            self.balance(&middle, &after, &to)?;
-        } else {
-            self.balance(store, &after, &tx.address)?;
-            self.balance(store, &after, &to)?;
-        }
+        self.send_balances(store, &after, &tx.address, &to, &msg.coins[0])
+    }
 
-        self.recipient_account(store, &after, &to)
+    pub(super) fn send_balances(
+        &mut self,
+        store: &impl Store,
+        after: &impl Store,
+        from: &[u8],
+        to: &[u8],
+        coin: &crate::replay::Coin,
+    ) -> Result<()> {
+        let denom = &coin.denom;
+        if from == to {
+            // A self-send reads its own intermediate debit.
+            let mut debit = Changes::default();
+            let value = amount(&coin.amount)?;
+            balances::adjust(store, &mut debit, to, denom, &value.neg())?;
+            let middle = debit.overlay(store);
+            self.denom_balance(store, &middle, to, denom)?;
+            self.denom_balance(&middle, after, to, denom)?;
+        } else {
+            self.denom_balance(store, after, from, denom)?;
+            self.denom_balance(store, after, to, denom)?;
+        }
+        self.recipient_account(store, after, to)
     }
 
     // Escrow and direct sends both create a base account on first receipt.
