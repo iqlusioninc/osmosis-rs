@@ -103,6 +103,10 @@ func main() {
 		}},
 		&gov.MsgVoteWeighted{Voter: sender},
 		&legacygov.MsgVoteWeighted{Voter: sender},
+		&gov.MsgDeposit{ProposalId: 1074, Depositor: sender, Amount: sdk.NewCoins(input, output)},
+		&legacygov.MsgDeposit{ProposalId: 1074, Depositor: sender, Amount: sdk.NewCoins(input)},
+		&gov.MsgDeposit{Depositor: sender},
+		&legacygov.MsgDeposit{Depositor: sender},
 	} {
 		wire, err := proto.Marshal(msg)
 		if err != nil {

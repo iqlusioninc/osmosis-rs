@@ -1,6 +1,8 @@
 //! The v33 governance message server writes v1 votes for both wire
 //! versions. Osmosis configures its own metadata limit in app/keepers.
 
+pub(super) mod deposit;
+
 use super::{Any, decode, tx};
 use crate::fees::LegacyDec;
 use anyhow::{Context as _, Result, ensure};
