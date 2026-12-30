@@ -239,6 +239,12 @@ fn vesting_refunds_flow_through_the_maturity_queue_once() -> Result<()> {
     };
     let user = balance(&address)?;
     let pool = balance(&balances::module("not_bonded_tokens_pool"))?;
+    let pool_key = auth::account_key(&balances::module("not_bonded_tokens_pool"));
+    changes.set("acc", pool_key, b"module".to_vec());
+    changes.remove(
+        "tokenfactory",
+        cosmos_sdk_store::tokenfactory::before_send_hook_key("uosmo"),
+    );
     changes.set("bank", pool.clone(), b"12".to_vec());
     changes.set("bank", user.clone(), b"8".to_vec());
     complete(&db, end, 20, &mut changes)?;
@@ -456,3 +462,34 @@ fn complete(
 }
 
 mod rotation;
+
+#[test]
+fn refund_requires_pool_and_hook_state_before_debit() -> Result<()> {
+    use cosmos_sdk_store::{auth, tokenfactory};
+    let db = records();
+    let mut changes = Changes::default();
+    let owner = [0x35; 20];
+    let pool = balances::module("not_bonded_tokens_pool");
+    let module = auth::account_key(&pool);
+    let hook = tokenfactory::before_send_hook_key("uosmo");
+    let mut key = balances::prefix(&pool)?;
+    key.extend_from_slice(b"uosmo");
+    changes.set("bank", key.clone(), b"12".to_vec());
+    changes.remove("acc", module.clone());
+    changes.set(tokenfactory::STORE, hook.clone(), b"configured".to_vec());
+    let payout = amount(b"5")?;
+    let rejected = |changes: &mut Changes| -> Result<String> {
+        let err = refund_stake(&db, changes, &owner, "uosmo", &payout)
+            .err()
+            .context("expected a refund rejection")?;
+        assert_eq!(changes.get(&db, "bank", &key)?, Some(b"12".to_vec()));
+        Ok(err.to_string())
+    };
+    assert_eq!(rejected(&mut changes)?, "unknown staking pool account");
+    changes.set("acc", module, b"module".to_vec());
+    assert_eq!(rejected(&mut changes)?, "bank before-send hook unsupported");
+    changes.remove(tokenfactory::STORE, hook);
+    changes.remove("acc", auth::account_key(&owner));
+    assert_eq!(rejected(&mut changes)?, "unknown staking refund recipient");
+    Ok(())
+}

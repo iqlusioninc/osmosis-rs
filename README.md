@@ -431,7 +431,9 @@ their primary records. Local replay also reproduced the signed IAVL root
 including both indexes.
 
 A continuous, delayed, periodic or permanently locked account receives
-staking refunds through the shared SDK vesting tracker. The refund reduces
+staking refunds through the shared SDK bank and vesting keepers.
+Replay requires the unbonded pool account and checks token factory
+hooks before debiting it. A configured hook stops replay. The refund reduces
 delegated free coins before delegated vesting coins. Each payout rewrites
 the account and its number index. The limit is 128 KiB per encoded vesting
 account. Clawback accounts remain unsupported.

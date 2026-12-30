@@ -88,6 +88,8 @@ def main():
     record.query("acc", b"\x01" + delegator)
     record.query("staking", b"\x38" + (585_304).to_bytes(8, "big"), HEIGHT + 1)
     pool = hashlib.sha256(b"not_bonded_tokens_pool").digest()[:20]
+    record.query("acc", b"\x01" + pool)
+    record.query("tokenfactory", b"denoms|uosmo|beforesendhook")
     for h in (HEIGHT, HEIGHT + 1):
         record.query("staking", b"\x32\x14" + delegator + b"\x14" + validator, h)
         for address in (pool, delegator):
