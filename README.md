@@ -1568,14 +1568,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,301,001. The 12,006 transactions and block handlers produced
-636,683 writes across 46,000 consecutive blocks. Each commit matched the
+reached 79,302,001. The 12,416 transactions and block handlers produced
+651,297 writes across 47,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,301,001 all 39 reopened store roots matched proofs from a
+through 79,302,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`3268696F7A74B9FC49FCC7E02C36FCE9DFCC7DF78183D3B5657DD873E3C034BD`.
+`5E4668DF03A10289DB3E1CEFDD340D62A1E34D41DD492242A9962A3DFDE4A165`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -1628,6 +1628,14 @@ the signer or have a current grant to that signer for the exact message
 type. Replay supports generic grants, the bank's spend-limited
 `SendAuthorization` and `StakeAuthorization` for `MsgDelegate`. Other
 authorizations and nested grants stop replay.
+
+For exact-input swaps through a CosmWasm pool, the keeper debits the
+taker fee and net input before calling the contract. A confirmed bank
+shortfall returns SDK code 5 for a direct swap or a delegated swap.
+Nested contract messages keep their own error handling. At 79,301,861
+the delegated swap left the owner's balance and grant unchanged. The
+grantee still paid the transaction fee and advanced its sequence.
+`scripts/record_authz_pool.py` records the signed block and state proofs.
 
 When the only outer message is a delegation-only batch, it can use
 all 64 actions otherwise split across eight batches of eight. Blocks

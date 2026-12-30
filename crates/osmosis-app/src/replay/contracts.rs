@@ -32,6 +32,17 @@ const MAX_DEPTH: usize = 8;
 const MAX_MESSAGES: usize = 64;
 const MAX_FUNDS: usize = 32;
 
+// A top-level exact-input pool payment failed before sudo. A bank
+// error returned by a submessage may instead have a reply handler.
+#[derive(Debug)]
+pub(super) struct UnpaidPoolInput;
+
+impl std::fmt::Display for UnpaidPoolInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("insufficient funds for contract pool input")
+    }
+}
+
 // This marker applies only to the bank debit before a top-level
 // execution. A nested call may have a reply or hook of its own.
 #[derive(Debug)]
