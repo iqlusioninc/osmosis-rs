@@ -11,6 +11,8 @@ mod bank_batch;
 mod begin;
 #[cfg(feature = "wasm")]
 mod contracts;
+#[cfg(test)]
+mod deposit_tests;
 mod epochs;
 mod evidence;
 mod fee_shares;
@@ -542,6 +544,14 @@ fn run_messages_after_epoch(
         let value = {
             let parent = changes.overlay(store);
             match message.type_url.as_str() {
+                governance::deposit::DEPOSIT | governance::deposit::LEGACY_DEPOSIT => {
+                    if let Some(code) =
+                        governance::deposit::apply(&parent, header.time, tx, message, &mut writes)?
+                    {
+                        return Ok(Delivery::failed(tx, code));
+                    }
+                    Vec::new()
+                }
                 governance::VOTE
                 | governance::WEIGHTED
                 | governance::LEGACY

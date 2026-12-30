@@ -904,7 +904,14 @@ keys. Osmosis enforces its 10,200-byte metadata limit. Signed votes on
 proposal 1074 at heights 79,021,541 and 79,039,010 check direct and Amino
 signing and the resulting v1 vote records. The proof fixtures come from
 `scripts/record_governance.py`. This covers voting on an active proposal.
-The rest of the proposal lifecycle still needs replay support.
+
+Both versions of `MsgDeposit` update the proposal and the depositor's
+record. The first transaction at 78,560,476 takes the total on proposal
+1074 from 7,500 to 30,000 OSMO. Its receipt, balances, voting index and
+both deadline queues are checked against signed state. Recreate those
+proofs with `scripts/record_deposit.py`. Replay stops on unsupported
+before-send hooks and unsupported wire amounts. Proposal creation and
+execution remain outside this subset.
 
 The shared `cosmos-sdk-signing` crate writes the outer sign document.
 Osmosis supplies its registered message names and canonical JSON values. The signed
@@ -912,8 +919,8 @@ two-hop swap from block 79,255,089 checks the Amino name, memo and
 timeout height. Its fee balance is modeled in the test.
 The second transaction in 79,257,963 binds the minimum output of a
 split route. Replay matched both receipts and 124 writes for that block.
-The v33 Go transaction signing handler supplies 29 examples covering
-governance votes, staking, proportional and single-asset joins and exits,
+The v33 Go transaction signing handler supplies 33 examples covering
+governance votes and deposits, staking, proportional and single-asset joins and exits,
 GAMM and poolmanager swaps, split routes, concentrated liquidity withdrawals,
 opening or adding to a position and collecting spread rewards. At 79,259,145 the signed
 withdrawal uses the scaled integer string for liquidity. The handler reads
