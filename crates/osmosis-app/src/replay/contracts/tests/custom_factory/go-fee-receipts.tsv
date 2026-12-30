@@ -1,0 +1,5 @@
+case	limit	outcome	code	gas	state_json
+paid-two-denoms	2000000	ok	0	1075183	{"community":"4.000000000000000000aaa,7.000000000000000000longerfee","creator_first":"0","creator_second":"6","pool_first":"4","pool_second":"7","registered":"true"}
+insufficient-second-denom	2000000	error	5	15998	{"community":"","creator_first":"4","creator_second":"6","pool_first":"0","pool_second":"0","registered":"false"}
+blocking-second-denom	8164	error	12	8182	{"community":"","creator_first":"4","creator_second":"13","pool_first":"0","pool_second":"0","registered":"false"}
+tracking-first-denom	8182	panic	11	10182	{"community":"","creator_first":"4","creator_second":"13","pool_first":"0","pool_second":"0","registered":"false"}

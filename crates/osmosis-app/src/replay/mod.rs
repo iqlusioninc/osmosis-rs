@@ -933,7 +933,7 @@ fn run_messages_after_epoch(
                 // The auction keeper has already charged the bidder in ante.
                 tx::BID => Vec::new(),
                 url if registration::supports(url) => {
-                    let result = registration::apply(
+                    let result = match registration::apply(
                         &parent,
                         header,
                         tx,
@@ -941,7 +941,12 @@ fn run_messages_after_epoch(
                         locks.as_deref().unwrap_or_default(),
                         &mut writes,
                         gas.as_deref_mut(),
-                    );
+                    ) {
+                        Err(error) if error.is::<registration::FeeBlockingHookOutOfGas>() => {
+                            return Err(error);
+                        }
+                        result => result,
+                    };
                     if gas.as_deref().is_some_and(meter::Meter::out_of_gas) {
                         return Ok(Delivery::failed(tx, 11));
                     }

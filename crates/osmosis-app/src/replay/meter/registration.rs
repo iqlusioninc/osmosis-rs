@@ -6,6 +6,7 @@ pub(in crate::replay) mod supply;
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
+use cosmos_sdk_coins::bank::{SendStep, send_coins};
 use cosmos_sdk_math::Int;
 use cosmos_sdk_store::{bank, length_prefixed, tokenfactory as keys};
 use cosmos_sdk_types::{
@@ -114,6 +115,18 @@ struct FeeCoin {
     denom: String,
     amount: String,
 }
+
+/// The Go blocking hook caught its gas panic before the bank send returned.
+#[derive(Debug)]
+pub(in crate::replay) struct FeeBlockingHookOutOfGas;
+
+impl std::fmt::Display for FeeBlockingHookOutOfGas {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("creation fee blocking hook exhausted gas before the post-handler")
+    }
+}
+
+impl std::error::Error for FeeBlockingHookOutOfGas {}
 
 const CREATION_FEE: &[u8] = b"tokenfactory/DenomCreationFee";
 
@@ -248,26 +261,67 @@ impl<S: Store> register::Keeper for Registration<'_, S> {
         let sender = balances::address(creator)?;
         let recipient = balances::module("distribution");
         let coins = send::payment(fee)?;
-        if let Some(m) = &mut self.meter {
-            m.account(self.store, &recipient)?;
-            for (denom, _) in &coins {
-                m.denom_hooks(self.store, denom)?;
+        if let Some(meter) = &mut self.meter {
+            meter.account(self.store, &recipient)?;
+        }
+        send_coins(crate::SDK_VERSION, |step| -> Result<()> {
+            match step {
+                SendStep::BlockBeforeSend => {
+                    for (denom, _) in &coins {
+                        if let Some(meter) = &mut self.meter {
+                            let key = keys::before_send_hook_key(denom);
+                            if let Err(error) = meter.denom_hook(self.store, &key) {
+                                if meter.out_of_gas() {
+                                    return Err(error.context(FeeBlockingHookOutOfGas));
+                                }
+                                return Err(error);
+                            }
+                        } else {
+                            send::check_hook_for(self.store, denom)?;
+                        }
+                    }
+                }
+                SendStep::TrackBeforeSend => {
+                    if let Some(meter) = &mut self.meter {
+                        // The blocking pass proved every hook absent.
+                        // Charge those reads again in SDK tracking order.
+                        for (denom, _) in &coins {
+                            let key = keys::before_send_hook_key(denom);
+                            if let Err(error) = meter.cached(&key, &[]) {
+                                if !meter.out_of_gas() {
+                                    return Err(error);
+                                }
+                                // The tracking hook suppresses this panic.
+                                // The next LockedCoins account read unwinds.
+                                break;
+                            }
+                        }
+                    }
+                }
+                SendStep::Debit => {
+                    if let Some(meter) = &mut self.meter {
+                        meter.account(self.store, &sender)?;
+                    }
+                    for (denom, amount) in &coins {
+                        self.adjust(&sender, denom, &amount.neg())?;
+                    }
+                }
+                SendStep::Credit => {
+                    for (denom, amount) in &coins {
+                        self.adjust(&recipient, denom, amount)?;
+                    }
+                }
+                SendStep::EnsureAccount => {
+                    if let Some(meter) = &mut self.meter {
+                        meter.charge(KV.has())?;
+                    }
+                }
+                SendStep::Restrict | SendStep::Validate | SendStep::Events => {}
             }
-            m.account(self.store, &sender)?;
-        } else {
-            for (denom, _) in &coins {
-                send::check_hook_for(self.store, denom)?;
-            }
-        }
-        for (denom, amount) in &coins {
-            self.adjust(&sender, denom, &amount.neg())?;
-        }
-        for (denom, amount) in &coins {
-            self.adjust(&recipient, denom, amount)?;
-        }
-        if let Some(m) = &mut self.meter {
-            m.charge(KV.has())?;
-            m.read(self.store, "distribution", &[0])?;
+            Ok(())
+        })?;
+        if let Some(meter) = &mut self.meter {
+            meter.read(self.store, "distribution", &[0])?;
         }
         community::credit(self.store, self.writes, &coins)?;
         if let Some(m) = &mut self.meter {

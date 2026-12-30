@@ -59,3 +59,16 @@ limit-clamped gas, ABCI status, event order and the resulting balances
 before the application post-handler. A hook that recovers its own gas
 panic returns a keeper error. The dispatcher charges its raw usage to
 the parent, which can itself run out of gas during settlement.
+
+## Configured creation fees
+
+Use `--fees` in place of `--caps` and compare all six columns with
+`go-fee-receipts.tsv`. The real distribution keeper receives two
+fee denominations. The recorder derives the blocking and tracking
+limits from the order and cost of the observed reads. It also checks
+creator and pool balances, the community fee pool and registration
+when payment succeeds or the second denomination is short.
+
+These receipts end at the keeper. The native transaction post-handler
+is a separate step. Replay stops on recovered blocking errors at this
+boundary. Configured creation fees still require an uncapped child.
