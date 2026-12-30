@@ -1,5 +1,5 @@
 //! Same-channel voucher forwards through packet-forward middleware v8.2.0.
-//! An incoming receipt and a successful outgoing acknowledgement are
+//! An incoming receipt and its outgoing acknowledgement are
 //! separate transitions. Only the latter completes the original packet.
 
 use std::collections::BTreeSet;
@@ -16,13 +16,14 @@ use cosmos_sdk_types::address::bech32::Codec;
 use osmosis_state::{Changes, Store};
 use prost::Message;
 
-use super::{Transfer, amount, decode, relay};
+use super::{CheckedAck, Transfer, acknowledgement, amount, decode, relay, transfer};
+use crate::{
+    bank,
+    replay::{ibc::transfer as outgoing, tx},
+};
 
-const MIDDLEWARE: pfm::Middleware = pfm::Middleware::for_releases(
-    pfm::PacketForwardVersion::UpstreamV8_2_0,
-    crate::MODULES.ibc,
-)
-.expect("Osmosis v33 packet-forward and IBC host releases");
+const MIDDLEWARE: pfm::Middleware = pfm::Middleware::for_modules(crate::MODULES)
+    .expect("Osmosis v33 packet-forward and IBC host releases");
 
 fn route(memo: &str) -> Result<Option<pfm::ForwardMetadata>> {
     let source = memo.as_bytes();
@@ -198,24 +199,27 @@ impl Request {
     }
 }
 
-// Called only after verifying the outgoing packet commitment and the
-// counterparty's acknowledgement. A failed forward needs the refund path.
+// Called only after verifying the outgoing packet and the counterparty's
+// acknowledgement. Return true if PFM consumed this acknowledgement.
 pub(super) fn settle(
     store: &impl Store,
     changes: &mut Changes,
     packet: &Packet,
-    ack: Option<&[u8]>,
+    data: &Transfer,
+    ack: &CheckedAck,
     callback: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let key = pfm::refund_packet_key(&packet.source_channel, &packet.source_port, packet.sequence);
-    let Some(raw) = store.get(pfm::STORE_KEY, &key)? else {
-        return Ok(());
+    let Some(raw) = changes.get(store, pfm::STORE_KEY, &key)? else {
+        return Ok(false);
     };
     ensure!(!callback, "forward with a local callback unsupported");
-    let ack = ack.context("forwarded packet refund unsupported")?;
     let pending: InFlightPacket = decode(&raw)?;
     ensure!(
-        pending.refund_port_id == PORT_ID && pending.refund_channel_id == packet.source_channel,
+        packet.source_port == PORT_ID
+            && pending.refund_port_id == PORT_ID
+            && pending.refund_channel_id == packet.source_channel
+            && !pending.nonrefundable,
         "unsupported forward refund path"
     );
     let channel = &pending.refund_channel_id;
@@ -223,13 +227,25 @@ pub(super) fn settle(
     let receipt = host::packet_receipt_key(PORT_ID, channel, sequence);
     let original_ack = host::packet_acknowledgement_key(PORT_ID, channel, sequence);
     ensure!(
-        store.get("ibc", &receipt)?.as_deref() == Some(&[1]),
+        changes.get(store, "ibc", &receipt)?.as_deref() == Some(&[1]),
         "missing forward receipt"
     );
     ensure!(
-        store.get("ibc", &original_ack)?.is_none(),
+        changes.get(store, "ibc", &original_ack)?.is_none(),
         "forward already acknowledged"
     );
+    let error_ack;
+    let wire = if let Some(error) = &ack.error {
+        // Commit bank writes together. An absent proof or failed debit
+        // cannot consume the pending record.
+        let refund = refund(&changes.overlay(store), packet, &pending, data)?;
+        changes.extend(refund);
+        error_ack =
+            acknowledgement::Response::Error(error.as_bytes()).acknowledgement(crate::IBC_HOST);
+        error_ack.as_slice()
+    } else {
+        ack.wire.as_slice()
+    };
     changes.remove(pfm::STORE_KEY, key);
     relay::write_ack(
         changes,
@@ -238,7 +254,57 @@ pub(super) fn settle(
             destination_channel: pending.refund_channel_id,
             ..Packet::default()
         },
-        ack,
+        wire,
     );
-    Ok(())
+    Ok(true)
+}
+
+fn refund(
+    store: &impl Store,
+    packet: &Packet,
+    pending: &InFlightPacket,
+    data: &Transfer,
+) -> Result<Changes> {
+    use pfm::RefundAction;
+
+    let value = amount(data.amount.as_bytes())?;
+    ensure!(value.is_positive(), "empty forward refund");
+    let sent = (packet.source_port.as_str(), packet.source_channel.as_str());
+    let original = (
+        pending.refund_port_id.as_str(),
+        pending.refund_channel_id.as_str(),
+    );
+    // The outgoing transfer keeper sends full paths on the wire.
+    ensure!(
+        !data.denom.starts_with("ibc/"),
+        "missing forward denomination path"
+    );
+    let plan = MIDDLEWARE.refund(sent, original, &data.denom);
+    let denom = if plan.trace.path.is_empty() {
+        crate::fees::validate_denom(plan.trace.base)?;
+        crate::replay::send::check_hook_for(store, plan.trace.base)?;
+        plan.trace.base.to_owned()
+    } else {
+        super::proven_voucher(store, plan.trace)?
+    };
+    let destination = transfer::escrow_address(original.0, original.1);
+    let mut changes = Changes::default();
+    match plan.action {
+        RefundAction::MintToEscrow => {
+            let module = bank::module(PORT_ID);
+            bank::mint(store, &mut changes, &module, &denom, &value)?;
+            bank::transfer(store, &mut changes, &module, &destination, &denom, &value)?;
+            tx::ensure_recipient(store, &mut changes, &destination)?;
+            outgoing::adjust_escrow(store, &mut changes, &denom, &value)?;
+        }
+        RefundAction::MoveEscrow => {
+            let source = transfer::escrow_address(sent.0, sent.1);
+            bank::transfer(store, &mut changes, &source, &destination, &denom, &value)?;
+            tx::ensure_recipient(store, &mut changes, &destination)?;
+        }
+        // With the same source and refund channel the first hop always
+        // matches both legs or neither. Cross-channel returns need more proofs.
+        RefundAction::BurnEscrow => bail!("cross-channel forward burn unsupported"),
+    }
+    Ok(changes)
 }

@@ -24,7 +24,7 @@ fn ordinary_refund_restores_the_sender_and_releases_the_channel_quota() -> Resul
     let body: TxBody = decode(&tx.body_bytes)?;
     assert_eq!(body.messages[1].type_url, relay::ACK);
     let ack: MsgAcknowledgement = decode(&body.messages[1].value)?;
-    assert!(!CheckedAck::parse(&ack.acknowledgement)?.success);
+    assert!(CheckedAck::parse(&ack.acknowledgement)?.error.is_some());
     let packet = ack.packet.context("packet")?;
     let data = Transfer::decode(&packet.data)?;
     let undo: Value = serde_json::from_slice(&Limit::UndoSend.message(&packet, &data)?)?;
