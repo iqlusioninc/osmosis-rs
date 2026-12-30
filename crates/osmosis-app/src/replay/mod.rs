@@ -275,6 +275,11 @@ fn execute_inner(
     }
 
     governance::finish(store, block.header.time, &mut changes)?;
+    changes.extend(lockup::maturity::finish(
+        &changes.overlay(store),
+        block.header.height,
+        block.header.time,
+    )?);
     staking::power::finish_block(store, &block.header, &mut changes)?;
     staking::complete(
         store,

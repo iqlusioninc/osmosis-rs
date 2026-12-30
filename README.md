@@ -937,7 +937,21 @@ transaction at 79,297,075 checks the receipt and the old and new index
 proofs. Regenerate it with `scripts/record_begin_unlock.py`. Run
 `go run /path/to/osmosis-rs/scripts/record_begin_unlock.go` in the v33
 checkout for the whole-lock, partial, multi-denomination and rejected
-cases. Automatic payouts at maturity are outside this handler.
+cases.
+
+Every 120 blocks the end blocker removes expired synthetic locks, then
+pays up to 1,000 matured period locks in timestamp and ID order. A lock
+due exactly at the block time is eligible. Ordinary coins return to the
+owner and concentrated liquidity shares are burned. The duration tree
+uses signed totals because v33 can subtract a synthetic stake at a
+different duration from its original entry. Replay stops if a payout
+requires a configured tokenfactory hook or more than 65,536 synthetic
+entries expire together.
+
+Run `scripts/record_bank.go` from the v33 Go checkout with `maturity` for
+the time boundaries, `batch` for two passes over 1,001 locks, or
+`accumulation` for a duration tree split. The tests compare the resulting
+account, bank and lockup records.
 
 Osmosis pays validator rewards every 50 blocks. The shared
 `cosmos-sdk-coins` crate handles power shares, commissions and changes

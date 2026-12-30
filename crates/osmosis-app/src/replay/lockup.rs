@@ -1,6 +1,7 @@
 //! Add tokens to an existing period lock or begin its unlock.
 
 mod accumulation;
+pub(super) mod maturity;
 mod rewards;
 pub(super) mod unlock;
 pub(super) use rewards::{Stake, eligible};
@@ -18,6 +19,8 @@ use serde_json::{Value, json};
 
 pub(super) const LOCK: &str = "/osmosis.lockup.MsgLockTokens";
 const STORE: &str = "lockup";
+// Local limit for a complete lock scan. Never commit a partial result.
+const MAX_LOCKS: usize = 65_536;
 
 #[derive(Clone, Message)]
 struct LockTokens {

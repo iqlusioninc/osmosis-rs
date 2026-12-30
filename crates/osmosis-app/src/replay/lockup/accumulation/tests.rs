@@ -93,3 +93,32 @@ fn accumulation_nodes_require_bounded_ordered_children() {
     assert!(Node::parse(&node(&[(&[1], 1)])).is_err());
     assert!(Node::parse(&node(&[(&[][..], 0); FANOUT + 1])).is_err());
 }
+
+#[test]
+fn signed_duration_insertion_splits_a_full_root_like_go() -> Result<()> {
+    use crate::replay::recorded::{Empty, Rows, records, store_delta};
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Fixture {
+        parent: Rows,
+        #[serde(rename = "Final")]
+        expected: Rows,
+    }
+    let fixture: Fixture = serde_json::from_str(include_str!("split.json"))?;
+    let before = records(&fixture.parent)?;
+    let store = before.overlay(&Empty);
+    let mut changes = Changes::default();
+    for ns in [127, 1, 127, 3, 129] {
+        let mut update = Changes::default();
+        increase(
+            &changes.overlay(&store),
+            &mut update,
+            "synthetic/test",
+            ns,
+            &Int::from_u64(90).neg(),
+        )?;
+        changes.extend(update);
+    }
+    assert_eq!(store_delta(&store, &changes, true)?, fixture.expected);
+    Ok(())
+}

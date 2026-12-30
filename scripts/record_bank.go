@@ -2,6 +2,9 @@
 // module blocklist, the SDK handles each message in a fresh cache.
 // Pass vesting for timed grants or schedules for periodic grants and permanent locks.
 // Pass multidenom for bank messages with different coin sets per output.
+// Pass accumulation for synthetic duration sum tree updates.
+// Pass batch for the withdrawal limit across consecutive eligible blocks.
+// Pass maturity to compare the bank, account and lockup stores at end block.
 // Compare the status and committed accounts and balances byte for byte.
 package main
 
@@ -11,10 +14,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	sdkerrors "cosmossdk.io/errors"
 	"cosmossdk.io/log"
+	"cosmossdk.io/store/prefix"
 	store "cosmossdk.io/store/types"
 	"github.com/cosmos/cosmos-sdk/codec"
 	addr "github.com/cosmos/cosmos-sdk/codec/address"
@@ -29,8 +34,13 @@ import (
 	vest "github.com/cosmos/cosmos-sdk/x/auth/vesting/types"
 	bankkeeper "github.com/cosmos/cosmos-sdk/x/bank/keeper"
 	bank "github.com/cosmos/cosmos-sdk/x/bank/types"
+	paramsmod "github.com/cosmos/cosmos-sdk/x/params/types"
+	"github.com/osmosis-labs/osmosis/osmoutils/sumtree"
 	"github.com/osmosis-labs/osmosis/v33/app"
 	"github.com/osmosis-labs/osmosis/v33/app/params"
+	"github.com/osmosis-labs/osmosis/v33/x/lockup"
+	lockkeeper "github.com/osmosis-labs/osmosis/v33/x/lockup/keeper"
+	lock "github.com/osmosis-labs/osmosis/v33/x/lockup/types"
 )
 
 func must(err error) {
@@ -89,6 +99,14 @@ func coins(n int64) sdk.Coins {
 
 func main() {
 	params.SetAddressPrefixes()
+	if len(os.Args) == 2 && os.Args[1] == "accumulation" {
+		accumulation()
+		return
+	}
+	if len(os.Args) == 2 && (os.Args[1] == "maturity" || os.Args[1] == "batch") {
+		maturity(os.Args[1] == "batch")
+		return
+	}
 	keys := store.NewKVStoreKeys("acc", "bank")
 	ctx := testutil.DefaultContextWithKeys(keys, nil, nil).WithBlockHeight(41).WithBlockTime(time.Unix(1749999999, 123456789).UTC())
 	registry := codectypes.NewInterfaceRegistry()
@@ -271,9 +289,130 @@ func main() {
 			handle("periodic-"+tc.name, &vest.MsgCreatePeriodicVestingAccount{FromAddress: sender, ToAddress: tc.to, StartTime: tc.start, VestingPeriods: tc.periods})
 		}
 	default:
-		panic("expected bank, multidenom, vesting or schedules")
+		panic("expected bank, batch, multidenom, accumulation, maturity, vesting or schedules")
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	must(enc.Encode(f))
+}
+
+// Capture both maturity queues with bank and account state. The synthetic
+// and native duration can differ even when they mature together.
+func maturity(batch bool) {
+	keys := store.NewKVStoreKeys("acc", "bank", "lockup")
+	now := time.Unix(1749999999, 123456789).UTC()
+	ctx := testutil.DefaultContextWithKeys(keys, nil, nil).WithBlockHeight(120).WithBlockTime(now)
+	reg := codectypes.NewInterfaceRegistry()
+	crypto.RegisterInterfaces(reg)
+	auth.RegisterInterfaces(reg)
+	cdc := codec.NewProtoCodec(reg)
+	gov := auth.NewModuleAddress("gov").String()
+	permissions := map[string][]string{"lockup": {auth.Minter, auth.Burner}}
+	ak := authkeeper.NewAccountKeeper(cdc, runtime.NewKVStoreService(keys["acc"]), auth.ProtoBaseAccount, permissions, addr.NewBech32Codec("osmo"), "osmo", gov)
+	bk := bankkeeper.NewBaseKeeper(cdc, runtime.NewKVStoreService(keys["bank"]), ak, map[string]bool{}, gov, log.NewNopLogger())
+	bk.SetHooks(bank.NewMultiBankHooks())
+	module := ak.GetModuleAccount(ctx, "lockup")
+	owner := sdk.AccAddress(bytes.Repeat([]byte{1}, 20))
+	other := sdk.AccAddress(bytes.Repeat([]byte{2}, 20))
+	for _, a := range []sdk.AccAddress{owner, other} {
+		ak.SetAccount(ctx, ak.NewAccountWithAddress(ctx, a))
+	}
+	k := lockkeeper.NewKeeper(keys["lockup"], ak, bk, nil, paramsmod.NewSubspace(nil, nil, nil, nil, "lockup"))
+	k.SetHooks(lock.NewMultiLockupHooks())
+	total := sdk.Coins{}
+	var locks []lock.PeriodLock
+	add := func(id uint64, who sdk.AccAddress, d time.Duration, deadline time.Time, text string) {
+		held, err := sdk.ParseCoinsNormalized(text)
+		must(err)
+		total = total.Add(held...)
+		locks = append(locks, lock.NewPeriodLock(id, who, other.String(), d, deadline, held))
+	}
+
+	// Encode one period lock template instead of thousands of identical
+	// queue entries. Compare all remaining records after each withdrawal.
+	if batch {
+		const size = 1001
+		for id := 1; id <= size; id++ {
+			add(uint64(id), owner, time.Hour, now, "1uosmo")
+		}
+		gen := bank.DefaultGenesisState()
+		gen.Balances = []bank.Balance{{Address: module.GetAddress().String(), Coins: total}}
+		bk.InitGenesis(ctx, gen)
+		must(k.InitializeAllLocks(ctx, locks))
+		k.SetLastLockID(ctx, size)
+		template, err := locks[0].Marshal()
+		must(err)
+		before := snapshot(ctx, keys)
+		for key := range before {
+			if strings.HasPrefix(key, "lockup/02") || strings.HasPrefix(key, "lockup/04") {
+				delete(before, key)
+			}
+		}
+		lockup.EndBlocker(ctx, *k)
+		first := snapshot(ctx, keys)
+		lockup.EndBlocker(ctx.WithBlockHeight(240), *k)
+		result := struct {
+			Count                 int
+			Template              string
+			Parent, First, Second records
+		}{size, hex.EncodeToString(template), before, first, snapshot(ctx, keys)}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		must(enc.Encode(result))
+		return
+	}
+	add(5, owner, time.Hour, now, "7uatom,41uosmo")
+	add(2, owner, time.Hour, now, "12uosmo")
+	add(4, other, time.Hour, now.Add(-time.Nanosecond), "7cl/pool/1")
+	add(10, other, time.Minute, now.Add(time.Nanosecond), "3cl/pool/1,3cl/pool/2,5uosmo")
+	add(11, owner, time.Hour, now.Add(time.Minute), "1000uosmo")
+	add(13, other, time.Hour, time.Time{}, "11uosmo")
+	add(15, owner, time.Minute, now.Add(time.Hour), "33uosmo")
+	add(16, other, time.Hour, time.Time{}, "1uatom")
+	add(17, other, time.Hour, now.Add(time.Hour), "2uosmo")
+	gen := bank.DefaultGenesisState()
+	gen.Balances = []bank.Balance{{Address: module.GetAddress().String(), Coins: total}}
+	bk.InitGenesis(ctx, gen)
+	must(k.InitializeAllLocks(ctx, locks))
+	k.SetLastLockID(ctx, 17)
+	must(k.CreateSyntheticLockup(ctx.WithBlockTime(now.Add(-time.Hour)), 2, "synthetic/equal", time.Hour, true))
+	must(k.CreateSyntheticLockup(ctx.WithBlockTime(now.Add(-time.Minute)), 13, "synthetic/short", time.Minute, true))
+	must(k.CreateSyntheticLockup(ctx, 11, "synthetic/future", time.Minute, true))
+	must(k.CreateSyntheticLockup(ctx.WithBlockTime(now.Add(-time.Minute)), 17, "synthetic/short", time.Minute, true))
+	must(k.CreateSyntheticLockup(ctx, 16, "synthetic/active", time.Minute, false))
+	type outcome struct {
+		Height int64
+		Offset int64
+		Final  records
+	}
+	type fixture struct {
+		Parent records
+		Cases  []outcome
+	}
+	f := fixture{Parent: snapshot(ctx, keys)}
+	for _, tc := range [][2]int64{{119, 0}, {120, -2}, {120, -1}, {120, 0}, {120, 1}, {120, int64(time.Minute)}, {240, int64(time.Hour)}} {
+		overlay, _ := ctx.CacheContext()
+		overlay = overlay.WithBlockHeight(tc[0]).WithBlockTime(now.Add(time.Duration(tc[1])))
+		lockup.EndBlocker(overlay, *k)
+		f.Cases = append(f.Cases, outcome{tc[0], tc[1], changes(f.Parent, snapshot(overlay, keys))})
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	must(enc.Encode(f))
+}
+
+// Build a full branch and root, then insert below and above the first
+// separator. One more reduction updates an already negative leaf.
+func accumulation() {
+	keys := store.NewKVStoreKeys("lockup")
+	ctx := testutil.DefaultContextWithKeys(keys, nil, nil)
+	t := sumtree.NewTree(prefix.NewStore(ctx.KVStore(keys["lockup"]), []byte("\x20synthetic/test/")), 10)
+	for i := uint64(1); i <= 63; i++ {
+		t.Increase(sdk.Uint64ToBigEndian(i*2), sdk.NewInt64Coin("uosmo", int64(i)).Amount)
+	}
+	before := snapshot(ctx, keys)
+	for _, i := range []uint64{127, 1, 127, 3, 129} {
+		t.Decrease(sdk.Uint64ToBigEndian(i), sdk.NewInt64Coin("uosmo", 90).Amount)
+	}
+	must(json.NewEncoder(os.Stdout).Encode(struct{ Parent, Final records }{before, changes(before, snapshot(ctx, keys))}))
 }

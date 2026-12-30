@@ -241,3 +241,92 @@ fn begin_unlocking_matches_v33_keeper() -> Result<()> {
     }
     Ok(())
 }
+
+// Compare the complete net changes, including deletion of secondary
+// indexes, module balances and the supply of burned position shares.
+#[test]
+fn maturity_matches_the_v33_end_blocker() -> Result<()> {
+    use crate::replay::recorded::{Empty, Rows, records, store_delta};
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Case {
+        height: i64,
+        offset: i64,
+        #[serde(rename = "Final")]
+        expected: Rows,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Fixture {
+        parent: Rows,
+        cases: Vec<Case>,
+    }
+    let fixture: Fixture = serde_json::from_str(include_str!("maturity.json"))?;
+    assert_eq!(fixture.cases.len(), 7);
+    let parent = records(&fixture.parent)?;
+    let store = parent.overlay(&Empty);
+    for case in fixture.cases {
+        let (seconds, nanos) = cosmos_sdk_types::time::split_unix_nanos(
+            1_749_999_999_123_456_789_i128 + i128::from(case.offset),
+        );
+        let now = Time::from_unix(i64::try_from(seconds)?, nanos);
+        let writes = super::maturity::finish(&store, case.height, now)?;
+        let got = store_delta(&store, &writes, true)?;
+        assert_eq!(
+            got.len(),
+            case.expected.len(),
+            "height {} at {now:?}",
+            case.height
+        );
+        assert_eq!(got, case.expected, "height {} at {now:?}", case.height);
+    }
+    Ok(())
+}
+
+#[test]
+fn maturity_defers_only_the_excess_payout_until_the_next_pass() -> Result<()> {
+    use super::{PeriodLock, STORE, unlock};
+    use crate::replay::recorded::{Empty, Rows, records, store_delta};
+    use prost::Message;
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Batch {
+        count: u64,
+        template: String,
+        parent: Rows,
+        first: Rows,
+        second: Rows,
+    }
+    let batch: Batch = serde_json::from_str(include_str!("batch.json"))?;
+    assert_eq!(batch.count, 1_001);
+    let mut parent = records(&batch.parent)?;
+    let mut lock = PeriodLock::decode(hex::decode(&batch.template)?.as_slice())?;
+    let now = Time::from_unix(lock.end.seconds, lock.end.nanos);
+    let owner = crate::bank::address(&lock.owner)?;
+    let duration = super::duration_from_proto(lock.duration.seconds, lock.duration.nanos)?;
+    for id in 1..=batch.count {
+        lock.id = id;
+        parent.set(STORE, unlock::lock_key(id), lock.encode_to_vec());
+        for key in unlock::references(&lock, &owner, 4, u64::try_from(duration)?) {
+            parent.set(STORE, key, id.to_be_bytes().to_vec());
+        }
+    }
+    for (height, expected) in [
+        (120, &batch.first),
+        (239, &batch.first),
+        (240, &batch.second),
+    ] {
+        let delta = super::maturity::finish(&parent.overlay(&Empty), height, now)?;
+        if height == 239 {
+            assert_eq!(delta.iter().count(), 0);
+        }
+        parent.extend(delta);
+        assert_eq!(
+            store_delta(&Empty, &parent, true)?,
+            *expected,
+            "height {height}"
+        );
+    }
+    Ok(())
+}
