@@ -799,9 +799,11 @@ A direct concentrated-liquidity swap can fail after the taker fee when
 the sender cannot pay the pool or its spread rewards account. At
 79,288,470 the last swap returned code 1. Replay discarded the swap
 writes, kept the ante changes and matched the following signed app hash.
-A failure at the first taker fee debit instead returns bank code 5.
-Confirmation of a failed pool payment by a smart account remains
-unsupported.
+A failure at the first taker fee debit returns bank code 5. In an
+exact-output swap the pool payment precedes the fee. At 79,295,029
+a split route reached the fee debit with insufficient funds. Replay
+returns code 5 and discards the settled paths. Smart-account confirmation
+remains unsupported when the failed hop has partial writes.
 
 With Wasm enabled, a direct swap can use a single v33 smart-account
 extension. Replay checks the on-chain AllOf configuration, verifies the
@@ -1464,14 +1466,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,295,001. The 10,429 transactions and block handlers produced
-561,353 writes across 40,000 consecutive blocks. Each commit matched the
+reached 79,296,001. The 10,755 transactions and block handlers produced
+575,170 writes across 41,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,295,001 all 39 reopened store roots matched proofs from a
+through 79,296,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`C4A52CEB4515353800FA0D92FB3E22B1412F3266A2D0F4689C896FBE9582D982`.
+`4B7978078AD9EEEB71A8158B99D6F954364B2D36FEBC92E5D44C00A560CDE84F`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
