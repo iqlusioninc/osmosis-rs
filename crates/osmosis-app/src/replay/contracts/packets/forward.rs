@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use celestia_proto::{
     cosmos::base::v1beta1::Coin,
     ibc::{applications::transfer::v1::MsgTransfer, core::channel::v1::Packet},
@@ -27,15 +27,18 @@ const MIDDLEWARE: pfm::Middleware = pfm::Middleware::for_modules(crate::MODULES)
 
 fn route(memo: &str) -> Result<Option<pfm::ForwardMetadata>> {
     let source = memo.as_bytes();
-    let root = parse(source).map_err(anyhow::Error::msg)?;
-    let Kind::Object(members) = &root.kind else {
-        bail!("expected a transfer memo object");
-    };
-    if !members.iter().any(|(key, _)| key == "forward") {
+    // The v8 middleware first tries a generic Go map. Only an exact,
+    // non-null forward field enters the typed metadata decoder.
+    let Ok(root) = parse(source) else {
         return Ok(None);
-    }
-    ensure!(members.len() == 1, "mixed forwarding instructions");
-    let field = pfm::forward_field(&root).context("invalid forwarding metadata")?;
+    };
+    let Some(field) = pfm::forward_field(&root) else {
+        return Ok(None);
+    };
+    ensure!(
+        matches!(&root.kind, Kind::Object(members) if members.len() == 1),
+        "mixed forwarding instructions"
+    );
     let Kind::Object(fields) = &field.kind else {
         bail!("expected a forwarding object");
     };

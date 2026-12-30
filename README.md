@@ -1502,8 +1502,11 @@ proof. The block delay rounds up using the connection parameters.
 
 For an incoming voucher, replay checks
 the packet commitment against the updated Tendermint client root using
-the shared SDK proof verifier. An empty memo or plain Axelar type-2
-metadata delivers the voucher directly to the receiver. At 79,255,722 the
+the shared SDK proof verifier. Plain text and metadata without an active
+routing key, including ordinary Axelar type-2 metadata, deliver the voucher
+directly. A non-null `forward` field requests forwarding. The presence of
+a `wasm` field triggers Wasm hook validation even if its value is null.
+Replay stops on mixed instructions. At 79,255,722 the
 rate limiter saw the original recipient and the transfer credited 6,139,910,000
 units with a standard success acknowledgement. At 79,257,784 the
 incoming token name contained a transfer client ID. The ibc-go v8
