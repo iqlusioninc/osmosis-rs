@@ -839,6 +839,15 @@ rejects its minimum output, confirmation sees the earlier hops and the
 last taker fee before the pool settles. The router reports code 8 for
 the rounded output and code 7 for the minimum.
 
+On a Stableswap exact input, the keeper adds the net input before
+dividing each reserve by its scaling factor. It checks the integer
+quotients in asset order before calculating the output. It returns
+code 65 above 10^34 and code 66 below one. Read-only prices use the
+original reserves. The fixture from `scripts/record_stableswap_limit.py`
+checks pool 944 against the signed result and unchanged reserve proofs
+at height 79,300,581. The test isolates the final hop with a competing
+minimum and an unpaid fee.
+
 If a split swap misses its combined minimum output or exceeds its
 maximum input, all paths have already settled. Confirmation sees those
 pending writes before the router failure rolls them back. At 79,272,617

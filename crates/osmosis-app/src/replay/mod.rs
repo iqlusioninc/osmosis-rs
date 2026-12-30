@@ -395,10 +395,11 @@ impl Delivery {
                 // The first debit failed. Only ante writes are visible.
                 5
             } else if error.is::<swaps::BeforeGammSettlement>()
-                && error.is::<crate::pools::GammZeroOutput>()
+                && let Some(rejected) = error.downcast_ref::<crate::pools::GammRejection>()
             {
-                // GAMM checks positivity before the requested minimum.
-                8
+                // GAMM checks scaled liquidity and output positivity
+                // before the requested minimum, after the taker fee.
+                rejected.code
             } else if error.is::<swaps::BeforeGammSettlement>()
                 && error.downcast_ref() == Some(&swaps::MinimumOutput::Gamm)
             {

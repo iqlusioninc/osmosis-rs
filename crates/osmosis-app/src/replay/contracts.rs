@@ -546,7 +546,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         path: swaps::ContractInput,
         depth: usize,
     ) -> Result<Vec<u8>> {
-        use crate::pools::{self, Kind};
+        use crate::pools;
         let account = balances::address(sender)?;
         let mut route = super::fee_shares::RouteFees::default();
         path.settle(|input, leg, value, limit, last| {
@@ -566,13 +566,12 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 let mut delta = Changes::default();
                 let (prices, output, fee) = {
                     let state = self.changes.overlay(self.store);
-                    let quote = match pools::quote(
+                    let quote = match pools::swap_input(
                         &state,
                         hop.pool_id,
                         input,
                         &hop.token_out,
                         value,
-                        Kind::ExactIn,
                     ) {
                         Ok(quote) => quote,
                         Err(error) => {

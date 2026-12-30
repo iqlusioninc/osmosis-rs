@@ -18,14 +18,16 @@ pub(crate) enum NoQuote {
     NoTicks(u64),
     ZeroOutput,
     StableswapReserve,
-    ScaledLiquidity,
+    BelowMinScaled,
+    AboveMaxScaled,
 }
 impl std::fmt::Display for NoQuote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoPosition(id) => write!(f, "pool {id} has no position"),
             Self::NoTicks(id) => write!(f, "no further initialized tick in pool {id}"),
-            Self::ScaledLiquidity => f.write_str("out of range scaled amount"),
+            Self::BelowMinScaled => f.write_str("scaled amount below one"),
+            Self::AboveMaxScaled => f.write_str("scaled amount exceeds 10^34"),
             Self::StableswapReserve => f.write_str("trade exceeds Stableswap reserve"),
             Self::ZeroOutput => f.write_str("swap rounds to zero"),
         }
@@ -34,14 +36,17 @@ impl std::fmt::Display for NoQuote {
 
 impl std::error::Error for NoQuote {}
 
-/// The router charges this fee before GAMM rejects a rounded output.
+/// The router charges this fee before GAMM rejects the input swap.
 /// Preserve the underlying `NoQuote` for read-only price probes.
 #[derive(Debug)]
-pub(crate) struct GammZeroOutput(pub Int);
+pub(crate) struct GammRejection {
+    pub fee: Int,
+    pub code: u32,
+}
 
-impl std::fmt::Display for GammZeroOutput {
+impl std::fmt::Display for GammRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("GAMM exact-input output rounds to zero")
+        write!(f, "GAMM rejected exact input with code {}", self.code)
     }
 }
 
@@ -124,6 +129,45 @@ pub(crate) fn quote_with_fee(
     kind: Kind,
     fee: fees::QuoteFees,
 ) -> Result<Estimate> {
+    price(
+        store,
+        id,
+        token_in,
+        token_out,
+        amount,
+        Pricing::Estimate(kind, fee),
+    )
+}
+
+// Only SwapOutAmtGivenIn validates the prospective liquidity before
+// calculating the output. The read-only CalcOutAmtGivenIn does not.
+pub(crate) fn swap_input(
+    store: &impl OrderedStore,
+    id: u64,
+    token_in: &str,
+    token_out: &str,
+    amount: &Int,
+) -> Result<Estimate> {
+    price(store, id, token_in, token_out, amount, Pricing::SwapInput)
+}
+
+enum Pricing {
+    Estimate(Kind, fees::QuoteFees),
+    SwapInput,
+}
+
+fn price(
+    store: &impl OrderedStore,
+    id: u64,
+    token_in: &str,
+    token_out: &str,
+    amount: &Int,
+    pricing: Pricing,
+) -> Result<Estimate> {
+    let (kind, fee) = match pricing {
+        Pricing::Estimate(kind, fee) => (kind, fee),
+        Pricing::SwapInput => (Kind::ExactIn, fees::QuoteFees::Charge),
+    };
     ensure!(id != 0, "pool IDs start at one");
     ensure!(amount.is_positive(), "amount must be positive");
     let Some(pool) = gamm_record(store, id)? else {
@@ -148,6 +192,9 @@ pub(crate) fn quote_with_fee(
             kind,
             amount,
             |specified, retain| {
+                if matches!(pricing, Pricing::SwapInput) {
+                    p.validate_liquidity(Some((token_in, specified)))?;
+                }
                 stableswap::calculate(p, token_in, token_out, specified, kind, retain)
             },
         )
@@ -175,10 +222,19 @@ fn quote_gamm(
             let input = fees::exact_in(amount, rate)?;
             ensure!(input.net.is_positive(), "zero input after taker fee");
             let output = match calculate(&input.net, &retain) {
-                Err(error) if matches!(error.downcast_ref(), Some(NoQuote::ZeroOutput)) => {
-                    return Err(error.context(GammZeroOutput(input.fee)));
+                Ok(output) => output,
+                Err(error) => {
+                    let code = match error.downcast_ref() {
+                        Some(NoQuote::ZeroOutput) => 8,
+                        Some(NoQuote::AboveMaxScaled) => 65,
+                        Some(NoQuote::BelowMinScaled) => 66,
+                        _ => return Err(error),
+                    };
+                    return Err(error.context(GammRejection {
+                        fee: input.fee,
+                        code,
+                    }));
                 }
-                result => result?,
             };
             (input, output)
         }
