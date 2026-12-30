@@ -587,7 +587,7 @@ fn admit(
         // contracts and should not require their route proofs.
         #[cfg(feature = "wasm")]
         _ if vm.is_none()
-            && matches!(body.messages.as_slice(),[msg] if matches!(msg.type_url.as_str(),super::contracts::EXEC | super::swaps::EXACT_IN)) =>
+            && matches!(body.messages.as_slice(),[msg] if matches!(msg.type_url.as_str(),super::contracts::EXEC | super::swaps::EXACT_IN | super::swaps::GAMM_EXACT_IN)) =>
         {
             None
         }
@@ -813,17 +813,19 @@ mod tests {
             }
             .encode_to_vec(),
         };
-        for ids in [&[3][..], &[1, 3, 2]] {
-            let msg = swap(ids, "uosmo");
-            assert!(meter::covers(
-                &Routes,
-                &fee,
-                std::slice::from_ref(&msg),
-                true
-            )?);
-            assert!(!meter::covers(&Routes, &fee, &[msg.clone(), msg], true)?);
+        for ids in [&[3][..], &[1, 3, 2], &[2]] {
+            for url in [swaps::EXACT_IN, swaps::GAMM_EXACT_IN] {
+                let mut msg = swap(ids, "uosmo");
+                msg.type_url = url.into();
+                assert!(
+                    meter::covers(&Routes, &fee, std::slice::from_ref(&msg), true)?,
+                    "{url}"
+                );
+                assert!(!meter::covers(&Routes, &fee, &[msg.clone(), msg], true)?);
+            }
         }
-        for ids in [&[1][..], &[2, 3], &[1, 1, 3]] {
+        assert!(meter::covers(&Routes, &fee, &[swap(&[2], "ucash")], true)?);
+        for ids in [&[1][..], &[2, 3], &[2, 2], &[1, 1, 3]] {
             assert!(!meter::covers(&Routes, &fee, &[swap(ids, "uosmo")], true)?);
         }
         assert!(!meter::covers(

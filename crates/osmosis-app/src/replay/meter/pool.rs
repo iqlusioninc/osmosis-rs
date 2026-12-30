@@ -38,6 +38,7 @@ pub(super) fn supported(store: &impl Store, msg: &swaps::ExactIn) -> Result<bool
     };
     match pools::protocol_type(store, first.pool_id)? {
         3 => Ok(true),
+        2 if msg.routes.len() == 1 => Ok(true),
         0 if msg.token_in.denom == DENOM && msg.routes.len() >= 2 => {
             Ok(pools::protocol_type(store, msg.routes[1].pool_id)? == 3)
         }
@@ -76,6 +77,25 @@ impl Meter {
             return Err(PoolOutOfGas(self.0.consumed()).into());
         }
         result
+    }
+
+    pub(in crate::replay) fn fee_accrual(
+        &mut self,
+        key: &[u8],
+        prior: Option<&[u8]>,
+        next: &[u8],
+    ) -> Result<()> {
+        KV.read(key.len(), || Ok(prior), |op| self.charge(op))?;
+        self.set(key, next)
+    }
+
+    // ProtoRev runs on a separate meter. A classic signer still reads
+    // the circuit breaker from the caller's meter on the way out.
+    pub(in crate::replay) fn finish_direct_input(&mut self, store: &impl Store) -> Result<i64> {
+        self.pool_step(|m| {
+            m.read(store, "params", super::SMART_ACTIVE)?;
+            Ok(i64::try_from(m.0.consumed())?)
+        })
     }
 
     pub(in crate::replay) fn grant_read(&mut self, store: &impl Store, key: &[u8]) -> Result<()> {

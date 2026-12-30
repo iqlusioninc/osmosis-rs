@@ -270,3 +270,40 @@ fn pool_meter_charges_the_full_tick_leaf_before_advancing() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn pool_meter_bills_each_accrual_against_the_previous_value() -> Result<()> {
+    let mut meter = Meter::new(u64::MAX);
+    let key = b"\x0a|ufoo|ubar";
+    let first = b"\x0a\x019";
+    let second = b"\x0a\x0210";
+    meter.fee_accrual(key, None, first)?;
+    meter.fee_accrual(key, Some(first), second)?;
+    let reads =
+        2 * KV.read_cost_flat + KV.read_cost_per_byte * u64::try_from(2 * key.len() + first.len())?;
+    let writes = 2 * KV.write_cost_flat
+        + KV.write_cost_per_byte * u64::try_from(2 * key.len() + first.len() + second.len())?;
+    assert_eq!(meter.0.consumed(), reads + writes);
+    Ok(())
+}
+
+#[test]
+fn pool_meter_only_finishes_a_direct_input_after_the_last_read() -> Result<()> {
+    let key = crate::replay::meter::SMART_ACTIVE;
+    let mut state = Changes::default();
+    state.set("params", key.to_vec(), b"true".to_vec());
+    let post = KV.read_cost_flat + KV.read_cost_per_byte * u64::try_from(key.len() + 4)?;
+    let view = state.overlay(&Parent);
+    let mut exact = Meter::new(post);
+    assert_eq!(exact.finish_direct_input(&view)?, i64::try_from(post)?);
+    let mut short = Meter::new(post - 1);
+    let failure = short
+        .finish_direct_input(&view)
+        .err()
+        .context("expected a post-handler overrun")?;
+    assert_eq!(
+        failure.downcast_ref::<PoolOutOfGas>().map(|e| e.0),
+        Some(post)
+    );
+    Ok(())
+}

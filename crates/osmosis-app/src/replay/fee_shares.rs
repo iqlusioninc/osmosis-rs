@@ -104,16 +104,24 @@ impl Agreement {
 }
 
 #[derive(Default)]
-pub(super) struct RouteFees(BTreeMap<String, Int>);
+pub(super) struct RouteFees {
+    // SDK Coins are sorted. Agreements follow the first occurrence
+    // of each denom in the path, including a zero-fee input.
+    fees: BTreeMap<String, Int>,
+    denoms: Vec<String>,
+}
 
 impl RouteFees {
     pub(super) fn charge(&mut self, denom: &str, fee: &Int) -> Result<()> {
         validate_denom(denom)?;
         ensure!(!fee.is_negative(), "negative taker fee");
-        let charged = self.0.entry(denom.to_owned()).or_insert_with(Int::zero);
+        let charged = self.fees.entry(denom.to_owned()).or_insert_with(|| {
+            self.denoms.push(denom.to_owned());
+            Int::zero()
+        });
         *charged = charged.checked_add(fee)?;
         ensure!(
-            self.0.len() <= crate::pools::MAX_HOPS,
+            self.denoms.len() <= crate::pools::MAX_HOPS,
             "too many fee denominations"
         );
         Ok(())
@@ -123,15 +131,15 @@ impl RouteFees {
     // Use the keeper's previous composition snapshot, before EndBlock.
     fn agreements(&self, store: &impl OrderedStore) -> Result<Vec<Agreement>> {
         let mut direct = Vec::new();
-        for denom in self.0.keys() {
+        for denom in &self.denoms {
             if let Some(agreement) = Agreement::load(store, denom)? {
                 direct.push(agreement);
             }
         }
         if !direct.is_empty()
             || !self
-                .0
-                .keys()
+                .denoms
+                .iter()
                 .any(|d| d.starts_with("factory/") && d.contains("/alloyed/"))
         {
             return Ok(direct);
@@ -147,7 +155,7 @@ impl RouteFees {
             );
         }
         let mut agreements = Vec::new();
-        for denom in self.0.keys() {
+        for denom in &self.denoms {
             if let Some(shares) = by_denom.remove(denom) {
                 agreements.extend(shares);
             }
@@ -155,15 +163,28 @@ impl RouteFees {
         Ok(agreements)
     }
 
+    #[cfg(any(feature = "wasm", test))]
     pub(super) fn accrue(
-        mut self,
+        self,
         store: &impl OrderedStore,
         changes: &mut Changes,
         output: &str,
     ) -> Result<()> {
+        self.accrue_observed(store, changes, output, |_, _, _| Ok(()))
+    }
+
+    pub(super) fn accrue_observed(
+        mut self,
+        store: &impl OrderedStore,
+        changes: &mut Changes,
+        output: &str,
+        mut observe: impl FnMut(&[u8], Option<&[u8]>, &[u8]) -> Result<()>,
+    ) -> Result<()> {
         // The last token participates even if no fee is paid in it.
         validate_denom(output)?;
-        self.0.entry(output.to_owned()).or_insert_with(Int::zero);
+        if !self.fees.contains_key(output) {
+            self.denoms.push(output.to_owned());
+        }
         let state = changes.overlay(store);
         let mut total = LegacyDec::zero();
         let mut shares = Vec::new();
@@ -177,14 +198,15 @@ impl RouteFees {
             shares.push((agreement.denom, fraction));
         }
         let mut writes = Changes::default();
-        for (token, fee) in self.0 {
+        for (token, fee) in self.fees {
             if fee.is_zero() {
                 continue;
             }
             for (denom, fraction) in &shares {
                 let key = format!("\x0a|{denom}|{token}").into_bytes();
-                let prior = if let Some(raw) = writes.get(&state, STORE, &key)? {
-                    let old: IntProto = decode(&raw)?;
+                let previous = writes.get(&state, STORE, &key)?;
+                let prior = if let Some(raw) = previous.as_deref() {
+                    let old: IntProto = decode(raw)?;
                     amount(old.int.as_bytes())?
                 } else {
                     Int::zero()
@@ -195,7 +217,9 @@ impl RouteFees {
                 let record = IntProto {
                     int: prior.checked_add(&delta)?.to_string(),
                 };
-                writes.set(STORE, key, record.encode_to_vec());
+                let value = record.encode_to_vec();
+                observe(&key, previous.as_deref(), &value)?;
+                writes.set(STORE, key, value);
             }
         }
         changes.extend(writes);

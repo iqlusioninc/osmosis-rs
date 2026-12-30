@@ -140,6 +140,10 @@ fn register(state: &mut Pools, id: u64, shares: Vec<Agreement>) -> String {
     denom
 }
 
+fn accrual(n: u64) -> Vec<u8> {
+    IntProto { int: n.to_string() }.encode_to_vec()
+}
+
 #[test]
 fn direct_route_agreements_take_priority_and_group_fees_before_rounding() -> Result<()> {
     let mut state = Pools::default();
@@ -153,7 +157,6 @@ fn direct_route_agreements_take_priority_and_group_fees_before_rounding() -> Res
     route.charge(&token, &Int::from_u64(3))?;
     let mut changes = Changes::default();
     let first = format!("\x0a|uout|{token}").into_bytes();
-    let accrual = |n: u64| IntProto { int: n.to_string() }.encode_to_vec();
     changes.set(STORE, first.clone(), accrual(7));
     route.accrue(&state, &mut changes, "uout")?;
     assert_eq!(changes.iter().count(), 2);
@@ -188,5 +191,37 @@ fn repeated_base_assets_round_separately_and_excess_shares_do_not_write() -> Res
         .context("accepted excess fee shares")?;
     assert!(err.to_string().contains("exceed 100 percent"));
     assert_eq!(changes.get(&state, STORE, key)?, Some(expected));
+    Ok(())
+}
+
+#[test]
+fn fee_share_reads_follow_the_route_even_when_fees_are_sorted() -> Result<()> {
+    let mut state = Pools::default();
+    for denom in ["uzzz", "uaaa"] {
+        state.0.insert(
+            format!("\x0b|{denom}").into_bytes(),
+            share(denom, 25).encode_to_vec(),
+        );
+    }
+    let mut route = RouteFees::default();
+    route.charge("uzzz", &Int::from_u64(5))?;
+    route.charge("uaaa", &Int::from_u64(4))?;
+    route.charge("uzzz", &Int::from_u64(3))?;
+    let mut writes = Changes::default();
+    writes.set(STORE, b"\x0a|uaaa|uzzz".to_vec(), accrual(7));
+    let mut seen = Vec::new();
+    route.accrue_observed(&state, &mut writes, "uaaa", |key, prior, next| {
+        seen.push((key.to_vec(), prior.map(<[u8]>::to_vec), next.to_vec()));
+        Ok(())
+    })?;
+    assert_eq!(
+        seen,
+        vec![
+            (b"\x0a|uzzz|uaaa".to_vec(), None, accrual(1)),
+            (b"\x0a|uaaa|uaaa".to_vec(), None, accrual(1)),
+            (b"\x0a|uzzz|uzzz".to_vec(), None, accrual(2)),
+            (b"\x0a|uaaa|uzzz".to_vec(), Some(accrual(7)), accrual(9)),
+        ]
+    );
     Ok(())
 }

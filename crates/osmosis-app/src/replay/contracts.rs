@@ -573,9 +573,25 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 &mut delta,
                 self.header.time,
                 self.touched,
-                |input, hop, quote, prices, step| {
-                    self.events
-                        .native(&step.overlay(&state), sender, input, hop, quote, prices)
+                |event| {
+                    if let swaps::Observation::Hop {
+                        input,
+                        hop,
+                        quote,
+                        prices,
+                        step,
+                    } = event
+                    {
+                        self.events.native(
+                            &step.overlay(&state),
+                            sender,
+                            input,
+                            hop,
+                            quote,
+                            prices,
+                        )?;
+                    }
+                    Ok(())
                 },
             )?
         };
@@ -672,20 +688,14 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                                 )?;
                                 Ok(true)
                             }
-                            (pools::Estimate::Concentrated(result), _) => {
-                                let priced = m.concentrated_input(
-                                    &state,
-                                    &delta,
-                                    &payment,
-                                    result,
-                                    &mut transient,
-                                )?;
-                                if priced && quote.output() >= limit {
-                                    m.concentrated_finish(&state, &delta, &payment)
-                                } else {
-                                    Ok(false)
-                                }
-                            }
+                            (pools::Estimate::Concentrated(result), _) => m.concentrated_step(
+                                &state,
+                                &delta,
+                                &payment,
+                                result,
+                                &mut transient,
+                                limit,
+                            ),
                             _ => Ok(false),
                         })?;
                         if !complete {

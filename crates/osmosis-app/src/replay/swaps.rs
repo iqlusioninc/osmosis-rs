@@ -482,6 +482,28 @@ impl ContractInput {
     }
 }
 
+#[cfg_attr(
+    not(feature = "wasm"),
+    allow(
+        dead_code,
+        reason = "only contract events and transaction gas need the intermediate values"
+    )
+)]
+pub(super) enum Observation<'a> {
+    Hop {
+        input: &'a str,
+        hop: &'a Hop,
+        quote: &'a Estimate,
+        prices: &'a Prices,
+        step: &'a Changes,
+    },
+    Accrual {
+        key: &'a [u8],
+        prior: Option<&'a [u8]>,
+        value: &'a [u8],
+    },
+}
+
 impl Trade {
     pub(super) fn decode(signer: &str, url: &str, bytes: &[u8]) -> Result<Self> {
         Self::authorize(url, bytes, |sender, _| {
@@ -595,6 +617,66 @@ impl Trade {
         }))
     }
 
+    // Native exact input has no contract callback. Observe the same
+    // settlement used by unmetered callers, including intermediate writes.
+    #[cfg(feature = "wasm")]
+    pub(super) fn settle_metered_input(
+        &self,
+        store: &impl OrderedStore,
+        changes: &mut Changes,
+        time: ctypes::Time,
+        touched: &mut Activity,
+        meter: &mut super::meter::Meter,
+    ) -> Result<(Vec<u8>, Option<i64>)> {
+        use super::meter::pool::{Input, TransientRoute};
+
+        if self.split
+            || self.kind != Kind::ExactIn
+            || !matches!(self.trade.paths.as_slice(), [path] if path.pools.len() == 1)
+        {
+            return Ok((self.settle(store, changes, time, touched)?, None));
+        }
+        let minimum = amount(&self.trade.limit)?;
+        let mut complete = false;
+        let response = self.settle_observed(store, changes, time, touched, |event| {
+            match event {
+                Observation::Hop {
+                    input,
+                    hop,
+                    quote: Estimate::Concentrated(result),
+                    step,
+                    ..
+                } => {
+                    let payment = Input {
+                        sender: &self.address,
+                        denom: input,
+                        hop,
+                        quote: &result.input,
+                    };
+                    complete = meter.pool_step(|m| {
+                        m.concentrated_step(
+                            store,
+                            step,
+                            &payment,
+                            result,
+                            &mut TransientRoute::default(),
+                            &minimum,
+                        )
+                    })?;
+                }
+                Observation::Accrual { key, prior, value } if complete => {
+                    meter.pool_step(|m| m.fee_accrual(key, prior, value))?;
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        let gas = complete
+            .then(|| meter.finish_direct_input(store))
+            .transpose()?;
+        Ok((response, gas))
+    }
+
     pub(super) fn settle(
         &self,
         store: &impl OrderedStore,
@@ -602,18 +684,18 @@ impl Trade {
         time: ctypes::Time,
         touched: &mut Activity,
     ) -> Result<Vec<u8>> {
-        self.settle_observed(store, changes, time, touched, |_, _, _, _, _| Ok(()))
+        self.settle_observed(store, changes, time, touched, |_| Ok(()))
     }
 
-    // Contract replies need bank and swap events in the order the router
-    // applied them. Ordinary SDK transactions only consume the state writes.
+    // Report the actual step and each accumulator change before merging
+    // the writes. Later changes to the same key must not hide these costs.
     pub(super) fn settle_observed(
         &self,
         store: &impl OrderedStore,
         changes: &mut Changes,
         time: ctypes::Time,
         touched: &mut Activity,
-        mut observe: impl FnMut(&str, &Hop, &Estimate, &Prices, &Changes) -> Result<()>,
+        mut observe: impl FnMut(Observation<'_>) -> Result<()>,
     ) -> Result<Vec<u8>> {
         let trade = &self.trade;
         let kind = self.kind;
@@ -701,7 +783,13 @@ impl Trade {
                 )
                 .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
                 fees.charge(input, &quote.input().fee)?;
-                observe(input, hop, &quote, &prices, &step)?;
+                observe(Observation::Hop {
+                    input,
+                    hop,
+                    quote: &quote,
+                    prices: &prices,
+                    step: &step,
+                })?;
                 activity.record(input, hop, prices);
                 changes.extend(step);
                 input = &hop.token_out;
@@ -709,7 +797,9 @@ impl Trade {
             if let Some(limit) = &maximum {
                 MaximumInput::Router.check(&specified, limit)?;
             }
-            fees.accrue(store, changes, input)?;
+            fees.accrue_observed(store, changes, input, |key, prior, value| {
+                observe(Observation::Accrual { key, prior, value })
+            })?;
             total = total.checked_add(&specified)?;
         }
         trade.check_limit(kind, &total, minimum)?;
