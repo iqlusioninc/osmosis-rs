@@ -748,3 +748,102 @@ fn direct_funds_reach_only_a_registered_pool_contract() -> Result<()> {
     assert_eq!(rejected.iter().count(), 0);
     Ok(())
 }
+
+#[test]
+fn orderbook_liquidity_requires_matching_sudo_and_query_rejections() -> Result<()> {
+    use crate::replay::{Any, Delivery};
+
+    const EMPTY_BOOK: &str = "Orderbook ran out of liquidity during market order";
+    let dir = tempfile::tempdir()?;
+    let mut state = pool(dir.path())?;
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 1,
+        time: ctypes::Time::from_unix(1_798_380_000, 0),
+        ..Default::default()
+    };
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let owner = balances::address(TRADER)?;
+    let tx = tx::Authenticated {
+        sender: TRADER.to_owned(),
+        address: owner,
+        messages: vec![Any {
+            type_url: EXEC.to_owned(),
+            value: vec![],
+        }],
+        gas_wanted: 1_828_500,
+    };
+    let prefix = cosmos_sdk_store::wasmd::storage_prefix(&balances::address(ADAPTER)?);
+    let token = json!({"denom":"ucash","amount":"7"});
+    let spread = "0.012300000000000000";
+    let key = |request| -> Result<Vec<u8>> {
+        Ok([prefix.as_slice(), &serde_json::to_vec(&request)?].concat())
+    };
+    let sudo = key(json!({"swap_exact_amount_in":{
+        "sender":TRADER,"token_in":token,"token_out_denom":"uout",
+        "token_out_min_amount":"4","swap_fee":spread,
+    }}))?;
+    let query = |name: &str| {
+        key(json!({(name):{
+            "token_in":token,"token_out_denom":"uout","swap_fee":spread,
+        }}))
+    };
+    let reject = |msg: &str| serde_json::to_vec(&json!({"error":msg}));
+    for (version, execution, quote, recognized) in [
+        ("2.0.0", EMPTY_BOOK, Some(EMPTY_BOOK), true),
+        ("2.0.0", "another error", Some(EMPTY_BOOK), false),
+        ("2.0.0", EMPTY_BOOK, Some("another error"), false),
+        ("2.0.0", "", Some(""), false),
+        ("2.0.0", EMPTY_BOOK, None, false),
+        ("1.0.0", EMPTY_BOOK, Some(EMPTY_BOOK), false),
+    ] {
+        state.set(
+            "wasm",
+            [prefix.as_slice(), b"contract_info"].concat(),
+            serde_json::to_vec(
+                &json!({"version":version,"contract":"crates.io:sumtree-orderbook"}),
+            )?,
+        );
+        state.set("wasm", sudo.clone(), reject(execution)?);
+        for method in ["calc_out_amount_given_in", "calc_out_amt_given_in"] {
+            if let Some(reason) = quote {
+                state.set("wasm", query(method)?, reject(reason)?);
+            } else {
+                state.remove("wasm", query(method)?);
+            }
+        }
+        let store = state.overlay(&Empty);
+        let mut writes = Changes::default();
+        let mut activity = swaps::Activity::default();
+        let mut dispatch = Dispatch::new(&store, &mut writes, &mut vm, 0, &header, &mut activity);
+        let hop = Hop {
+            pool_id: 9,
+            token_out: "uout".into(),
+        };
+        let input = Coin {
+            denom: "ucash".into(),
+            amount: b"8".to_vec(),
+        };
+        let error = dispatch
+            .swap_input(TRADER, &hop, input, &Int::from_u64(4), 0)
+            .err()
+            .context("expected a rejected order")?;
+        assert_eq!(writes.iter().count(), 0);
+        assert!(!error.is::<swaps::MinimumOutput>());
+        let result = Delivery::failed_execution(&tx, error.context("authorized swap"));
+        if recognized {
+            let failed = result?;
+            assert_eq!(
+                failed.receipt.code,
+                cosmos_sdk_wasmd::errors::EXECUTE_FAILED
+            );
+            assert_eq!(failed.receipt.gas_wanted, tx.gas_wanted);
+            assert!(failed.receipt.data.is_empty());
+            assert!(failed.changes.iter().next().is_none());
+            assert!(failed.failed_cache.is_none());
+        } else {
+            assert!(result.is_err(), "{version}: {execution:?} {quote:?}");
+        }
+    }
+    Ok(())
+}

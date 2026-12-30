@@ -425,6 +425,10 @@ impl Delivery {
     }
 
     fn failed_swap(tx: &tx::Authenticated, error: anyhow::Error) -> Result<Self> {
+        #[cfg(feature = "wasm")]
+        if error.is::<swaps::OrderbookLiquidity>() {
+            return Ok(Self::failed(tx, cosmos_sdk_wasmd::errors::EXECUTE_FAILED));
+        }
         if tx.messages.len() == 1 && error.is::<swaps::ExhaustedTicks>() {
             return Ok(Self::failed(tx, 1));
         }

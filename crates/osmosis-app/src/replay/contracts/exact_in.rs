@@ -10,9 +10,12 @@ use serde_json::json;
 
 use super::{Coin, Dispatch, MAX_DEPTH, amount, balances, fees, funds, swaps};
 
+const SUMTREE_V2_QUERY: &str = "calc_out_amount_given_in";
+const LIQUIDITY_ERROR: &str = "Orderbook ran out of liquidity during market order";
+
 // The Sumtree v2 contract spells out "amount" in its query enum.
 // Choose the ABI from the same pre-swap store as the quote, before
-// executing the query. A query or VM error still stops replay.
+// executing the query. A host or VM error always stops replay.
 fn quote_method(store: &impl Store, address: &[u8]) -> Result<&'static str> {
     #[derive(serde::Deserialize)]
     struct Version<'a> {
@@ -27,7 +30,7 @@ fn quote_method(store: &impl Store, address: &[u8]) -> Result<&'static str> {
             version: "2.0.0",
         }) = serde_json::from_slice(&info)
     {
-        return Ok("calc_out_amount_given_in");
+        return Ok(SUMTREE_V2_QUERY);
     }
     Ok("calc_out_amt_given_in")
 }
@@ -126,9 +129,23 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                             "swap_fee":spread.to_string()
                         }
                     }))?;
-                    let reply = self
-                        .vm
-                        .query(&state, Some(self.index), &pool.address, &query)?;
+                    let reply =
+                        match self
+                            .vm
+                            .query_result(&state, self.index, &pool.address, &query)?
+                        {
+                            ContractResult::Ok(data) => data,
+                            // This failure has no amount to compare to the signed
+                            // minimum. Confirm it on the state before payment.
+                            ContractResult::Err(reason)
+                                if method == SUMTREE_V2_QUERY
+                                    && error == LIQUIDITY_ERROR
+                                    && reason == error =>
+                            {
+                                bail!(swaps::OrderbookLiquidity);
+                            }
+                            ContractResult::Err(reason) => bail!("contract query failed: {reason}"),
+                        };
                     let quote = quoted_output(&reply, output)?;
                     ensure!(&quote >= minimum, swaps::MinimumOutput::Contract);
                     bail!("contract swap failed: {error}");
