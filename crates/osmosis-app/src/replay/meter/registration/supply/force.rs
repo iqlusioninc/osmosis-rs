@@ -3,8 +3,9 @@
 
 use anyhow::{Result, ensure};
 use cosmos_sdk_store::auth;
-use cosmos_sdk_types::tokenfactory::supply::Keeper as _;
+use cosmos_sdk_types::tokenfactory::{force, supply};
 use ctypes::Header;
+use osmosis_state::TOKEN_FACTORY_VERSION;
 use osmosis_state::{Changes, Store};
 use prost::Message;
 
@@ -32,23 +33,71 @@ fn basic_address(text: &str) -> Result<Vec<u8>> {
 }
 
 impl ForceTransfer {
-    pub(super) fn check_signer(&self, signer: &[u8]) -> Result<()> {
+    pub(in crate::replay) fn addresses(&self) -> force::Message<'_> {
+        force::Message {
+            sender: &self.sender,
+            from: &self.from,
+            to: &self.to,
+        }
+    }
+
+    pub(in crate::replay) fn check_signer(&self, signer: &[u8]) -> Result<()> {
         ensure!(
             basic_address(&self.sender)? == signer,
             "factory signer mismatch"
         );
         Ok(())
     }
+
+    pub(in crate::replay) fn validate(&self) -> Result<()> {
+        self.addresses()
+            .validate_addresses(TOKEN_FACTORY_VERSION, |address| {
+                basic_address(address).map(drop)
+            })
+            .map_err(|error| error.source)?;
+        crate::fees::validate_denom(&self.amount.denom)?;
+        amount(&self.amount.amount)?;
+        Ok(())
+    }
+
+    pub(in crate::replay) fn run(
+        &self,
+        store: &impl Store,
+        header: &Header,
+        writes: &mut Changes,
+        meter: Option<&mut Meter>,
+    ) -> Result<Outcome> {
+        let mut keeper = Factory::new(
+            store,
+            header,
+            &self.amount.denom,
+            amount(&self.amount.amount)?,
+            meter,
+        );
+        let result = self
+            .addresses()
+            .execute(
+                TOKEN_FACTORY_VERSION,
+                true,
+                send::force_modules(),
+                &mut keeper,
+            )
+            .map_err(|failure| match failure {
+                force::Error::Keeper(error) => error,
+                // v33 returns unregistered gRPC errors for module endpoints.
+                force::Error::ModuleSender
+                | force::Error::ModuleRecipient
+                | force::Error::MissingModule(_) => Error::Rejected(1),
+                force::Error::Blocked | force::Error::Capability => {
+                    Error::Replay(anyhow::anyhow!("unexpected v33 force transfer policy"))
+                }
+            });
+        keeper.finish(result, writes)
+    }
 }
 
 pub(in crate::replay) fn validate(message: &Any) -> Result<()> {
-    let msg: ForceTransfer = decode(&message.value)?;
-    basic_address(&msg.sender)?;
-    basic_address(&msg.from)?;
-    basic_address(&msg.to)?;
-    crate::fees::validate_denom(&msg.amount.denom)?;
-    amount(&msg.amount.amount)?;
-    Ok(())
+    decode::<ForceTransfer>(&message.value)?.validate()
 }
 
 pub(in crate::replay) fn apply(
@@ -61,38 +110,43 @@ pub(in crate::replay) fn apply(
 ) -> Result<Outcome> {
     let msg: ForceTransfer = decode(&message.value)?;
     msg.check_signer(&tx.address)?;
-    let mut keeper = Factory::new(
-        store,
-        header,
-        &msg.amount.denom,
-        amount(&msg.amount.amount)?,
-        meter,
-    );
-    let result = keeper.force_transfer(&msg);
-    keeper.finish(result, writes)
+    msg.run(store, header, writes, meter)
 }
 
-impl<S: Store> Factory<'_, S> {
-    fn force_transfer(&mut self, msg: &ForceTransfer) -> Checked<()> {
-        self.check_admin(&msg.sender)?;
-        self.check_denom()?;
-        let from = address(&msg.from)?;
-        let to = address(&msg.to)?;
-        for &(name, permissions) in send::modules_by_name() {
-            let owner = self.force_module(name, permissions)?;
-            if owner.as_slice() == from || owner.as_slice() == to {
-                // v33 returns an unregistered gRPC Internal error.
-                return Err(Error::Rejected(1));
-            }
-        }
-        self.pay(&from, &to)
+impl<S: Store> force::Keeper for Factory<'_, S> {
+    type Address = Vec<u8>;
+    type ModuleAddress = [u8; 20];
+    type Error = Error;
+
+    fn check_admin(&mut self, sender: &str) -> Checked<()> {
+        supply::Keeper::check_admin(self, sender)
     }
 
-    fn force_module(&mut self, name: &str, permissions: &[&str]) -> Result<[u8; 20]> {
+    fn check_denom(&mut self) -> Checked<()> {
+        supply::Keeper::check_denom(self)
+    }
+
+    fn account(&mut self, text: &str) -> Checked<Self::Address> {
+        address(text)
+    }
+
+    fn blocked(&mut self, to: &Self::Address) -> bool {
+        send::blocked(to)
+    }
+
+    fn send(&mut self, from: &Self::Address, to: &Self::Address) -> Checked<()> {
+        self.pay(from, to)
+    }
+
+    fn module(
+        &mut self,
+        name: &'static str,
+        permissions: &[&str],
+    ) -> Checked<Option<Self::ModuleAddress>> {
         let owner = balances::module(name);
         if let Some(raw) = self.get("acc", &auth::account_key(&owner))? {
             module_record(&raw, name, &owner)?;
-            return Ok(owner);
+            return Ok(Some(owner));
         }
 
         // The SDK creates a configured module account on its first read.
@@ -105,6 +159,6 @@ impl<S: Store> Factory<'_, S> {
             meter.allocate_account(&before, &created.overlay(&before), &owner)?;
         }
         self.writes.extend(created);
-        Ok(owner)
+        Ok(Some(owner))
     }
 }

@@ -212,6 +212,27 @@ impl Events {
         }
     }
 
+    pub(super) fn factory_force(
+        &mut self,
+        fields: cosmos_sdk_types::tokenfactory::force::Message<'_>,
+        coin: &crate::codec::Coin,
+    ) -> Result<()> {
+        use cosmos_sdk_types::{address::bech32::Codec, tokenfactory::force::Message};
+
+        if !self.active {
+            return Ok(());
+        }
+        let codec = Codec::Sdk("osmo");
+        let source = codec.encode(&codec.decode(fields.from.as_bytes())?)?;
+        let recipient = codec.encode(&codec.decode(fields.to.as_bytes())?)?;
+        let value = crate::codec::amount(&coin.amount)?;
+        let amount = format!("{value}{}", coin.denom);
+        let moved = if value.is_zero() { "" } else { &amount };
+        self.transfer(&source, &recipient, moved)?;
+        // ChildEvents applies wasmd's stable sort when preparing the reply.
+        self.push(Message::EVENT_TYPE, fields.attributes(&amount))
+    }
+
     pub(super) fn factory_burn(&mut self, from: &str, amount: &str) -> Result<()> {
         self.burn_coins(from, cosmos_sdk_store::tokenfactory::STORE, amount)?;
         self.push("tf_burn", [("amount", amount), ("burn_from_address", from)])

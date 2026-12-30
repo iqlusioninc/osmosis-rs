@@ -1401,7 +1401,7 @@ and live contract code ID. The next hop uses the actual output credit.
 On a single route the final hop takes the caller’s minimum. Split routes
 check the sum after the last path settles.
 
-Token factory operations select the shared Osmosis v33 keeper. It checks
+Token factory mints and burns select the shared Osmosis v33 keeper. It checks
 the source address text before decoding the bank address for a burn.
 Both operations exclude every registered module, including the ordinary
 bank receiver `protorev`. Pricing runs the same transfer in a private
@@ -1417,6 +1417,13 @@ querying delegations. The resulting supply is 4,101,045,365 units.
 Ordinary transfers require a base account.
 An isolated two-hop test checks the adapter’s
 Balancer trade through pools 1339 and 2477 at height 79,255,111.
+
+A Wasm contract can dispatch `MsgForceTransfer` through an `Any` or
+`Stargate` SDK envelope when the contract is the denomination's current
+administrator. This uses the native force-transfer keeper, including its
+ordered module account reads. A successful SDK reply contains an empty
+`MsgForceTransferResponse`. Replay stops on a gas-capped child or on an
+error the contract could handle with a reply.
 
 Outgoing ICS-20 transfers resolve the local bank denomination and the
 packet path separately. If the path starts with the sending port and
@@ -1662,14 +1669,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,306,001. The 13,632 transactions and block handlers produced
-705,008 writes across 51,000 consecutive blocks. Each commit matched the
+reached 79,307,001. The 13,802 transactions and block handlers produced
+715,017 writes across 52,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,306,001 all 39 reopened store roots matched proofs from a
+through 79,307,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`C9E4CC1FC31F333F9636A44E2EE1DFE22D4EA443B5D593361F914C3BE27261E3`.
+`D4B456FEAAA3A809A40FDBFBC07FB524D35DC8074A66E3CCC255623F743B3F29`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

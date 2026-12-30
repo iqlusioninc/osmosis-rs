@@ -1,24 +1,24 @@
-//! Token factory mints and burns from Wasm contracts. The sender is the
-//! executing contract. The currently stored admin can differ from the
-//! creator in the denomination.
+//! Token factory SDK messages from Wasm contracts. The executing
+//! contract signs the message. The current administrator can differ
+//! from the creator named in the denomination.
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::bank::v1beta1::Metadata;
 use cosmos_sdk_store::{auth, bank, tokenfactory as keys};
-use osmosis_state::{Changes, Store};
+use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 
 use super::super::{Any, amount, balances, decode, read, tx};
 use crate::fees;
 use crate::replay::{
-    meter::Meter,
-    registration::supply::{SupplyChange, verify_module},
-    send,
+    meter::{Meter, registration::Outcome},
+    registration::supply::{SupplyChange, force::ForceTransfer, verify_module},
+    restrictions, send,
 };
 pub(super) use cosmos_sdk_types::tokenfactory::supply::Action;
 use cosmos_sdk_types::tokenfactory::supply::{self, BurnCheck};
 
-pub(super) use crate::replay::registration::supply::{BURN, MINT};
+pub(super) use crate::replay::registration::supply::{BURN, MINT, force::FORCE};
 
 #[derive(Clone, Message)]
 struct Authority {
@@ -253,6 +253,48 @@ impl<S: Store> supply::Keeper for Factory<'_, S> {
         }
         self.changes.extend(burned);
         Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct ForceTransferRejected(pub(super) u32);
+
+impl std::fmt::Display for ForceTransferRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "force transfer rejected with code {}", self.0)
+    }
+}
+
+impl std::error::Error for ForceTransferRejected {}
+
+impl<S: OrderedStore> super::Dispatch<'_, '_, S> {
+    pub(super) fn force_transfer(&mut self, sender: &str, bytes: &[u8]) -> Result<Vec<u8>> {
+        ensure!(
+            bytes.len() <= 512 * 1024,
+            "force transfer exceeds the Wasm SDK message limit"
+        );
+        let message: ForceTransfer = decode(bytes)?;
+        message.validate()?;
+        let signer = balances::address(sender)?;
+        message.check_signer(&signer)?;
+        restrictions::check_signer(self.header, &signer)?;
+
+        let before = self.changes.overlay(self.store);
+        let mut changes = Changes::default();
+        let result = match &mut self.pool_meter {
+            Some(meter) => meter
+                .pool_step(|child| message.run(&before, self.header, &mut changes, Some(child)))?,
+            None => message.run(&before, self.header, &mut changes, None)?,
+        };
+        match result {
+            Outcome::Applied(data) => {
+                self.events
+                    .factory_force(message.addresses(), &message.amount)?;
+                self.changes.extend(changes);
+                Ok(data)
+            }
+            Outcome::Rejected(code) => Err(ForceTransferRejected(code).into()),
+        }
     }
 }
 
