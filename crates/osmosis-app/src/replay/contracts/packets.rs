@@ -19,7 +19,7 @@ use cosmos_sdk_store::wasmd;
 use cosmwasm_std::{Binary, Coin, ContractResult, Response};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::json;
 
 use super::Dispatch;
@@ -39,19 +39,6 @@ struct Transfer {
     receiver: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     memo: String,
-}
-
-// A direct packet must have no routing instruction. Accept the Axelar
-// metadata envelope found on channel-208, but never ignore an unknown
-// top-level key such as a forwarding or a second hook instruction.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Axelar {
-    source_chain: String,
-    source_address: String,
-    payload: String,
-    #[serde(rename = "type")]
-    kind: u8,
 }
 
 struct Call {
@@ -140,16 +127,20 @@ impl Transfer {
         if self.memo.is_empty() {
             return Ok(None);
         }
-        if let Ok(meta) = serde_json::from_str::<Axelar>(&self.memo) {
-            ensure!(
-                meta.kind == 2
-                    && !meta.source_chain.is_empty()
-                    && !meta.source_address.is_empty()
-                    && !meta.payload.is_empty(),
-                "unsupported Axelar memo"
-            );
+        // The hooks keeper looks for the exact Wasm key in a Go map.
+        // Ordinary text and unrelated metadata pass through unchanged.
+        // A present null Wasm value is still a routed packet.
+        let Ok(root) = cosmos_sdk_json::decode::parse(self.memo.as_bytes()) else {
+            return Ok(None);
+        };
+        ensure!(
+            cosmos_sdk_ibc::forward::forward_field(&root).is_none(),
+            "forwarding instruction in direct transfer"
+        );
+        if root.map_field("wasm").is_none() {
             return Ok(None);
         }
+        drop(root);
         let call = wasm_call(&self.memo)?;
         ensure!(
             self.receiver == call.contract,

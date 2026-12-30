@@ -10,6 +10,7 @@ use celestia_proto::cosmos::tx::v1beta1::{TxBody, TxRaw};
 use celestia_proto::ibc::core::channel::v1::{MsgAcknowledgement, MsgRecvPacket};
 use ctypes::{Header, Time};
 use osmosis_state::Neighbors;
+use serde::Deserialize;
 use serde_json::Value;
 
 type Entries = Vec<(String, String, Option<String>)>;
@@ -394,7 +395,11 @@ fn wasm_hook_message_uses_go_numbers_and_original_packet_data() -> Result<()> {
     assert_eq!(transfer.memo, memo);
     transfer.receiver = dest.into();
     transfer.memo = memo.replace("2,", "1e400,");
-    assert!(transfer.prepare("channel-0").is_err());
+    // The number cannot be marshaled as a Wasm call. Even though the
+    // duplicate key replaces it, decoding the generic Go map fails first,
+    // so ValidateAndParseMemo delegates to the transfer application.
+    assert!(wasm_call(&transfer.memo).is_err());
+    assert!(transfer.prepare("channel-0")?.is_none());
     assert_eq!(transfer.receiver, dest);
     Ok(())
 }
@@ -990,5 +995,47 @@ fn receive_and_undo_limiter_use_the_go_packet_bytes() -> Result<()> {
         String::from_utf8(Limit::UndoSend.message(&packet, &data)?)?,
         expected.replace("recv_packet", "undo_send")
     );
+    Ok(())
+}
+
+#[test]
+fn unrouted_memos_preserve_the_receiver_and_packet_text() -> Result<()> {
+    use super::forward::Decision;
+    let receiver = "osmo199mfgsh9aw3jcq7gx223elu7p0fdsd5qcqeygm";
+    let packet = Packet {
+        destination_channel: "channel-2".into(),
+        ..Packet::default()
+    };
+    for memo in [
+        "invoice paid",
+        "  ",
+        "{",
+        "null",
+        "42",
+        r#"["wasm","forward"]"#,
+        r#"{"note":"shipment","nested":{"forward":{},"wasm":{}}}"#,
+        r#"{"Forward":"other","Wasm":{}}"#,
+        r#"{"forward":null}"#,
+        r#"{"forward":{},"forward":null}"#,
+        r#"{"wasm":{},"ignored":1e400}"#,
+    ] {
+        let mut data = Transfer {
+            sender: "remote".into(),
+            receiver: receiver.into(),
+            amount: "5".into(),
+            denom: "utest".into(),
+            memo: memo.into(),
+        };
+        assert!(
+            matches!(Decision::parse(&packet, &data)?, Decision::Deliver),
+            "{memo}"
+        );
+        assert!(
+            data.prepare(&packet.destination_channel)?.is_none(),
+            "{memo}"
+        );
+        assert_eq!(data.receiver, receiver);
+        assert_eq!(data.memo, memo);
+    }
     Ok(())
 }
