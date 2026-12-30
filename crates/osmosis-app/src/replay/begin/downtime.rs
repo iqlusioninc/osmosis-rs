@@ -1,14 +1,12 @@
 //! Osmosis v33 x/downtime-detector BeginBlock.
 
-use anyhow::{Context as _, Result, ensure};
-use cosmos_sdk_types::time::{parse_time_bytes, unix_nanos};
+use anyhow::{Result, ensure};
+use cosmos_sdk_types::time::unix_nanos;
 use ctypes::Time;
 use osmosis_state::{Changes, Store};
 
-use super::{read, timestamp};
-
-const STORE: &str = "downtimedetector";
-const LAST: &[u8] = b"last_block_timestamp";
+use super::timestamp;
+use crate::clock::{LAST, STORE, last_block_time};
 
 // DowntimeToDuration in v33 x/downtime-detector/types/constants.go.
 // Enum names are part of the store key. The Go keeper stops on the
@@ -42,8 +40,7 @@ const INTERVALS: &[(i64, &str)] = &[
 ];
 
 pub(super) fn record(store: &impl Store, now: Time, changes: &mut Changes) -> Result<String> {
-    let previous = read(store, STORE, LAST)?;
-    let (seconds, nanos) = parse_time_bytes(&previous).context("invalid previous block time")?;
+    let (seconds, nanos) = last_block_time(store)?;
     let current = timestamp(now)?;
     let elapsed = now.unix_nanos() - unix_nanos(seconds, nanos);
     ensure!(elapsed > 0, "nonincreasing block time");
@@ -61,6 +58,8 @@ pub(super) fn record(store: &impl Store, now: Time, changes: &mut Changes) -> Re
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context as _;
+    use cosmos_sdk_types::time::parse_time_bytes;
     use std::collections::BTreeSet;
 
     use super::*;

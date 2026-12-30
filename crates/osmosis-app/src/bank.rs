@@ -38,11 +38,66 @@ fn key(owner: &[u8], denom: &str) -> Result<Vec<u8>> {
 /// Read an account or contract balance in base units at the store's height.
 /// Only an absent key yields a default zero. Propagate proof or storage errors.
 pub fn balance(store: &(impl Store + ?Sized), owner: &str, denom: &str) -> Result<Int> {
-    let key = key(&address(owner)?, denom)?;
+    balance_for(store, &address(owner)?, denom)
+}
+
+fn balance_for(store: &(impl Store + ?Sized), owner: &[u8], denom: &str) -> Result<Int> {
+    let key = key(owner, denom)?;
     match store.get("bank", &key)? {
         Some(raw) => stored_amount(&raw),
         None => Ok(Int::zero()),
     }
+}
+
+/// Total and spendable amounts in the same denomination at the same height.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SpendableBalance {
+    /// Bank balance, including any locked coins.
+    pub total: Int,
+    /// Amount available after subtracting unvested, undelegated coins.
+    pub spendable: Int,
+}
+
+/// Reproduce the v33 bank keeper's single-denomination spendable query.
+/// Only vesting accounts require the downtime detector's last block time.
+/// An unrecognized account or unavailable proof stops the query.
+pub fn spendable_balance(
+    store: &(impl Store + ?Sized),
+    owner: &str,
+    denom: &str,
+) -> Result<SpendableBalance> {
+    let owner = address(owner)?;
+    let total = balance_for(store, &owner, denom)?;
+    let locked = locked_balance(store, &owner, denom)?;
+    let spendable = cosmos_sdk_coins::bank::spendable_coin(&total, &locked)?;
+    Ok(SpendableBalance { total, spendable })
+}
+
+fn locked_balance(store: &(impl Store + ?Sized), owner: &[u8], denom: &str) -> Result<Int> {
+    use crate::codec::decode;
+    use anyhow::Context as _;
+    use celestia_proto::cosmos::auth::v1beta1::{BaseAccount, ModuleAccount};
+
+    let Some(raw) = store.get("acc", &cosmos_sdk_store::auth::account_key(owner))? else {
+        return Ok(Int::zero());
+    };
+    let wrapper: celestia_proto::Any = decode(&raw)?;
+    let base: BaseAccount = match wrapper.type_url.as_str() {
+        "/cosmos.auth.v1beta1.BaseAccount" => decode(&wrapper.value)?,
+        "/cosmos.auth.v1beta1.ModuleAccount" => {
+            let module: ModuleAccount = decode(&wrapper.value)?;
+            module.base_account.context("missing module base account")?
+        }
+        url => {
+            let vesting = crate::vesting::Account::decode(url, &wrapper.value, owner)?;
+            let (seconds, _) = crate::clock::last_block_time(store)?;
+            let locked = vesting.locked(seconds)?;
+            let entry = cosmos_sdk_types::coins::find(&locked, denom, |coin| &coin.0);
+            return Ok(entry.map_or_else(Int::zero, |coin| coin.1.clone()));
+        }
+    };
+    ensure!(address(&base.address)? == owner, "account address mismatch");
+    Ok(Int::zero())
 }
 
 fn supply_key(denom: &str) -> Result<Vec<u8>> {
@@ -382,3 +437,6 @@ mod tests {
         assert!(stored_amount(&[&b"\x0a\x04coin\x12\x4e"[..], &[b'9'; 78]].concat()).is_err());
     }
 }
+
+#[cfg(test)]
+mod spendable_tests;

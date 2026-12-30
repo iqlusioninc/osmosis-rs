@@ -1,66 +1,6 @@
 //! Apply stake refunds to the original vesting records.
 use super::*;
-use celestia_proto::cosmos::base::v1beta1::Coin as PbCoin;
-use celestia_proto::cosmos::vesting::v1beta1 as pb;
-use cosmos_sdk_coins::vesting::{Delegated, DelegatedCoins};
 use cosmos_sdk_math::Int;
-
-// A vesting account can hold a long periodic schedule. Keep replay bounded
-// and reject unsupported records before decoding their repeated fields.
-const MAX_VESTING_BYTES: usize = 128 * 1024;
-
-fn amounts(coins: Vec<PbCoin>) -> Result<Vec<(String, Int)>> {
-    ensure!(
-        coins.windows(2).all(|pair| pair[0].denom < pair[1].denom),
-        "unsorted or duplicate delegated coins"
-    );
-    coins
-        .into_iter()
-        .map(|coin| {
-            let value = amount(coin.amount.as_bytes())?;
-            ensure!(
-                !coin.denom.is_empty() && value.is_positive(),
-                "invalid delegated coin"
-            );
-            Ok((coin.denom, value))
-        })
-        .collect()
-}
-
-fn apply<T: Message + Default>(
-    wrapper: &mut Any,
-    address: &[u8],
-    denom: &str,
-    payout: &Int,
-    base: fn(&mut T) -> &mut Option<pb::BaseVestingAccount>,
-) -> Result<u64> {
-    let mut record: T = decode(&wrapper.value)?;
-    let vesting = base(&mut record)
-        .as_mut()
-        .context("missing vesting account")?;
-    let account = vesting
-        .base_account
-        .as_ref()
-        .context("missing base account")?;
-    ensure!(
-        balances::address(&account.address)? == address,
-        "account address mismatch"
-    );
-    let number = account.account_number;
-    let tracked = DelegatedCoins::track(
-        amounts(std::mem::take(&mut vesting.delegated_vesting))?,
-        amounts(std::mem::take(&mut vesting.delegated_free))?,
-        [(denom, payout)],
-        Delegated::undelegate,
-    )?;
-    (vesting.delegated_vesting, vesting.delegated_free) =
-        tracked.into_coins(|denom, amount| PbCoin {
-            denom,
-            amount: amount.to_string(),
-        });
-    wrapper.value = record.encode_to_vec();
-    Ok(number)
-}
 
 /// Bank TrackUndelegation runs before crediting the payout. This path only
 /// supports a staking refund. Other sends and signers still require their
@@ -81,37 +21,9 @@ pub(in crate::replay) fn track_undelegation(
     if wrapper.type_url == BASE_ACCOUNT {
         return decode_base(address, &wrapper).map(|_| ());
     }
-    ensure!(
-        wrapper.value.len() <= MAX_VESTING_BYTES,
-        "staking refund account too large"
-    );
-    let number = match wrapper.type_url.as_str() {
-        "/cosmos.vesting.v1beta1.ContinuousVestingAccount" => {
-            apply::<pb::ContinuousVestingAccount>(
-                &mut wrapper,
-                address,
-                denom,
-                payout,
-                |account| &mut account.base_vesting_account,
-            )?
-        }
-        "/cosmos.vesting.v1beta1.DelayedVestingAccount" => {
-            apply::<pb::DelayedVestingAccount>(&mut wrapper, address, denom, payout, |account| {
-                &mut account.base_vesting_account
-            })?
-        }
-        "/cosmos.vesting.v1beta1.PeriodicVestingAccount" => {
-            apply::<pb::PeriodicVestingAccount>(&mut wrapper, address, denom, payout, |account| {
-                &mut account.base_vesting_account
-            })?
-        }
-        "/cosmos.vesting.v1beta1.PermanentLockedAccount" => {
-            apply::<pb::PermanentLockedAccount>(&mut wrapper, address, denom, payout, |account| {
-                &mut account.base_vesting_account
-            })?
-        }
-        _ => anyhow::bail!("unsupported staking refund account"),
-    };
+    let account = crate::vesting::Account::decode(&wrapper.type_url, &wrapper.value, address)?;
+    let (number, updated) = account.undelegate(denom, payout)?;
+    wrapper.value = updated;
     store_account(store, changes, address, number, &wrapper, Some(number))
 }
 

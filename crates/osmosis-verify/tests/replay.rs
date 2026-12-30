@@ -298,6 +298,17 @@ fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()>
         bank::balance(&after, owner, "uosmo")?.to_string(),
         "20000000"
     );
+    let account = "osmo1x4jptdyfg37cjxzjc9tgq7lfs26n3pzjj0l44j";
+    assert!(
+        bank::spendable_balance(&parent, owner, "uosmo")?
+            .spendable
+            .is_zero()
+    );
+    for (state, expected) in [(&parent, "25000000"), (&after, "4990900")] {
+        let funds = bank::spendable_balance(state, account, "uosmo")?;
+        assert_eq!(funds.total.to_string(), expected);
+        assert_eq!(funds.spendable, funds.total);
+    }
     let sender = hex::decode("01356415b489447d891852c156807be982b5388452")?;
     let before = parent.get("acc", &sender)?.context("sender account")?;
     let updated = after
@@ -316,6 +327,20 @@ fn bank_transfer_sets_the_first_key_and_credits_an_empty_balance() -> Result<()>
     assert!(ops.is_array());
     *ops = Value::Null;
     assert!(bank::balance(&State::new(&bad, &block), owner, "uosmo").is_err());
+    // A valid bank proof cannot replace a missing account proof.
+    let path = format!(
+        "/abci_query?path=%22/store/acc/key%22&data=0x{}&height=79255337&prove=true",
+        hex::encode(sender)
+    );
+    let ops = &mut bad.0[&path]["response"]["proofOps"]["ops"];
+    assert!(ops.is_array());
+    *ops = Value::Null;
+    let view = State::new(&bad, &next);
+    assert_eq!(
+        bank::balance(&view, account, "uosmo")?.to_string(),
+        "4990900"
+    );
+    assert!(bank::spendable_balance(&view, account, "uosmo").is_err());
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 //! Osmosis v33 module logic over committed state.
 
 pub mod bank;
+mod clock;
 mod codec;
 pub mod concentrated;
 pub mod fees;
@@ -8,6 +9,7 @@ mod fixed;
 pub mod pools;
 pub mod protorev;
 pub mod replay;
+mod vesting;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 

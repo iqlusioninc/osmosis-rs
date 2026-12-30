@@ -1,5 +1,6 @@
 // Run from the Osmosis v33.0.0 module. The application supplies its
 // module blocklist, the SDK handles each message in a fresh cache.
+// Pass spendable to query each account class at the same block times.
 // Pass vesting for timed grants or schedules for periodic grants and permanent locks.
 // Pass multidenom for bank messages with different coin sets per output.
 // Pass accumulation for synthetic duration sum tree updates.
@@ -132,6 +133,10 @@ func main() {
 	mode := "bank"
 	if len(os.Args) == 2 {
 		mode = os.Args[1]
+	}
+	if mode == "spendable" {
+		spendable(ctx, keys, ak, bk)
+		return
 	}
 	gen := bank.DefaultGenesisState()
 	gen.Balances = []bank.Balance{{Address: sender, Coins: coins(100)}}
@@ -289,7 +294,7 @@ func main() {
 			handle("periodic-"+tc.name, &vest.MsgCreatePeriodicVestingAccount{FromAddress: sender, ToAddress: tc.to, StartTime: tc.start, VestingPeriods: tc.periods})
 		}
 	default:
-		panic("expected bank, batch, multidenom, accumulation, maturity, vesting or schedules")
+		panic("expected bank, batch, multidenom, accumulation, maturity, spendable, vesting or schedules")
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
@@ -415,4 +420,76 @@ func accumulation() {
 		t.Decrease(sdk.Uint64ToBigEndian(i), sdk.NewInt64Coin("uosmo", 90).Amount)
 	}
 	must(json.NewEncoder(os.Stdout).Encode(struct{ Parent, Final records }{before, changes(before, snapshot(ctx, keys))}))
+}
+
+// Save the store, committed time and the keeper's two answers together.
+func spendable(ctx sdk.Context, keys map[string]*store.KVStoreKey, ak authkeeper.AccountKeeper, bk bankkeeper.BaseKeeper) {
+	coin := sdk.NewInt64Coin
+	original := sdk.NewCoins(coin("uatom", 1), coin("uosmo", 17), coin("uother", 10))
+	delegated := sdk.NewCoins(coin("uabc", 3), coin("uosmo", 5))
+	periods := []vest.Period{
+		{Length: 1, Amount: sdk.NewCoins(coin("uatom", 1), coin("uother", 1))},
+		{Length: 3, Amount: sdk.NewCoins(coin("uosmo", 9), coin("uother", 2))},
+		{Length: 2, Amount: sdk.NewCoins(coin("uother", 1))},
+		{Length: 4, Amount: sdk.NewCoins(coin("uosmo", 8), coin("uother", 5))},
+		{Length: 2, Amount: sdk.NewCoins(coin("uother", 1))},
+	}
+	addr := func(n byte) sdk.AccAddress { return bytes.Repeat([]byte{n}, 20) }
+	module := auth.NewModuleAddress("gov")
+	gen := bank.DefaultGenesisState()
+	balances := sdk.NewCoins(coin("uatom", 1), coin("uosmo", 20), coin("uother", 15))
+	addresses := []sdk.AccAddress{addr(1), module, addr(3)}
+	for _, a := range addresses[:2] {
+		gen.Balances = append(gen.Balances, bank.Balance{Address: a.String(), Coins: balances})
+	}
+	for n := byte(4); n <= 7; n++ {
+		a := addr(n)
+		base := &vest.BaseVestingAccount{
+			BaseAccount:     &auth.BaseAccount{Address: a.String(), AccountNumber: ak.NextAccountNumber(ctx)},
+			OriginalVesting: original, DelegatedVesting: delegated, EndTime: 112,
+		}
+		switch n {
+		case 4:
+			ak.SetAccount(ctx, &vest.ContinuousVestingAccount{BaseVestingAccount: base, StartTime: 100})
+		case 5:
+			ak.SetAccount(ctx, &vest.DelayedVestingAccount{BaseVestingAccount: base})
+		case 6:
+			ak.SetAccount(ctx, &vest.PeriodicVestingAccount{BaseVestingAccount: base, StartTime: 100, VestingPeriods: periods})
+		case 7:
+			base.EndTime = 0
+			ak.SetAccount(ctx, &vest.PermanentLockedAccount{BaseVestingAccount: base})
+		}
+		addresses = append(addresses, a)
+		gen.Balances = append(gen.Balances, bank.Balance{Address: a.String(), Coins: balances})
+	}
+	bk.InitGenesis(ctx, gen)
+	type result struct{ Balance, Spendable string }
+	type row struct {
+		Address, Denom string
+		Results        []result
+	}
+	f := struct {
+		Parent records
+		Times  []string
+		Cases  []row
+	}{Parent: snapshot(ctx, keys)}
+	var times []time.Time
+	for _, s := range []int64{99, 100, 101, 104, 106, 110, 111, 112, 113} {
+		now := time.Unix(s, 999999999).UTC()
+		times = append(times, now)
+		f.Times = append(f.Times, string(sdk.FormatTimeBytes(now)))
+	}
+	for _, a := range addresses {
+		for _, d := range []string{"uabc", "uatom", "uosmo", "uother"} {
+			r := row{Address: a.String(), Denom: d}
+			for _, now := range times {
+				c := ctx.WithBlockTime(now)
+				res, err := bk.SpendableBalanceByDenom(c, &bank.QuerySpendableBalanceByDenomRequest{Address: r.Address, Denom: d})
+				must(err)
+				r.Results = append(r.Results, result{bk.GetBalance(c, a, d).Amount.String(), res.Balance.Amount.String()})
+			}
+			f.Cases = append(f.Cases, r)
+		}
+	}
+	must(json.NewEncoder(os.Stdout).Encode(f))
 }
