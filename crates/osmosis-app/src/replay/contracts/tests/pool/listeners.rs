@@ -329,7 +329,8 @@ fn bank_hooks_validate_events_even_without_a_reply() -> Result<()> {
             .call("sudo", ADAPTER, &invalid)
             .is_err()
     );
-    let short = cosmwasm_std::Response::new().add_event(cosmwasm_std::Event::new("xy"));
+    let short = cosmwasm_std::Response::<cosmwasm_std::Empty>::new()
+        .add_event(cosmwasm_std::Event::new("xy"));
     assert!(
         events::Events::default()
             .call("sudo", ADAPTER, &short)

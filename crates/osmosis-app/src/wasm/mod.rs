@@ -7,6 +7,9 @@ mod calls;
 mod host;
 pub(crate) use calls::{ContractRejection, Runtime, SudoGas};
 
+pub(crate) type RawCustom = Box<serde_json::value::RawValue>;
+pub(crate) type WireResponse = cosmwasm_std::Response<RawCustom>;
+
 use cosmos_sdk_store::wasmd;
 use std::path::Path;
 use std::sync::mpsc::channel;

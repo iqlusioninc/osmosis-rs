@@ -147,7 +147,12 @@ impl Events {
         Ok(())
     }
 
-    pub(super) fn call(&mut self, kind: &str, contract: &str, response: &Response) -> Result<()> {
+    pub(super) fn call<T>(
+        &mut self,
+        kind: &str,
+        contract: &str,
+        response: &Response<T>,
+    ) -> Result<()> {
         fn fields(attrs: &[Attribute]) -> impl Iterator<Item = (&str, &str)> {
             attrs.iter().map(|a| (a.key.as_str(), a.value.as_str()))
         }

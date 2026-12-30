@@ -23,7 +23,7 @@ fn header() -> Header {
     }
 }
 
-fn fixture(fee: &[u8], balance: &[u8]) -> Result<Changes> {
+pub(super) fn fixture(fee: &[u8], balance: &[u8]) -> Result<Changes> {
     let mut state = Changes::default();
     let creator = balances::address(ADAPTER)?;
     let distribution = balances::module("distribution");

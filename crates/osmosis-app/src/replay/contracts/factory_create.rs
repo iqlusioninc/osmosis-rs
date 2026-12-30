@@ -18,6 +18,10 @@ impl<S: OrderedStore> super::Dispatch<'_, '_, S> {
         ensure!(message.sender == contract, "factory signer mismatch");
         restrictions::check_signer(self.header, &balances::address(contract)?)?;
 
+        self.create_denom(&message)
+    }
+
+    pub(super) fn create_denom(&mut self, message: &Create) -> Result<Vec<u8>> {
         // Wasmd prunes pre-existing vesting accounts at instantiation.
         // The executing contract has no locked coins.
         self.apply_factory(
@@ -25,7 +29,7 @@ impl<S: OrderedStore> super::Dispatch<'_, '_, S> {
             |state, changes, meter| message.run(state, &[], changes, meter),
             |events, before, data| {
                 let denom: String = decode(data)?;
-                events.factory_create(before, contract, &denom)
+                events.factory_create(before, &message.sender, &denom)
             },
         )
     }

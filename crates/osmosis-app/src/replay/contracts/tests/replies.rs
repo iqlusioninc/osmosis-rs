@@ -337,7 +337,9 @@ fn nested_success_delivers_only_child_events_and_merges_them_before_its_reply() 
         let mut touched = swaps::Activity::default();
         let mut dispatch = Dispatch::new(&state, &mut changes, &mut vm, 0, &header, &mut touched);
         dispatch.events.start()?;
-        dispatch.events.call("before", ADAPTER, &Response::new())?;
+        dispatch
+            .events
+            .call("before", ADAPTER, &Response::<cosmwasm_std::Empty>::new())?;
         // The inner reply is logged by the Wasm fixture. Inspect it
         // before the outer reply can overwrite the same key.
         let outer = dispatch

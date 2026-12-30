@@ -39,7 +39,7 @@ pub(super) fn rate_limit_error(err: anyhow::Error) -> anyhow::Error {
     }
 }
 
-pub(super) fn parse(sender: &str, message: &CosmosMsg) -> Result<Option<MsgTransfer>> {
+pub(super) fn parse<T>(sender: &str, message: &CosmosMsg<T>) -> Result<Option<MsgTransfer>> {
     if let Some((url, value)) = super::sdk_envelope(message)
         && url == MsgTransfer::type_url()
     {

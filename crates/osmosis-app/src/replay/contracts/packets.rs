@@ -21,7 +21,7 @@ use cosmos_sdk_ibc::{
     },
 };
 use cosmos_sdk_store::wasmd;
-use cosmwasm_std::{Binary, Coin, ContractResult, Response};
+use cosmwasm_std::{Binary, Coin, ContractResult};
 use osmosis_state::{Changes, OrderedStore, Store};
 use prost::Message;
 use serde::Serialize;
@@ -302,7 +302,7 @@ impl Limit {
     // The rate-limit middleware records a failed undo and still calls the
     // transfer keeper. A missing proof, trap or invalid VM response cannot
     // establish that the contract rejected the undo.
-    fn check(self, result: ContractResult<Response>) -> Result<()> {
+    fn check(self, result: ContractResult<crate::wasm::WireResponse>) -> Result<()> {
         if matches!(self, Self::UndoSend)
             && matches!(&result, ContractResult::Err(reason) if !reason.is_empty())
         {
