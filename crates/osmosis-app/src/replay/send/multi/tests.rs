@@ -1,7 +1,9 @@
 use super::*;
 use crate::bank;
 use crate::replay::recorded::{Recording, check_balances};
+use crate::replay::send::DENOM;
 use crate::replay::{Transition, run_messages};
+use cosmos_sdk_math::Int;
 use osmosis_verify::chain::{Config, Follower, Time};
 use osmosis_verify::state::State;
 use prost::Message;
@@ -29,7 +31,7 @@ fn signed_multi_send_pays_seven_existing_accounts() -> Result<()> {
     // prove this override's absence next to an empty reverse index.
     // A proof-only read must fail. Model no override for this isolated
     // payment test and compare all resulting balances to signed state.
-    assert!(enabled(&parent).is_err());
+    assert!(enabled_for(&parent, [DENOM]).is_err());
     let mut policy = Changes::default();
     policy.remove("bank", b"\x04uosmo".to_vec());
     let parent = policy.overlay(&parent);

@@ -55,17 +55,6 @@ pub(in crate::replay) fn blocked(address: &[u8]) -> bool {
         .contains(address)
 }
 
-#[derive(Debug)]
-pub(in crate::replay) struct BlockedRecipient;
-
-impl std::fmt::Display for BlockedRecipient {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("module account does not accept bank transfers")
-    }
-}
-
-impl std::error::Error for BlockedRecipient {}
-
 // A valid module receiver is already registered and must not consume a
 // new account number. This exception never applies to signer decoding.
 pub(in crate::replay) fn module_recipient(address: &[u8], raw: &[u8]) -> Result<()> {

@@ -1,0 +1,767 @@
+{
+  "Time": 1749999999,
+  "Sender": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+  "Parent": {
+    "acc/010101010101010101010101010101010101010101": "0a202f636f736d6f732e617574682e763162657461312e426173654163636f756e74122f0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d771802",
+    "acc/010202020202020202020202020202020202020202": "0a202f636f736d6f732e617574682e763162657461312e426173654163636f756e74122f0a2b6f736d6f31716770717971737a716770717971737a716770717971737a716770717971737a7476357473631803",
+    "acc/017b5fe22b5446f7c62ea27b8bd71cef94e03f3df2": "0a222f636f736d6f732e617574682e763162657461312e4d6f64756c654163636f756e74123c0a2d0a2b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a65713471701203676f761a066275726e6572",
+    "acc/01f01bb9379b754dd77775457485b85fcd06da89c4": "0a222f636f736d6f732e617574682e763162657461312e4d6f64756c654163636f756e74124b0a2f0a2b6f736d6f313771646d6a64756d7734786177616d346734366774777a6c65357264347a7779667176767a611801120870726f746f7265761a066d696e7465721a066275726e6572",
+    "acc/02": "0000000000000004",
+    "acc/6163636f756e744e756d6265720000000000000000": "7b5fe22b5446f7c62ea27b8bd71cef94e03f3df2",
+    "acc/6163636f756e744e756d6265720000000000000001": "f01bb9379b754dd77775457485b85fcd06da89c4",
+    "acc/6163636f756e744e756d6265720000000000000002": "0101010101010101010101010101010101010101",
+    "acc/6163636f756e744e756d6265720000000000000003": "0202020202020202020202020202020202020202",
+    "bank/007561746f6d": "3630",
+    "bank/00756f736d6f": "313030",
+    "bank/00756f74686572": "3939",
+    "bank/021401010101010101010101010101010101010101017561746f6d": "3630",
+    "bank/02140101010101010101010101010101010101010101756f736d6f": "313030",
+    "bank/02140101010101010101010101010101010101010101756f74686572": "3939",
+    "bank/037561746f6d00140101010101010101010101010101010101010101": "",
+    "bank/03756f736d6f00140101010101010101010101010101010101010101": "",
+    "bank/03756f7468657200140101010101010101010101010101010101010101": "",
+    "bank/047564697361626c6564": "",
+    "bank/05": "1001"
+  },
+  "Cases": [
+    {
+      "Name": "split",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a560a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120b0a057561746f6d12023630120c0a05756f736d6f1203313030120c0a06756f7468657212023939123b0a2b6f736d6f317176707378716372717670737871637271767073787163727176707378716372327534323665120c0a06756f746865721202393912480a2b6f736d6f31716770717971737a716770717971737a716770717971737a716770717971737a747635747363120b0a057561746f6d12023630120c0a05756f736d6f1203313030",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "60"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "100"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "99"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+              "coins": [
+                {
+                  "denom": "uother",
+                  "amount": "99"
+                }
+              ]
+            },
+            {
+              "address": "osmo1qgpqyqszqgpqyqszqgpqyqszqgpqyqsztv5tsc",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "60"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "100"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 0,
+      "Final": {
+        "acc/010303030303030303030303030303030303030303": "0a202f636f736d6f732e617574682e763162657461312e426173654163636f756e74122f0a2b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651804",
+        "acc/02": "0000000000000005",
+        "acc/6163636f756e744e756d6265720000000000000004": "0303030303030303030303030303030303030303",
+        "bank/021401010101010101010101010101010101010101017561746f6d": "-",
+        "bank/02140101010101010101010101010101010101010101756f736d6f": "-",
+        "bank/02140101010101010101010101010101010101010101756f74686572": "-",
+        "bank/021402020202020202020202020202020202020202027561746f6d": "3630",
+        "bank/02140202020202020202020202020202020202020202756f736d6f": "313030",
+        "bank/02140303030303030303030303030303030303030303756f74686572": "3939",
+        "bank/037561746f6d00140101010101010101010101010101010101010101": "-",
+        "bank/037561746f6d00140202020202020202020202020202020202020202": "",
+        "bank/03756f736d6f00140101010101010101010101010101010101010101": "-",
+        "bank/03756f736d6f00140202020202020202020202020202020202020202": "",
+        "bank/03756f7468657200140101010101010101010101010101010101010101": "-",
+        "bank/03756f7468657200140303030303030303030303030303030303030303": ""
+      }
+    },
+    {
+      "Name": "repeat",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a560a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120b0a057561746f6d12023630120c0a05756f736d6f1203313030120c0a06756f746865721202393912480a2b6f736d6f317176707378716372717670737871637271767073787163727176707378716372327534323665120b0a057561746f6d12023130120c0a06756f7468657212023630123b0a2b6f736d6f317176707378716372717670737871637271767073787163727176707378716372327534323665120c0a05756f736d6f120331303012480a2b6f736d6f3171737a716770717971737a716770717971737a716770717971737a716770717932766a306139120b0a057561746f6d12023530120c0a06756f7468657212023339",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "60"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "100"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "99"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "10"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "60"
+                }
+              ]
+            },
+            {
+              "address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+              "coins": [
+                {
+                  "denom": "uosmo",
+                  "amount": "100"
+                }
+              ]
+            },
+            {
+              "address": "osmo1qszqgpqyqszqgpqyqszqgpqyqszqgpqy2vj0a9",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "50"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "39"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 0,
+      "Final": {
+        "acc/010303030303030303030303030303030303030303": "0a202f636f736d6f732e617574682e763162657461312e426173654163636f756e74122f0a2b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651804",
+        "acc/010404040404040404040404040404040404040404": "0a202f636f736d6f732e617574682e763162657461312e426173654163636f756e74122f0a2b6f736d6f3171737a716770717971737a716770717971737a716770717971737a716770717932766a3061391805",
+        "acc/02": "0000000000000006",
+        "acc/6163636f756e744e756d6265720000000000000004": "0303030303030303030303030303030303030303",
+        "acc/6163636f756e744e756d6265720000000000000005": "0404040404040404040404040404040404040404",
+        "bank/021401010101010101010101010101010101010101017561746f6d": "-",
+        "bank/02140101010101010101010101010101010101010101756f736d6f": "-",
+        "bank/02140101010101010101010101010101010101010101756f74686572": "-",
+        "bank/021403030303030303030303030303030303030303037561746f6d": "3130",
+        "bank/02140303030303030303030303030303030303030303756f736d6f": "313030",
+        "bank/02140303030303030303030303030303030303030303756f74686572": "3630",
+        "bank/021404040404040404040404040404040404040404047561746f6d": "3530",
+        "bank/02140404040404040404040404040404040404040404756f74686572": "3339",
+        "bank/037561746f6d00140101010101010101010101010101010101010101": "-",
+        "bank/037561746f6d00140303030303030303030303030303030303030303": "",
+        "bank/037561746f6d00140404040404040404040404040404040404040404": "",
+        "bank/03756f736d6f00140101010101010101010101010101010101010101": "-",
+        "bank/03756f736d6f00140303030303030303030303030303030303030303": "",
+        "bank/03756f7468657200140101010101010101010101010101010101010101": "-",
+        "bank/03756f7468657200140303030303030303030303030303030303030303": "",
+        "bank/03756f7468657200140404040404040404040404040404040404040404": ""
+      }
+    },
+    {
+      "Name": "self",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a560a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120b0a057561746f6d12023630120c0a05756f736d6f1203313030120c0a06756f746865721202393912480a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120b0a057561746f6d12023135120c0a06756f746865721202393812550a2b6f736d6f31716770717971737a716770717971737a716770717971737a716770717971737a747635747363120b0a057561746f6d12023435120c0a05756f736d6f1203313030120b0a06756f74686572120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "60"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "100"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "99"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "15"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "98"
+                }
+              ]
+            },
+            {
+              "address": "osmo1qgpqyqszqgpqyqszqgpqyqszqgpqyqsztv5tsc",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "45"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "100"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 0,
+      "Final": {
+        "bank/021401010101010101010101010101010101010101017561746f6d": "3135",
+        "bank/02140101010101010101010101010101010101010101756f736d6f": "-",
+        "bank/02140101010101010101010101010101010101010101756f74686572": "3938",
+        "bank/021402020202020202020202020202020202020202027561746f6d": "3435",
+        "bank/02140202020202020202020202020202020202020202756f736d6f": "313030",
+        "bank/02140202020202020202020202020202020202020202756f74686572": "31",
+        "bank/037561746f6d00140202020202020202020202020202020202020202": "",
+        "bank/03756f736d6f00140101010101010101010101010101010101010101": "-",
+        "bank/03756f736d6f00140202020202020202020202020202020202020202": "",
+        "bank/03756f7468657200140202020202020202020202020202020202020202": ""
+      }
+    },
+    {
+      "Name": "one-voucher",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a3a0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120b0a057561746f6d12023630123a0a2b6f736d6f313771646d6a64756d7734786177616d346734366774777a6c65357264347a7779667176767a61120b0a057561746f6d12023630",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "60"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "address": "osmo17qdmjdumw4xawam4g46gtwzle5rd4zwyfqvvza",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "60"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 0,
+      "Final": {
+        "bank/021401010101010101010101010101010101010101017561746f6d": "-",
+        "bank/0214f01bb9379b754dd77775457485b85fcd06da89c47561746f6d": "3630",
+        "bank/037561746f6d00140101010101010101010101010101010101010101": "-",
+        "bank/037561746f6d0014f01bb9379b754dd77775457485b85fcd06da89c4": ""
+      }
+    },
+    {
+      "Name": "different-totals",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a560a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120b0a057561746f6d12023630120c0a05756f736d6f1203313030120c0a06756f746865721202393912550a2b6f736d6f317176707378716372717670737871637271767073787163727176707378716372327534323665120b0a057561746f6d12023630120b0a05756f736d6f12023939120c0a06756f7468657212023939",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "60"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "100"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "99"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "60"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "99"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "99"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 4,
+      "Final": {}
+    },
+    {
+      "Name": "different-denoms",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a390a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120a0a057561746f6d120135123a0a2b6f736d6f317176707378716372717670737871637271767073787163727176707378716372327534323665120b0a06756f74686572120135",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "5"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+              "coins": [
+                {
+                  "denom": "uother",
+                  "amount": "5"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 4,
+      "Final": {}
+    },
+    {
+      "Name": "not-enough",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a470a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120a0a057561746f6d120132120c0a05756f736d6f120331303112470a2b6f736d6f317176707378716372717670737871637271767073787163727176707378716372327534323665120a0a057561746f6d120132120c0a05756f736d6f1203313031",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "2"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "101"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "2"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "101"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 5,
+      "Final": {}
+    },
+    {
+      "Name": "blocked",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a560a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120b0a057561746f6d12023630120c0a05756f736d6f1203313030120c0a06756f7468657212023939123a0a2b6f736d6f317176707378716372717670737871637271767073787163727176707378716372327534323665120b0a057561746f6d1202363012490a2b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a6571347170120c0a05756f736d6f1203313030120c0a06756f7468657212023939",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "60"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "100"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "99"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "60"
+                }
+              ]
+            },
+            {
+              "address": "osmo10d07y265gmmuvt4z0w9aw880jnsr700jjeq4qp",
+              "coins": [
+                {
+                  "denom": "uosmo",
+                  "amount": "100"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "99"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 4,
+      "Final": {}
+    },
+    {
+      "Name": "disabled-before-blocked",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a490a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120a0a057561746f6d120131120e0a097564697361626c656412013112490a2b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a6571347170120a0a057561746f6d120131120e0a097564697361626c6564120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "1"
+                },
+                {
+                  "denom": "udisabled",
+                  "amount": "1"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "address": "osmo10d07y265gmmuvt4z0w9aw880jnsr700jjeq4qp",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "1"
+                },
+                {
+                  "denom": "udisabled",
+                  "amount": "1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 5,
+      "Final": {}
+    },
+    {
+      "Name": "unsorted",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a450a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120a0a05756f736d6f120131120a0a057561746f6d12013112450a2b6f736d6f317176707378716372717670737871637271767073787163727176707378716372327534323665120a0a057561746f6d120131120a0a05756f736d6f120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uosmo",
+                  "amount": "1"
+                },
+                {
+                  "denom": "uatom",
+                  "amount": "1"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "1"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 10,
+      "Final": {}
+    },
+    {
+      "Name": "duplicate",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a390a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120a0a057561746f6d12013212450a2b6f736d6f317176707378716372717670737871637271767073787163727176707378716372327534323665120a0a057561746f6d120131120a0a057561746f6d120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "2"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "1"
+                },
+                {
+                  "denom": "uatom",
+                  "amount": "1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 10,
+      "Final": {}
+    },
+    {
+      "Name": "nonpositive",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a390a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120a0a057561746f6d12013212450a2b6f736d6f317176707378716372717670737871637271767073787163727176707378716372327534323665120a0a057561746f6d120132120a0a05756f736d6f120130",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "2"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "2"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "0"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 10,
+      "Final": {}
+    },
+    {
+      "Name": "no-coins",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a560a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120b0a057561746f6d12023630120c0a05756f736d6f1203313030120c0a06756f7468657212023939122d0a2b6f736d6f317176707378716372717670737871637271767073787163727176707378716372327534323665",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "60"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "100"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "99"
+                }
+              ]
+            }
+          ],
+          "outputs": [
+            {
+              "address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+              "coins": []
+            }
+          ]
+        }
+      },
+      "Code": 10,
+      "Final": {}
+    },
+    {
+      "Name": "no-payees",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a560a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120b0a057561746f6d12023630120c0a05756f736d6f1203313030120c0a06756f7468657212023939",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "60"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "100"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "99"
+                }
+              ]
+            }
+          ],
+          "outputs": null
+        }
+      },
+      "Code": 3,
+      "Final": {}
+    },
+    {
+      "Name": "two-senders",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "0a560a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77120b0a057561746f6d12023630120c0a05756f736d6f1203313030120c0a06756f74686572120239390a390a2b6f736d6f31716770717971737a716770717971737a716770717971737a716770717971737a747635747363120a0a05756f736d6f120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": [
+            {
+              "address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+              "coins": [
+                {
+                  "denom": "uatom",
+                  "amount": "60"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "100"
+                },
+                {
+                  "denom": "uother",
+                  "amount": "99"
+                }
+              ]
+            },
+            {
+              "address": "osmo1qgpqyqszqgpqyqszqgpqyqszqgpqyqsztv5tsc",
+              "coins": [
+                {
+                  "denom": "uosmo",
+                  "amount": "1"
+                }
+              ]
+            }
+          ],
+          "outputs": null
+        }
+      },
+      "Code": 9,
+      "Final": {}
+    },
+    {
+      "Name": "missing",
+      "Type": "/cosmos.bank.v1beta1.MsgMultiSend",
+      "Request": "",
+      "Amino": {
+        "type": "cosmos-sdk/MsgMultiSend",
+        "value": {
+          "inputs": null,
+          "outputs": null
+        }
+      },
+      "Code": 2,
+      "Final": {}
+    }
+  ]
+}

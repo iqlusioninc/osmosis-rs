@@ -1,6 +1,7 @@
 // Run from the Osmosis v33.0.0 module. The application supplies its
 // module blocklist, the SDK handles each message in a fresh cache.
 // Pass vesting for timed grants or schedules for periodic grants and permanent locks.
+// Pass multidenom for bank messages with different coin sets per output.
 // Compare the status and committed accounts and balances byte for byte.
 package main
 
@@ -110,18 +111,24 @@ func main() {
 		ak.SetAccount(ctx, ak.NewAccountWithAddress(ctx, op))
 	}
 	sender, existing, other := owner.String(), account(2).String(), account(3).String()
+	mode := "bank"
+	if len(os.Args) == 2 {
+		mode = os.Args[1]
+	}
 	gen := bank.DefaultGenesisState()
 	gen.Balances = []bank.Balance{{Address: sender, Coins: coins(100)}}
+	if mode == "multidenom" {
+		gen.Balances[0].Coins = sdk.Coins{sdk.NewInt64Coin("uatom", 60), sdk.NewInt64Coin("uosmo", 100), sdk.NewInt64Coin("uother", 99)}
+	}
 	bk.InitGenesis(ctx, gen)
 	transfers := bankkeeper.NewMsgServerImpl(bk)
 	grants := vesting.NewMsgServerImpl(ak, bk)
 	amino := codec.NewLegacyAmino()
 	vest.RegisterLegacyAminoCodec(amino)
-	mode := "bank"
-	if len(os.Args) == 2 {
-		mode = os.Args[1]
+	if mode == "multidenom" {
+		bank.RegisterLegacyAminoCodec(amino)
 	}
-	if mode == "vesting" || mode == "schedules" {
+	if mode == "vesting" || mode == "schedules" || mode == "multidenom" {
 		bk.SetSendEnabled(ctx, "udisabled", false)
 	}
 	f := fixture{Time: ctx.BlockTime().Unix(), Sender: sender, Parent: snapshot(ctx, keys)}
@@ -133,6 +140,9 @@ func main() {
 		case *bank.MsgSend:
 			_, err = transfers.Send(working, m)
 		case *bank.MsgMultiSend:
+			if mode == "multidenom" {
+				row.Amino = amino.MustMarshalJSON(m)
+			}
 			_, err = transfers.MultiSend(working, m)
 		case *vest.MsgCreateVestingAccount:
 			row.Amino = amino.MustMarshalJSON(m)
@@ -155,6 +165,32 @@ func main() {
 		f.Cases = append(f.Cases, row)
 	}
 	switch mode {
+	case "multidenom":
+		atom := func(n int64) sdk.Coin { return sdk.NewInt64Coin("uatom", n) }
+		osmo := func(n int64) sdk.Coin { return sdk.NewInt64Coin("uosmo", n) }
+		extra := func(n int64) sdk.Coin { return sdk.NewInt64Coin("uother", n) }
+		pay := func(to string, amounts ...sdk.Coin) bank.Output { return bank.Output{Address: to, Coins: amounts} }
+		multi := func(name string, amounts sdk.Coins, to ...bank.Output) {
+			handle(name, &bank.MsgMultiSend{Inputs: []bank.Input{{Address: sender, Coins: amounts}}, Outputs: to})
+		}
+		all := sdk.Coins{atom(60), osmo(100), extra(99)}
+		multi("split", all, pay(other, extra(99)), pay(existing, atom(60), osmo(100)))
+		multi("repeat", all, pay(other, atom(10), extra(60)), pay(other, osmo(100)), pay(account(4).String(), atom(50), extra(39)))
+		multi("self", all, pay(sender, atom(15), extra(98)), pay(existing, atom(45), osmo(100), extra(1)))
+		multi("one-voucher", sdk.Coins{atom(60)}, pay(protorev, atom(60)))
+		multi("different-totals", all, pay(other, atom(60), osmo(99), extra(99)))
+		multi("different-denoms", sdk.Coins{atom(5)}, pay(other, extra(5)))
+		multi("not-enough", sdk.Coins{atom(2), osmo(101)}, pay(other, atom(2), osmo(101)))
+		multi("blocked", all, pay(other, atom(60)), pay(gov, osmo(100), extra(99)))
+		disabled := sdk.NewInt64Coin("udisabled", 1)
+		multi("disabled-before-blocked", sdk.Coins{atom(1), disabled}, pay(gov, atom(1), disabled))
+		multi("unsorted", sdk.Coins{osmo(1), atom(1)}, pay(other, atom(1), osmo(1)))
+		multi("duplicate", sdk.Coins{atom(2)}, pay(other, atom(1), atom(1)))
+		multi("nonpositive", sdk.Coins{atom(2)}, pay(other, atom(2), osmo(0)))
+		multi("no-coins", all, pay(other))
+		multi("no-payees", all)
+		handle("two-senders", &bank.MsgMultiSend{Inputs: []bank.Input{{Address: sender, Coins: all}, {Address: existing, Coins: coins(1)}}})
+		handle("missing", &bank.MsgMultiSend{})
 	case "bank":
 		for _, dst := range []struct{ name, to string }{{"blocked", gov}, {"allowed", protorev}, {"new", other}, {"existing", existing}} {
 			handle("send-"+dst.name, &bank.MsgSend{FromAddress: sender, ToAddress: dst.to, Amount: coins(10)})
@@ -235,7 +271,7 @@ func main() {
 			handle("periodic-"+tc.name, &vest.MsgCreatePeriodicVestingAccount{FromAddress: sender, ToAddress: tc.to, StartTime: tc.start, VestingPeriods: tc.periods})
 		}
 	default:
-		panic("expected bank, vesting or schedules")
+		panic("expected bank, multidenom, vesting or schedules")
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
