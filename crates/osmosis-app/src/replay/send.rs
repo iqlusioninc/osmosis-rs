@@ -10,7 +10,7 @@ mod reference;
 #[cfg(test)]
 mod signed_vesting;
 
-pub(super) use recipients::{blocked, module_recipient, modules_by_name, registered};
+pub(super) use recipients::{blocked, force_modules, module_recipient, registered};
 
 use anyhow::{Result, ensure};
 use celestia_proto::cosmos::bank::v1beta1::Params;

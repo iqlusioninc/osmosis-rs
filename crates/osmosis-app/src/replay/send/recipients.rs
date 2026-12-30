@@ -6,7 +6,7 @@ use std::{collections::BTreeSet, sync::OnceLock};
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::auth::v1beta1::ModuleAccount;
-use cosmos_sdk_types::address::ModuleAccounts;
+use cosmos_sdk_types::{address::ModuleAccounts, tokenfactory::force::Modules};
 
 use super::{balances, decode};
 
@@ -48,15 +48,9 @@ const MODULES: ModuleAccounts = ModuleAccounts {
     also_blocked: &[],
 };
 
-type Module = (&'static str, &'static [&'static str]);
-
-pub(in crate::replay) fn modules_by_name() -> &'static [Module] {
-    static SORTED: OnceLock<Vec<Module>> = OnceLock::new();
-    SORTED.get_or_init(|| {
-        let mut modules = MODULES.permissions.to_vec();
-        modules.sort_unstable_by_key(|(name, _)| *name);
-        modules
-    })
+pub(in crate::replay) fn force_modules() -> &'static Modules {
+    static SORTED: OnceLock<Modules> = OnceLock::new();
+    SORTED.get_or_init(|| Modules::new(MODULES))
 }
 
 // Token factory excludes all named modules, including bank receivers.

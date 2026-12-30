@@ -69,7 +69,9 @@ pub(super) fn rejection_code(error: &anyhow::Error) -> Option<u32> {
     } else if error.is::<crate::wasm::ContractRejection>() {
         Some(cosmos_sdk_wasmd::errors::EXECUTE_FAILED)
     } else {
-        None
+        error
+            .downcast_ref::<factory::ForceTransferRejected>()
+            .map(|error| error.0)
     }
 }
 
@@ -519,6 +521,9 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         bytes: &[u8],
         depth: usize,
     ) -> Result<Vec<u8>> {
+        if url == factory::FORCE {
+            return self.force_transfer(sender, bytes);
+        }
         if url == super::rewards::community::FUND {
             let msg = decode(bytes)?;
             self.fund_community_pool(sender, &msg)?;
