@@ -4,10 +4,13 @@
 use super::{Any, Coin, amount, balances, decode, protocol, send, swaps, twap, tx};
 use crate::pools::{LiquidityChange, settle_liquidity};
 use anyhow::{Result, ensure};
-use osmosis_state::{Changes, Store};
+use osmosis_state::{Changes, OrderedStore};
 use prost::Message;
 use serde_json::{Value, json};
 
+mod exit;
+
+pub(super) const EXIT_SWAP: &str = "/osmosis.gamm.v1beta1.MsgExitSwapShareAmountIn";
 pub(super) const EXIT: &str = "/osmosis.gamm.v1beta1.MsgExitPool";
 pub(super) const JOIN_EXACT_IN: &str = "/osmosis.gamm.v1beta1.MsgJoinSwapExternAmountIn";
 pub(super) const JOIN: &str = "/osmosis.gamm.v1beta1.MsgJoinPool";
@@ -72,6 +75,9 @@ fn parse(message: &Any) -> Result<(LiquidityChange, PoolMessage)> {
 }
 
 pub(super) fn legacy(message: &Any) -> Result<Value> {
+    if message.type_url == EXIT_SWAP {
+        return decode::<exit::ExitSwap>(&message.value)?.legacy();
+    }
     let (action, msg) = parse(message)?;
     let (kind, shares, limits) = match action {
         LiquidityChange::Join => (
@@ -106,13 +112,19 @@ pub(super) fn legacy(message: &Any) -> Result<Value> {
 }
 
 pub(super) fn apply(
-    store: &impl Store,
+    store: &impl OrderedStore,
     tx: &tx::Authenticated,
     message: &Any,
     changes: &mut Changes,
     touched: &mut swaps::Activity,
 ) -> Result<Vec<u8>> {
-    let (action, msg) = parse(message)?;
+    let (action, msg, convert) = if message.type_url == EXIT_SWAP {
+        let (msg, minimum) = decode::<exit::ExitSwap>(&message.value)?.split()?;
+        (LiquidityChange::Exit, msg, Some(minimum))
+    } else {
+        let (action, msg) = parse(message)?;
+        (action, msg, None)
+    };
     ensure!(msg.sender == tx.sender, "GAMM signer mismatch");
     let mut staged = Changes::default();
     let settled = settle_liquidity(
@@ -146,22 +158,34 @@ pub(super) fn apply(
     let denom = format!("gamm/pool/{}", msg.pool);
     let issuer = balances::module("gamm");
     let shares = &settled.shares;
+    // Publish both the proportional exit and the subsequent swaps only
+    // after the final minimum check. Failed exits must leave no hooks.
+    let mut activity = swaps::Activity::default();
+    if let [coin] = settled.coins.as_slice() {
+        for denom in settled.pool.denoms() {
+            if denom == coin.denom {
+                continue;
+            }
+            let (input, output) = if action == LiquidityChange::Exit {
+                (denom, coin.denom.as_str())
+            } else {
+                (coin.denom.as_str(), denom)
+            };
+            activity.swaps.push(protocol::Swap {
+                pool: msg.pool,
+                input: input.to_owned(),
+                output: output.to_owned(),
+            });
+        }
+    }
+    activity
+        .prices
+        .insert(msg.pool, twap::Prices::Gamm(settled.pool));
     let response = match action {
         LiquidityChange::Join | LiquidityChange::JoinExactIn => {
             balances::mint(store, &mut staged, &issuer, &denom, shares)?;
             balances::transfer(store, &mut staged, &issuer, &tx.address, &denom, shares)?;
             let inputs = if action == LiquidityChange::JoinExactIn {
-                // StoreJoinExitPoolSwaps follows the pool's sorted asset order.
-                let input = &settled.coins[0].denom;
-                for output in settled.pool.denoms() {
-                    if output != input {
-                        touched.swaps.push(protocol::Swap {
-                            pool: msg.pool,
-                            input: input.clone(),
-                            output: output.to_owned(),
-                        });
-                    }
-                }
                 // MsgJoinSwapExternAmountInResponse contains only field 1.
                 Vec::new()
             } else {
@@ -176,18 +200,32 @@ pub(super) fn apply(
         LiquidityChange::Exit => {
             balances::transfer(store, &mut staged, &tx.address, &issuer, &denom, shares)?;
             balances::burn(store, &mut staged, &issuer, &denom, shares)?;
-            Exited {
-                outputs: settled.coins,
+            if let Some(minimum) = convert {
+                exit::convert(
+                    store,
+                    &mut staged,
+                    &tx.address,
+                    msg.pool,
+                    &settled.coins,
+                    minimum,
+                    &mut activity,
+                )?
+            } else {
+                Exited {
+                    outputs: settled.coins,
+                }
+                .encode_to_vec()
             }
-            .encode_to_vec()
         }
     };
-    touched
-        .prices
-        .insert(msg.pool, twap::Prices::Gamm(settled.pool));
+    touched.swaps.extend(activity.swaps);
+    touched.prices.extend(activity.prices);
     changes.extend(staged);
     Ok(response)
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod exit_tests;

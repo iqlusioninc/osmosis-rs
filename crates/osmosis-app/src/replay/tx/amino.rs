@@ -129,6 +129,7 @@ pub(super) fn sign_bytes(
             crate::replay::lockup::LOCK => crate::replay::lockup::legacy(&entry.value)?,
             crate::replay::gamm::JOIN
             | crate::replay::gamm::EXIT
+            | crate::replay::gamm::EXIT_SWAP
             | crate::replay::gamm::JOIN_EXACT_IN => crate::replay::gamm::legacy(entry)?,
             crate::replay::liquidity::position::claim::SPREAD
             | crate::replay::liquidity::position::claim::INCENTIVES => {

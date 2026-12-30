@@ -759,6 +759,27 @@ fn concentrated_input_error(error: anyhow::Error) -> anyhow::Error {
     }
 }
 
+/// The GAMM keeper settles a swap against the current reserves. Direct
+/// exit swaps also use this path, outside poolmanager fees and volume.
+pub(super) fn settle_gamm(
+    store: &impl Store,
+    changes: &mut Changes,
+    sender: &[u8],
+    input: &str,
+    hop: &Hop,
+    quote: &Estimate,
+) -> Result<Prices> {
+    let output = &hop.token_out;
+    let net = &quote.input().net;
+    let pool = pools::update_gamm(store, changes, hop.pool_id, input, output, quote)?;
+    let address = balances::address(pool.address())?;
+    balances::transfer(store, changes, sender, &address, input, net)?;
+    balances::transfer(store, changes, &address, sender, output, quote.output())?;
+    update_liquidity(store, changes, GAMM, input, net, true)?;
+    update_liquidity(store, changes, GAMM, output, quote.output(), false)?;
+    Ok(Prices::Gamm(pool))
+}
+
 pub(super) fn apply_hop(
     store: &impl OrderedStore,
     changes: &mut Changes,
@@ -775,13 +796,10 @@ pub(super) fn apply_hop(
     if matches!(execution, Execution::ExactIn) {
         charge_taker_fee(store, changes, sender, input, &quote.input().fee)?;
     }
-    let (module, address, prices) = match quote {
+    let prices = match quote {
         Estimate::Balancer(_) | Estimate::Stableswap(_) => {
             execution.check_pool(MaximumInput::Gamm, net)?;
-            let pool = pools::update_gamm(store, changes, id, input, output, quote)?;
-            let address = balances::address(pool.address())?;
-            balances::transfer(store, changes, sender, &address, input, net)?;
-            (GAMM, address, Prices::Gamm(pool))
+            settle_gamm(store, changes, sender, input, hop, quote)?
         }
         Estimate::Concentrated(result) => {
             let mut pool = pools::concentrated(store, id)?;
@@ -800,17 +818,16 @@ pub(super) fn apply_hop(
                 .map_err(concentrated_input_error)?;
             super::liquidity::apply(store, changes, &mut pool, trader.time, input, result)?;
             changes.set(CL, key, pool.encode_to_vec());
-            (CL, address, Prices::concentrated(&pool)?)
+            let prices = Prices::concentrated(&pool)?;
+            balances::transfer(store, changes, &address, sender, output, quote.output())?;
+            // The concentrated keeper applies swap state and bank transfers
+            // before its limit check. Do not mask an earlier transfer failure.
+            execution.check_pool(MaximumInput::Concentrated, net)?;
+            update_liquidity(store, changes, CL, input, net, true)?;
+            update_liquidity(store, changes, CL, output, quote.output(), false)?;
+            prices
         }
     };
-    balances::transfer(store, changes, &address, sender, output, quote.output())?;
-    // The concentrated keeper applies swap state and bank transfers
-    // before its limit check. Do not mask an earlier transfer failure.
-    if matches!(quote, Estimate::Concentrated(_)) {
-        execution.check_pool(MaximumInput::Concentrated, net)?;
-    }
-    update_liquidity(store, changes, module, input, net, true)?;
-    update_liquidity(store, changes, module, output, quote.output(), false)?;
     // RouteExactAmountOut tracks volume on the pool input before the
     // router adds the taker fee. Exact input tracks the user payment.
     let volume = match execution {
