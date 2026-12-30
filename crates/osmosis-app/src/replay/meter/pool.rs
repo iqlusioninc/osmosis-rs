@@ -209,13 +209,15 @@ impl Meter {
         )
     }
 
+    // Return the call result and whether the parent still has an exact
+    // gas total. A supported but unpriced host query ends metering only.
     pub(in crate::replay) fn pool_call<T>(
         &mut self,
         store: &impl Store,
         contract: &str,
         kind: Call,
         run: impl FnOnce(&mut SudoGas) -> Result<T>,
-    ) -> Result<T> {
+    ) -> Result<(T, bool)> {
         let (setup, charge) = match kind {
             Call::Query => ("Loading CosmWasm module: query", "query smart"),
             Call::Sudo => ("Loading CosmWasm module: sudo", "Track contract call gas"),
@@ -229,33 +231,63 @@ impl Meter {
         let ready = child.wasm_setup(store, contract, setup);
         let mut gas = SudoGas::new(child.0);
         let result = ready.and_then(|()| run(&mut gas));
-        ensure!(gas.complete, "partial pool gas charge");
+        if !gas.complete {
+            return result.map(|value| (value, false));
+        }
         // osmoutils recovers the child panic, then bills its parent
         // even on failure. A child hitting only the module cap must not
         // become a transaction out-of-gas receipt.
         self.0
             .consume(gas.meter.consumed(), charge)
             .map_err(|e| anyhow::anyhow!("pool gas: {e:?}"))?;
+        result.map(|value| (value, true))
+    }
+
+    // A strict submessage limit isolates the bank keeper. If it panics
+    // out of gas, wasmd bills exactly the cap and discards the cache.
+    pub(in crate::replay) fn payout(
+        gas: &mut SudoGas,
+        store: &impl Store,
+        msg: &send::Send,
+        requested: Option<u64>,
+    ) -> Result<bool> {
+        use cosmos_sdk_wasmd::submessage::LimitedGas;
+
+        let limit = LimitedGas::select(gas.meter.limit(), gas.meter.consumed(), requested);
+        let mut child = match limit {
+            Some(cap) => Self::new(cap.units()),
+            None => Self(gas.meter.clone()),
+        };
+        let result = child.price_bank_send(store, msg);
+        if let Some(cap) = limit {
+            let exhausted = child.out_of_gas();
+            let (units, label) = cap.charge(child.0.consumed(), exhausted);
+            gas.meter
+                .consume(units, label)
+                .map_err(|e| anyhow::anyhow!("pool payout gas: {e:?}"))?;
+            ensure!(!exhausted, "pool bank submessage exceeded its gas limit");
+        } else {
+            gas.meter = child.0;
+        }
         result
     }
 
-    // The first bank message starts on the same child meter as sudo.
-    // Stop pricing at the debit, before any later messages or replies.
-    pub(in crate::replay) fn payout_prefix(
-        gas: &mut SudoGas,
-        store: &impl Store,
-        from: &[u8],
-        denom: &str,
-    ) -> Result<()> {
-        let mut meter = Meter(gas.meter.clone());
-        let result = (|| {
-            meter.send_enabled(store, denom)?;
-            if send::enabled_for(store, [denom])? {
-                meter.pool_hooks(store, from, denom)?;
-            }
-            Ok(())
-        })();
-        gas.meter = meter.0;
-        result
+    fn price_bank_send(&mut self, store: &impl Store, msg: &send::Send) -> Result<bool> {
+        let [coin] = msg.coins.as_slice() else {
+            return Ok(false);
+        };
+        let from = balances::address(&msg.from)?;
+        self.send_enabled(store, &coin.denom)?;
+        if !send::enabled_for(store, [coin.denom.as_str()])? {
+            return Ok(false);
+        }
+        self.pool_hooks(store, &from, &coin.denom)?;
+        // Derive encoded lengths from a private overlay. Only normal
+        // dispatch may publish a payment or create a recipient.
+        let mut writes = Changes::default();
+        send::pay(store, &from, &[], msg, &mut writes)?;
+        let to = balances::address(&msg.to)?;
+        self.send_balances(store, &writes.overlay(store), &from, &to, coin)?;
+        Ok(true)
     }
 }
