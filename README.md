@@ -1823,13 +1823,22 @@ and the final account check. At 79,309,577 the swap reached 742,936 gas
 within its 743,270 limit. The first post-handler read raised that to
 743,936. Replay reproduced SDK code 11 and discarded the swap writes.
 
+When the final concentrated pool rejects the minimum, the post-handler
+sees the provisional pool transfers and both trades. The last pool skips
+its aggregate liquidity and volume updates. The post-handler's account
+read can still exhaust the signed budget and replace code 1 with SDK
+code 11. The block pays at most the signed limit, even when the receipt
+reports a larger gas charge. Both errors discard the message writes.
+
 To compare both directions of a two-pool route, run
 `go run /path/to/osmosis-rs/scripts/record_native_gas.go --app-home DIR`
 from Osmosis v33.0.0 with a fresh directory for each run. Add `--reverse`
 for the self-priced final hop. The fixtures in
 `crates/osmosis-app/src/replay/meter/pool` contain keeper state and the
-meter readings before and after the classic post-handler. They exclude
-ante fees and signature checks.
+meter readings before and after the classic post-handler. The recorder
+also raises the minimum by one and calls BaseApp with eight budgets
+around the read charges. Its synthetic ante handler installs the signed
+gas limit and excludes ante fees and signature checks.
 
 When the only outer message is a delegation-only batch, it can use
 all 64 actions otherwise split across eight batches of eight. Blocks

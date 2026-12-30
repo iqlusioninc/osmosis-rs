@@ -56,7 +56,7 @@ pub(super) fn execute(
             token,
             hop,
             quote,
-            swaps::Execution::ExactIn,
+            swaps::Execution::ExactIn(None),
         )
         .with_context(|| format!("executing protocol hop in pool {}", hop.pool_id))?;
         prices.insert(hop.pool_id, price);

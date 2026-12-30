@@ -357,6 +357,19 @@ impl std::fmt::Display for MinimumOutput {
 
 impl std::error::Error for MinimumOutput {}
 
+// Typed context distinguishes an exactly priced minimum failure from
+// other routes that report the same keeper error without complete gas.
+#[cfg(feature = "wasm")]
+#[derive(Debug)]
+pub(super) struct MeteredMinimum(pub i64);
+
+#[cfg(feature = "wasm")]
+impl std::fmt::Display for MeteredMinimum {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "minimum rejected after {} gas", self.0)
+    }
+}
+
 // Transient swap hooks are ordered and consumed once per transaction.
 // EndBlock, in contrast, needs only the final price in each pool.
 #[derive(Default)]
@@ -497,7 +510,7 @@ pub(super) enum Observation<'a> {
         prices: &'a Prices,
         prior: &'a Changes,
         step: &'a Changes,
-        last: bool,
+        rejected: bool,
     },
     Accrual {
         key: &'a [u8],
@@ -638,12 +651,9 @@ impl Trade {
         {
             return Ok((self.settle(store, changes, time, touched)?, None));
         }
-        let minimum = amount(&self.trade.limit)?;
-        // Only the final pool receives the transaction minimum. The
-        // transient ProtoRev record grows at every swap in the route.
-        let one = Int::from_u64(1);
         let mut route = TransientRoute::default();
         let mut complete = true;
+        let mut priced_rejection = false;
         let response = self.settle_observed(store, changes, time, touched, |event| {
             if !complete {
                 return Ok(());
@@ -655,7 +665,7 @@ impl Trade {
                     quote: Estimate::Concentrated(result),
                     prior,
                     step,
-                    last,
+                    rejected,
                     ..
                 } => {
                     let payment = Input {
@@ -673,9 +683,10 @@ impl Trade {
                             &payment,
                             result,
                             &mut route,
-                            if last { &minimum } else { &one },
+                            rejected,
                         )
                     })?;
+                    priced_rejection = rejected && complete;
                 }
                 Observation::Accrual { key, prior, value } => {
                     meter.pool_step(|m| m.fee_accrual(key, prior, value))?;
@@ -683,7 +694,19 @@ impl Trade {
                 Observation::Hop { .. } => complete = false,
             }
             Ok(())
-        })?;
+        });
+        // Finalize invokes the classic post handler on the failed cache.
+        // If its read exhausts the meter, that error takes precedence.
+        let response = match response {
+            Err(error)
+                if priced_rejection
+                    && error.downcast_ref() == Some(&MinimumOutput::Concentrated) =>
+            {
+                let gas = meter.finish_direct_input(&changes.overlay(store))?;
+                return Err(error.context(MeteredMinimum(gas)));
+            }
+            other => other?,
+        };
         let gas = complete
             .then(|| meter.finish_direct_input(store))
             .transpose()?;
@@ -735,6 +758,7 @@ impl Trade {
             }
             .into_iter();
             for (index, hop) in hops.iter().enumerate() {
+                let mut input_limit = None;
                 let quote = match kind {
                     Kind::ExactIn => {
                         let quote = pools::swap_input(
@@ -754,7 +778,8 @@ impl Trade {
                             // The last native GAMM hop gets the message limit
                             // directly. No skim, pool update or volume write
                             // runs when SwapExactAmountIn rejects the quote.
-                            if minimum == MinimumOutput::Gamm && specified < amount(&trade.limit)? {
+                            let limit = amount(&trade.limit)?;
+                            if minimum == MinimumOutput::Gamm && specified < limit {
                                 ensure!(specified.is_positive(), "nonpositive GAMM quote");
                                 charge_taker_fee(
                                     store,
@@ -767,6 +792,7 @@ impl Trade {
                                     anyhow::Error::new(minimum).context(BeforeGammSettlement)
                                 );
                             }
+                            input_limit = Some(limit);
                         }
                         quote
                     }
@@ -777,6 +803,10 @@ impl Trade {
                         }
                         quote
                     }
+                };
+                let execution = match kind {
+                    Kind::ExactIn => Execution::ExactIn(input_limit.as_ref()),
+                    Kind::ExactOut => Execution::output(index, maximum.as_ref()),
                 };
                 let mut step = Changes::default();
                 let prices = apply_hop(
@@ -789,13 +819,13 @@ impl Trade {
                     input,
                     hop,
                     &quote,
-                    match kind {
-                        Kind::ExactIn => Execution::ExactIn,
-                        Kind::ExactOut => Execution::output(index, maximum.as_ref()),
-                    },
+                    execution,
                 )
                 .with_context(|| format!("executing swap in pool {}", hop.pool_id))?;
-                fees.charge(input, &quote.input().fee)?;
+                let rejected = execution.below_minimum(quote.output());
+                if !rejected {
+                    fees.charge(input, &quote.input().fee)?;
+                }
                 observe(Observation::Hop {
                     input,
                     hop,
@@ -803,10 +833,11 @@ impl Trade {
                     prices: &prices,
                     prior: changes,
                     step: &step,
-                    last: index + 1 == hops.len(),
+                    rejected,
                 })?;
-                activity.record(input, hop, prices);
                 changes.extend(step);
+                ensure!(!rejected, MinimumOutput::Concentrated);
+                activity.record(input, hop, prices);
                 input = &hop.token_out;
             }
             if let Some(limit) = &maximum {
@@ -910,7 +941,7 @@ pub(super) fn apply_hop(
     let id = hop.pool_id;
     let output = hop.token_out.as_str();
     let net = &quote.input().net;
-    if matches!(execution, Execution::ExactIn) {
+    if matches!(execution, Execution::ExactIn(_)) {
         charge_taker_fee(store, changes, sender, input, &quote.input().fee)?;
     }
     let prices = match quote {
@@ -940,6 +971,11 @@ pub(super) fn apply_hop(
             // The concentrated keeper applies swap state and bank transfers
             // before its limit check. Do not mask an earlier transfer failure.
             execution.check_pool(MaximumInput::Concentrated, net)?;
+            // Observe the partial cache before surfacing the minimum error.
+            // The keeper skips aggregate liquidity and volume on rejection.
+            if execution.below_minimum(quote.output()) {
+                return Ok(prices);
+            }
             update_liquidity(store, changes, CL, input, net, true)?;
             update_liquidity(store, changes, CL, output, quote.output(), false)?;
             prices
@@ -948,7 +984,7 @@ pub(super) fn apply_hop(
     // RouteExactAmountOut tracks volume on the pool input before the
     // router adds the taker fee. Exact input tracks the user payment.
     let volume = match execution {
-        Execution::ExactIn => &quote.input().gross,
+        Execution::ExactIn(_) => &quote.input().gross,
         Execution::ExactOut(_) => {
             charge_taker_fee(store, changes, sender, input, &quote.input().fee)?;
             net

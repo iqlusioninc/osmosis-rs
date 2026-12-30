@@ -17,10 +17,14 @@ impl Meter {
         input: &Input<'_>,
         quote: &Quote,
         route: &mut TransientRoute,
-        minimum: &crate::fees::Int,
+        rejected: bool,
     ) -> Result<bool> {
-        if !self.concentrated_input(store, delta, input, quote, route)? || &quote.output < minimum {
+        if !self.concentrated_input(store, delta, input, quote, route)? {
             return Ok(false);
+        }
+        // The minimum is checked after recording the transient swap.
+        if rejected {
+            return Ok(true);
         }
         self.concentrated_finish(store, delta, input)
     }

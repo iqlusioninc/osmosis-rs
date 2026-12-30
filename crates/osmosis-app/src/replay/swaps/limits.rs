@@ -37,7 +37,8 @@ impl std::error::Error for MaximumInput {}
 
 #[derive(Clone, Copy)]
 pub(in crate::replay) enum Execution<'a> {
-    ExactIn,
+    // Only the last pool of an unsplit route gets the message minimum.
+    ExactIn(Option<&'a Int>),
     ExactOut(Option<&'a Int>),
 }
 
@@ -46,6 +47,10 @@ impl<'a> Execution<'a> {
     // Later inputs and all split inputs are fixed by the backward plan.
     pub(in crate::replay) fn output(index: usize, maximum: Option<&'a Int>) -> Self {
         Self::ExactOut(if index == 0 { maximum } else { None })
+    }
+
+    pub(super) fn below_minimum(self, output: &Int) -> bool {
+        matches!(self, Self::ExactIn(Some(limit)) if output < limit)
     }
 
     pub(super) fn check_pool(self, pool: MaximumInput, net: &Int) -> Result<()> {
@@ -76,7 +81,7 @@ mod tests {
             assert_eq!(pool.code(), code);
             Execution::output(1, Some(&max)).check_pool(pool, &paid)?;
             Execution::output(0, None).check_pool(pool, &paid)?;
-            Execution::ExactIn.check_pool(pool, &paid)?;
+            Execution::ExactIn(None).check_pool(pool, &paid)?;
         }
         let err = MaximumInput::Router
             .check(&paid, &max)

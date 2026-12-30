@@ -134,7 +134,7 @@ fn execute<'a>(
             denom,
             step,
             &quote,
-            swaps::Execution::ExactIn,
+            swaps::Execution::ExactIn(None),
         )?;
         hooks.record(denom, step, price);
         changes.extend(delta);
