@@ -1,6 +1,6 @@
 //! Osmosis v33's custom token factory messenger.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use cosmos_sdk_json::decode::{Kind, ascii_field_index, parse};
 use cosmos_sdk_math::Int;
 use cosmos_sdk_types::address::bech32::{Codec, Error as AddressError};
@@ -9,8 +9,9 @@ use osmosis_state::OrderedStore;
 use super::factory::Rejected;
 use crate::replay::{
     Coin,
+    meter::Meter,
     registration::{
-        Create,
+        self, Create,
         authority::Update,
         supply::{Action, SupplyChange},
     },
@@ -103,7 +104,45 @@ fn account(text: &str) -> Result<Vec<u8>> {
 }
 
 impl<S: OrderedStore> super::Dispatch<'_, '_, S> {
-    pub(super) fn factory_custom(&mut self, contract: &str, raw: &[u8]) -> Result<()> {
+    pub(super) fn factory_capped(
+        &mut self,
+        contract: &str,
+        raw: &[u8],
+        requested: u64,
+    ) -> Result<()> {
+        let mut parent = self
+            .pool_meter
+            .take()
+            .context("capped child needs a proven parent meter")?;
+        let Some(limit) = parent.submessage_limit(requested) else {
+            self.pool_meter = Some(parent);
+            let result = self.factory_custom(contract, raw, true);
+            return self
+                .pool_meter
+                .as_mut()
+                .context("missing parent submessage meter")?
+                .recover_capped_blocking_hook(result);
+        };
+
+        // The factory publishes its candidate only after its keeper
+        // meter accepts every write. No failure commits child events.
+        self.pool_meter = Some(Meter::new(limit.units()));
+        let result = self.factory_custom(contract, raw, true);
+        let child = self
+            .pool_meter
+            .take()
+            .context("missing isolated submessage meter")?;
+        let result = parent.settle_capped_submessage(limit, child, result);
+        self.pool_meter = Some(parent);
+        result
+    }
+
+    pub(super) fn factory_custom(
+        &mut self,
+        contract: &str,
+        raw: &[u8],
+        capped: bool,
+    ) -> Result<()> {
         let (branch, fields) = binding(raw)?;
         // The custom messenger calls the keeper directly. The contract
         // supplies the sender and no SDK response is returned.
@@ -111,6 +150,13 @@ impl<S: OrderedStore> super::Dispatch<'_, '_, S> {
             0 => {
                 let message = Create::new(contract, fields.denom);
                 message.validate().context(Rejected::custom(4))?;
+                if capped {
+                    let state = self.changes.overlay(self.store);
+                    ensure!(
+                        registration::creation_fee(&state)?.is_none(),
+                        "capped denom creation requires an empty fee"
+                    );
+                }
                 self.create_denom(&message)?;
                 Ok(())
             }

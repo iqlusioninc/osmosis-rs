@@ -1436,6 +1436,14 @@ recipient. A rejected payment rolls both steps back. Custom `burn_tokens`
 burns from the contract and ignores the supplied burn address.
 `change_admin` requires a Bech32 recipient and canonicalizes it before handoff.
 
+Replay handles a gas cap on a sole custom token factory child when the
+parent gas meter is known and the contract requests no reply. A cap below
+the parent's remaining gas uses an isolated meter. Hitting it discards the
+child and bills the cap. A blocking bank hook that catches its own gas
+panic returns an error and bills its raw gas. A cap at or above the
+remaining gas uses the parent meter. Capped denomination creation
+requires an empty creation fee.
+
 The SDK envelope also supports `MsgChangeAdmin` and
 `MsgSetDenomMetadata` from the current administrator contract. Later
 messages see the updated administrator and metadata. Successful replies

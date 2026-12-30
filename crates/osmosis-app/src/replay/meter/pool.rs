@@ -7,12 +7,13 @@ mod concentrated;
 mod tests;
 
 use anyhow::{Context as _, Result, ensure};
-use cosmos_sdk_gas::GasConfig;
+use cosmos_sdk_gas::{ChargeError, GasConfig};
 use cosmos_sdk_store::tokenfactory;
+use cosmos_sdk_wasmd::submessage::{ChildExit, LimitedGas};
 use osmosis_state::{Changes, Store};
 use prost::Message;
 
-use super::{DENOM, KV, Meter, balances, send};
+use super::{DENOM, KV, Meter, RecoveredBlockingHookGas, balances, send};
 use crate::fees::Quote;
 use crate::pools::{self, Hop};
 use crate::replay::{protocol::Swap, read, swaps};
@@ -31,6 +32,30 @@ impl std::fmt::Display for PoolOutOfGas {
 }
 
 impl std::error::Error for PoolOutOfGas {}
+
+// wasmd catches the isolated child gas panic. The outer SDK meter does
+// not unwind and its transaction post handler can still run.
+#[derive(Debug)]
+pub(in crate::replay) struct CappedSubmessageOutOfGas;
+
+impl std::fmt::Display for CappedSubmessageOutOfGas {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SubMsg hit gas limit")
+    }
+}
+
+impl std::error::Error for CappedSubmessageOutOfGas {}
+
+#[derive(Debug)]
+pub(in crate::replay) struct CappedBlockingHookOutOfGas;
+
+impl std::fmt::Display for CappedBlockingHookOutOfGas {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("blocking bank hook hit gas limit")
+    }
+}
+
+impl std::error::Error for CappedBlockingHookOutOfGas {}
 
 pub(super) fn supported(store: &impl Store, msg: &swaps::ExactIn) -> Result<bool> {
     let Some(first) = msg.routes.first() else {
@@ -68,13 +93,78 @@ pub(in crate::replay) struct TransientRoute {
 }
 
 impl Meter {
+    pub(in crate::replay) fn submessage_limit(&self, requested: u64) -> Option<LimitedGas> {
+        LimitedGas::select(self.0.limit(), self.0.consumed(), Some(requested))
+    }
+
+    pub(in crate::replay) fn recover_capped_blocking_hook(
+        &mut self,
+        result: Result<()>,
+    ) -> Result<()> {
+        if result
+            .as_ref()
+            .is_err_and(|error| error.is::<RecoveredBlockingHookGas>())
+        {
+            // wasmd observes the returned keeper error before the
+            // post-handler can add the next flat read.
+            self.0.rewind_to_first_out_of_gas();
+            return Err(CappedBlockingHookOutOfGas.into());
+        }
+        result
+    }
+
+    pub(in crate::replay) fn settle_capped_submessage(
+        &mut self,
+        limit: LimitedGas,
+        mut child: Self,
+        result: Result<()>,
+    ) -> Result<()> {
+        let result = child.recover_capped_blocking_hook(result);
+        let exhausted = child.out_of_gas()
+            && !result
+                .as_ref()
+                .is_err_and(|error| error.is::<CappedBlockingHookOutOfGas>());
+        if exhausted {
+            ensure!(
+                result
+                    .as_ref()
+                    .is_err_and(|error| error.is::<PoolOutOfGas>()),
+                "isolated meter exhausted without a proven gas failure"
+            );
+        }
+        let exit = if exhausted {
+            ChildExit::OutOfGas
+        } else {
+            ChildExit::Returned
+        };
+        if let Err(error) = limit.settle(child.0.consumed(), exit, |units, label| {
+            self.0.consume_deferred(units, label)
+        }) {
+            return match error {
+                ChargeError::OutOfGas { consumed, .. } => Err(PoolOutOfGas(consumed).into()),
+                ChargeError::Overflow => anyhow::bail!("parent gas overflow"),
+            };
+        }
+        if exhausted {
+            return Err(CappedSubmessageOutOfGas.into());
+        }
+        result
+    }
+
     pub(in crate::replay) fn pool_step<T>(
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
         let result = f(self);
         if self.0.is_past_limit() {
-            return Err(PoolOutOfGas(self.0.consumed()).into());
+            let error = anyhow::Error::new(PoolOutOfGas(self.0.consumed()));
+            if result
+                .as_ref()
+                .is_err_and(|error| error.is::<RecoveredBlockingHookGas>())
+            {
+                return Err(error.context(RecoveredBlockingHookGas));
+            }
+            return Err(error);
         }
         result
     }
@@ -388,8 +478,6 @@ impl Meter {
         requested: Option<u64>,
         price: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
-        use cosmos_sdk_wasmd::submessage::LimitedGas;
-
         let limit = LimitedGas::select(gas.meter.limit(), gas.meter.consumed(), requested);
         let mut child = match limit {
             Some(cap) => Self::new(cap.units()),

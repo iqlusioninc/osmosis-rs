@@ -96,6 +96,18 @@ pub(super) fn covers(
     }
 }
 
+// The blocking hook catches its SDK read panic and returns a keeper error.
+#[derive(Debug)]
+struct RecoveredBlockingHookGas;
+
+impl std::fmt::Display for RecoveredBlockingHookGas {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("blocking bank hook recovered a gas panic")
+    }
+}
+
+impl std::error::Error for RecoveredBlockingHookGas {}
+
 #[derive(Clone)]
 pub(super) struct Meter(TransactionGas);
 
@@ -103,6 +115,13 @@ impl Meter {
     #[cfg(all(test, feature = "wasm"))]
     pub(in crate::replay) fn test_consumed(&self) -> u64 {
         self.0.consumed()
+    }
+
+    #[cfg(all(test, feature = "wasm"))]
+    pub(in crate::replay) fn test_charge(&mut self, units: u64) -> Result<()> {
+        self.0
+            .consume(units, "test parent gas")
+            .map_err(|error| anyhow::anyhow!("test gas: {error:?}"))
     }
 
     pub(super) fn new(limit: u64) -> Self {
@@ -238,15 +257,21 @@ impl Meter {
     }
 
     fn factory_payment_hooks(&mut self, store: &impl Store, denom: &str) -> Result<()> {
-        let charge = self.denom_hooks(store, denom);
+        let key = tokenfactory::before_send_hook_key(denom);
+        let blocking = self.denom_hook(store, &key);
+        let blocking_recovered = self.out_of_gas();
+        let charge = blocking.and_then(|()| self.cached(&key, &[]));
         if self.out_of_gas() {
-            // Each hook recovers its read panic. Exhausting the blocking
-            // hook reaches the post-handler; exhausting the tracking hook
-            // reaches LockedCoins. Both next reads panic at ReadFlat.
-            self.charge(StoreCharge {
+            // Uncapped native accounting reaches the post-handler after
+            // blocking fails, or LockedCoins after tracking fails.
+            let next = self.charge(StoreCharge {
                 amount: Some(KV.read_cost_flat),
                 descriptor: "ReadFlat",
-            })?;
+            });
+            if blocking_recovered {
+                return next.context(RecoveredBlockingHookGas);
+            }
+            next?;
         }
         charge
     }

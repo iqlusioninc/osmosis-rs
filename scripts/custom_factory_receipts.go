@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"strings"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/runtime"
 	"github.com/cosmos/cosmos-sdk/testutil"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	authkeeper "github.com/cosmos/cosmos-sdk/x/auth/keeper"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	bankkeeper "github.com/cosmos/cosmos-sdk/x/bank/keeper"
@@ -50,10 +52,6 @@ type env struct {
 }
 
 func setup(contractBytes int) *env {
-	cfg := sdk.GetConfig()
-	cfg.SetBech32PrefixForAccount("osmo", "osmopub")
-	cfg.SetBech32PrefixForValidator("osmovaloper", "osmovaloperpub")
-	cfg.SetBech32PrefixForConsensusNode("osmovalcons", "osmovalconspub")
 	akKey, bankKey, tfKey := storetypes.NewKVStoreKey("auth"), storetypes.NewKVStoreKey("bank"), storetypes.NewKVStoreKey("tokenfactory")
 	paramKey, transKey := storetypes.NewKVStoreKey("params"), storetypes.NewTransientStoreKey("transient")
 	ctx := testutil.DefaultContextWithKeys(map[string]*storetypes.KVStoreKey{"auth": akKey, "bank": bankKey, "tokenfactory": tfKey, "params": paramKey}, map[string]*storetypes.TransientStoreKey{"transient": transKey}, nil)
@@ -197,7 +195,7 @@ func runN(name, raw string, n int, pre func(*env)) {
 
 func run(name, raw string, pre func(*env)) { runN(name, raw, 20, pre) }
 
-func main() {
+func defaultMain() {
 	fmt.Println("case\tresult\tabci_code\tcodespace\tgas\tevents_json\tstate_json\tinput_json\tfallback_calls\terror")
 	run("create", `{"create_denom":{"subdenom":"json"}}`, nil)
 	runN("create-contract-32-byte", `{"create_denom":{"subdenom":"wide"}}`, 32, nil)
@@ -241,4 +239,98 @@ func main() {
 			panic(err)
 		}
 	})
+}
+
+func main() {
+	cfg := sdk.GetConfig()
+	cfg.SetBech32PrefixForAccount("osmo", "osmopub")
+	cfg.SetBech32PrefixForValidator("osmovaloper", "osmovaloperpub")
+	cfg.SetBech32PrefixForConsensusNode("osmovalcons", "osmovalconspub")
+	caps := flag.Bool("caps", false, "run the capped submessage cases")
+	flag.Parse()
+	if *caps {
+		runCaps()
+		return
+	}
+	defaultMain()
+}
+
+const parentPreludeGas uint64 = 1000
+
+func cappedCase(name string, parentLimit, cap uint64, recipient string) {
+	f := setup(32)
+	denom := f.create("coin")
+	input := fmt.Sprintf(`{"mint_tokens":{"denom":%q,"amount":"9","mint_to_address":%q}}`, denom, recipient)
+	ctx := f.ctx.WithGasMeter(storetypes.NewGasMeter(parentLimit)).WithEventManager(sdk.NewEventManager())
+	ctx.GasMeter().ConsumeGas(parentPreludeGas, "parent pre-charge")
+	parentBefore := ctx.GasMeter().GasConsumed()
+	parentRemaining := ctx.GasMeter().Limit() - parentBefore
+	capApplied := cap < parentRemaining
+
+	submessage := wasmvmtypes.SubMsg{
+		Msg:      wasmvmtypes.CosmosMsg{Custom: json.RawMessage(input)},
+		GasLimit: &cap,
+		ReplyOn:  wasmvmtypes.ReplyNever,
+	}
+	dispatcher := wasmkeeper.NewMessageDispatcher(f.msg, nil)
+	var dispatchErr error
+	outcome := "ok"
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if _, isOutOfGas := recovered.(storetypes.ErrorOutOfGas); isOutOfGas {
+					outcome = "parent_oog_panic"
+					dispatchErr = errorsmod.Wrap(sdkerrors.ErrOutOfGas, "parent gas meter exhausted")
+					return
+				}
+				panic(recovered)
+			}
+		}()
+		_, dispatchErr = dispatcher.DispatchSubmessages(ctx, f.contract, "", []wasmvmtypes.SubMsg{submessage})
+	}()
+	if dispatchErr != nil && outcome != "parent_oog_panic" {
+		outcome = "returned_error"
+	}
+	afterRaw := ctx.GasMeter().GasConsumed()
+	afterCharged := ctx.GasMeter().GasConsumedToLimit()
+	codespace, code, _ := errorsmod.ABCIInfo(dispatchErr, false)
+
+	// Snapshot with an infinite meter so a recovered parent OOG remains inspectable.
+	snapshotCtx := ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	state := map[string]string{
+		"denom":         denom,
+		"supply":        f.bank.GetSupply(snapshotCtx, denom).Amount.String(),
+		"contract":      balance(f, f.contract, denom),
+		"other":         balance(f, f.other, denom),
+		"contract_addr": f.contract.String(),
+		"other_addr":    f.other.String(),
+	}
+	stateJSON := compactJSON(state)
+	inputJSON := compactJSON(input)
+	eventsJSON := compactJSON(ctx.EventManager().Events())
+	fmt.Printf("%s\t%d\t%d\t%d\t%d\t%t\t%s\t%d\t%s\t%d\t%d\t%d\t%d\t%s\t%s\t%s\n",
+		name, parentLimit, parentRemaining, parentBefore, cap, capApplied, outcome, code, codespace,
+		afterRaw, afterCharged, afterRaw-parentBefore, afterCharged-parentBefore, eventsJSON, stateJSON, inputJSON)
+}
+
+func runCaps() {
+	fmt.Println("case\tparent_limit\tparent_remaining_before\tparent_before\trequested_cap\tcap_applied\toutcome\tabci_code\tcodespace\tparent_after_raw\tparent_after_charged\tparent_increment_raw\tparent_increment_charged\tevents_json\tstate_json\tinput_json")
+	other := sdk.AccAddress(strings.Repeat("\x22", 20))
+	distribution := authtypes.NewModuleAddress("distribution")
+	const requiredMintGas uint64 = 61970
+
+	cappedCase("cap-zero", 100000, 0, other.String())
+	cappedCase("cap-one-below-required", 100000, requiredMintGas-1, other.String())
+	cappedCase("cap-exact-required", 100000, requiredMintGas, other.String())
+	cappedCase("cap-one-above-required", 100000, requiredMintGas+1, other.String())
+	cappedCase("cap-equals-parent-remaining-one-below", parentPreludeGas+requiredMintGas-1, requiredMintGas-1, other.String())
+	cappedCase("cap-equals-parent-remaining-exact", parentPreludeGas+requiredMintGas, requiredMintGas, other.String())
+	cappedCase("cap-exceeds-parent-remaining", parentPreludeGas+requiredMintGas-1, requiredMintGas, other.String())
+	cappedCase("hook-code12-caught-over-cap", 1000000, 22200, other.String())
+	cappedCase("hook-code12-later-read", 1000000, 42500, other.String())
+	cappedCase("hook-code12-parent-shared-meter", parentPreludeGas+22200, 22200, other.String())
+	cappedCase("hook-code12-parent-settlement-oog", parentPreludeGas+23000, 22200, other.String())
+	cappedCase("module-failure-ample-cap", 200000, 100000, distribution.String())
+	cappedCase("module-failure-cap-exact", 200000, 42413, distribution.String())
+	cappedCase("module-failure-cap-one-below", 200000, 42412, distribution.String())
 }

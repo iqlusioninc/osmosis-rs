@@ -49,3 +49,13 @@ bank hook installed, mint self and other each consume 55,802 gas from a
 20-byte sender. A 32-byte sender's mint to another account consumes 61,970
 gas. The module recipient failures consume 37,817 gas and roll back
 supply and events.
+
+## Capped submessages
+
+Run the same Go command with `--caps` after `"$recorder"` and compare
+all 16 columns with `go-capped-receipts.tsv`. These 14 cases use a
+32-byte contract and the v33 wasmd dispatcher. They record raw and
+limit-clamped gas, ABCI status, event order and the resulting balances
+before the application post-handler. A hook that recovers its own gas
+panic returns a keeper error. The dispatcher charges its raw usage to
+the parent, which can itself run out of gas during settlement.
