@@ -1,7 +1,8 @@
-//! Add one coin to an existing, non-unlocking period lock.
+//! Add tokens to an existing period lock or begin its unlock.
 
 mod accumulation;
 mod rewards;
+pub(super) mod unlock;
 pub(super) use rewards::{Stake, eligible};
 #[cfg(test)]
 mod tests;
@@ -91,15 +92,16 @@ fn existing_id(store: &impl OrderedStore, owner: &[u8], denom: &str, ns: u64) ->
     Ok(suffix.try_into()?)
 }
 
-fn check_hooks(store: &impl OrderedStore, id: &[u8; 8]) -> Result<()> {
+fn has_synthetic(store: &impl OrderedStore, id: &[u8; 8]) -> Result<bool> {
     let synthetic = [b"\x0f\xff".as_slice(), id].concat();
     let end = prefix_end(&synthetic).context("invalid synthetic lock prefix")?;
-    ensure!(
-        store
-            .first_in_range(STORE, &synthetic, &end, false)?
-            .is_none(),
-        "synthetic lock unsupported"
-    );
+    Ok(store
+        .first_in_range(STORE, &synthetic, &end, false)?
+        .is_some())
+}
+
+fn check_hooks(store: &impl OrderedStore, id: &[u8; 8]) -> Result<()> {
+    ensure!(!has_synthetic(store, id)?, "synthetic lock unsupported");
     let link = [b"\x05".as_slice(), id].concat();
     ensure!(
         store.get("superfluid", &link)?.is_none(),

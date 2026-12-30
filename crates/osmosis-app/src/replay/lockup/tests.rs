@@ -96,3 +96,148 @@ fn signed_addition_to_period_lock() -> Result<()> {
     assert_eq!(attempted.iter().count(), 0);
     Ok(())
 }
+
+#[test]
+fn signed_unlock_moves_duration_and_time_indexes() -> Result<()> {
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../../osmosis-verify/tests/fixtures/unlock-79297074.json"
+    ))?);
+    let hash = hex::decode("22C9FF994718DF7CE45ABC8CBAB92C23A1F9800D4BA24681CEA7EEE5B576861A")?;
+    let mut chain = Follower::for_replay(&rpc, 79_297_074, &hash, Config::default())?;
+    let now = Time::from_unix(1_798_416_120, 0);
+    let verified = chain.advance(&rpc, now)?;
+    let next = chain.advance(&rpc, now)?;
+    let block = verified.block();
+    let before = State::new(&rpc, &verified);
+    let after = State::new(&rpc, &next);
+    let mut ante = Changes::default();
+    let signed = tx::authenticate(&before, &block.header, &block.data.txs[0].0, 1, &mut ante)?;
+    assert_eq!(signed.messages.len(), 1);
+    assert_eq!(
+        signed.messages[0].type_url,
+        "/osmosis.lockup.MsgBeginUnlocking"
+    );
+    let delivered = run_messages(
+        &ante.overlay(&before),
+        &block.header,
+        &signed,
+        #[cfg(feature = "wasm")]
+        None,
+        #[cfg(feature = "wasm")]
+        0,
+    )?;
+    let transition = Transition {
+        receipts: vec![delivered.receipt],
+        changes: delivered.changes,
+    };
+    transition.check_results(next.previous_results())?;
+    let mut moved = [0; 3];
+    for (store, key, value) in transition.changes.iter() {
+        assert_eq!(store, "lockup");
+        let old = before.get(store, key)?;
+        assert_eq!(
+            value,
+            after.get(store, key)?.as_deref(),
+            "{}",
+            hex::encode(key)
+        );
+        // Four historical timestamp references can already be absent.
+        if key[0] == 3 && key[2] >= 11 {
+            assert!(old.is_none());
+            assert!(value.is_none());
+            continue;
+        }
+        assert_ne!(value, old.as_deref());
+        match key[0] {
+            2 => moved[0] += 1,
+            3 => {
+                assert!(value.is_none());
+                moved[1] += 1;
+            }
+            4 => {
+                assert_eq!(value, Some(1_765_137u64.to_be_bytes().as_slice()));
+                moved[2] += 1;
+            }
+            _ => anyhow::bail!("unexpected unlock write"),
+        }
+    }
+    assert_eq!(moved, [1, 4, 8]);
+    Ok(())
+}
+
+#[test]
+fn begin_unlocking_matches_v33_keeper() -> Result<()> {
+    use super::unlock::{self, Outcome};
+    use crate::replay::recorded::Empty;
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+    type Rows = BTreeMap<String, String>;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Case {
+        name: String,
+        sender: String,
+        request: String,
+        amino: serde_json::Value,
+        parent: Rows,
+        code: u32,
+        response: String,
+        writes: Rows,
+    }
+    let cases: Vec<Case> = serde_json::from_str(include_str!("unlock.json"))?;
+    assert_eq!(cases.len(), 10);
+    let now = Time::from_unix(1_750_000_000, 987_654_321);
+    for case in cases {
+        let mut records = Changes::default();
+        for (key, value) in case.parent {
+            records.set("lockup", hex::decode(key)?, hex::decode(value)?);
+        }
+        let parent = records.overlay(&Empty);
+        let raw = hex::decode(&case.request)?;
+        assert_eq!(unlock::legacy(&raw)?, case.amino, "{}", case.name);
+        let auth = tx::Authenticated {
+            sender: case.amino["value"]["owner"]
+                .as_str()
+                .context("owner")?
+                .to_owned(),
+            address: hex::decode(case.sender)?,
+            messages: Vec::new(),
+            gas_wanted: 0,
+        };
+        let mut changes = Changes::default();
+        let result = unlock::begin(&parent, now, &auth, &raw, &mut changes)
+            .with_context(|| case.name.clone())?;
+        let (code, output) = match result {
+            Outcome::Started(response) => (0, hex::encode(response)),
+            Outcome::Rejected(code) => {
+                assert_eq!(changes.iter().count(), 0, "{}", case.name);
+                (code, String::new())
+            }
+        };
+        assert_eq!(code, case.code, "{}", case.name);
+        assert_eq!(output, case.response, "{}", case.name);
+        let mut net = Rows::new();
+        for (store, key, value) in changes.iter() {
+            assert_eq!(store, "lockup");
+            if parent.get(store, key)?.as_deref() != value {
+                net.insert(
+                    hex::encode(key),
+                    value.map(hex::encode).unwrap_or_else(|| "-".into()),
+                );
+            }
+        }
+        assert_eq!(net, case.writes, "{}", case.name);
+        // A duplicate in the last index must discard the whole staged
+        // split, including the changed amount and the last lock ID.
+        if case.name == "split" {
+            let key = net.keys().next_back().context("unlock index")?;
+            assert!(key.starts_with("04ff0e"));
+            records.set("lockup", hex::decode(key)?, 54u64.to_be_bytes().to_vec());
+            let mut attempted = Changes::default();
+            let result = unlock::begin(&records.overlay(&Empty), now, &auth, &raw, &mut attempted)?;
+            assert!(matches!(result, Outcome::Rejected(18)));
+            assert_eq!(attempted.iter().count(), 0);
+        }
+    }
+    Ok(())
+}

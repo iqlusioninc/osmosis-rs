@@ -3,31 +3,13 @@
 
 use super::*;
 use crate::bank as balances;
+use crate::replay::recorded::Empty;
 use anyhow::Context as _;
 use bech32::{ToBase32 as _, Variant};
 use celestia_proto::cosmos::{base::v1beta1::Coin, staking::v1beta1 as stake};
 use cosmos_sdk_coins::staking::{BONDED_POOL, BondStatus};
 use cosmos_sdk_store::{address_key, bank, governance as keys, staking};
 use ctypes::Time;
-use osmosis_state::{Leaf, Neighbors, OrderedStore};
-
-struct Empty;
-impl Store for Empty {
-    fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
-        Ok(None)
-    }
-}
-impl OrderedStore for Empty {
-    fn neighbors(&self, _: &str, _: &[u8]) -> Result<Neighbors> {
-        Ok(Neighbors {
-            left: None,
-            right: None,
-        })
-    }
-    fn first_in_range(&self, _: &str, _: &[u8], _: &[u8], _: bool) -> Result<Option<Leaf>> {
-        Ok(None)
-    }
-}
 
 const ID: u64 = 37;
 const USER: [u8; 20] = [12; 20];

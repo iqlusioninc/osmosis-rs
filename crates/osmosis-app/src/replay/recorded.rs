@@ -2,7 +2,7 @@
 
 use anyhow::{Context as _, Result, ensure};
 use cosmos_sdk_store::bank;
-use osmosis_state::{Changes, Store};
+use osmosis_state::{Changes, Leaf, Neighbors, OrderedStore, Store};
 use osmosis_verify::source::Source;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -114,4 +114,23 @@ fn recorded_tree(
     ensure!(tree.version() == height, "wrong {name} parent");
     ensure!(tree.root_hash() == root, "{name} root mismatch");
     Ok(tree)
+}
+
+/// Empty base for a complete keeper fixture.
+pub(crate) struct Empty;
+impl Store for Empty {
+    fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+}
+impl OrderedStore for Empty {
+    fn neighbors(&self, _: &str, _: &[u8]) -> Result<Neighbors> {
+        Ok(Neighbors {
+            left: None,
+            right: None,
+        })
+    }
+    fn first_in_range(&self, _: &str, _: &[u8], _: &[u8], _: bool) -> Result<Option<Leaf>> {
+        Ok(None)
+    }
 }
