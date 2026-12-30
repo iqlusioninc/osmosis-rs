@@ -69,7 +69,8 @@ fn verifies_the_trusted_set_and_the_later_consensus_time() -> Result<()> {
     reject(&replace(31_904_920, prior), "trusted validator set")?;
     let mut missing = Changes::default();
     missing.remove(STORE, key(31_904_924));
-    reject(&missing, "missing ibc key")?;
+    // IBC classifies a missing latest consensus state as expired.
+    reject(&missing, "expired IBC client")?;
     let mut latest = Consensus::load(&parent, &key(31_904_924))?;
     latest.time = Consensus::load(&after, &key(31_904_925))?.time;
     reject(&replace(31_904_924, latest.clone()), "consensus time")?;

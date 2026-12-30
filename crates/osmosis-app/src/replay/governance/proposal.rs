@@ -74,7 +74,6 @@ pub(in crate::replay) enum Outcome {
 // Governance checks the action and its signer now. The IBC keeper
 // consults the two clients only if the proposal eventually passes.
 fn validate_action(action: &MsgRecoverClient) -> Option<u32> {
-    use cosmos_sdk_ibc::host::Identifier;
     use cosmos_sdk_types::address::bech32::Codec;
 
     let Ok(signer) = Codec::Sdk("osmo").decode(action.signer.as_bytes()) else {
@@ -82,12 +81,9 @@ fn validate_action(action: &MsgRecoverClient) -> Option<u32> {
     };
     let subject = &action.subject_client_id;
     let substitute = &action.substitute_client_id;
-    if subject == substitute
-        || [subject, substitute].iter().any(|id| {
-            crate::IBC_HOST
-                .validate_identifier(Identifier::Client, id.as_bytes())
-                .is_err()
-        })
+    if crate::IBC_HOST
+        .validate_recovery_ids(subject.as_bytes(), substitute.as_bytes())
+        .is_err()
     {
         return Some(12);
     }
