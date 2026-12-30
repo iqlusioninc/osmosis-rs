@@ -776,7 +776,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                         input,
                         hop,
                         &quote,
-                        swaps::Execution::ExactIn,
+                        swaps::Execution::ExactIn(Some(limit)),
                     )?;
                     let payment = super::meter::pool::Input {
                         sender: &account,
@@ -805,11 +805,11 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                                 &payment,
                                 result,
                                 &mut transient,
-                                limit,
+                                &result.output < limit,
                             ),
                             _ => Ok(false),
                         })?;
-                        if !complete {
+                        if !complete || quote.output() < limit {
                             self.pool_meter = None;
                         }
                     }

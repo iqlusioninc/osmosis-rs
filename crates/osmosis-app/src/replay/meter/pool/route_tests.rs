@@ -25,6 +25,23 @@ struct Fixture {
     gas_used: u64,
     amount_out: String,
     transient_route: Vec<Leg>,
+    rejected: Rejection,
+}
+
+#[derive(Deserialize)]
+struct Rejection {
+    msg: String,
+    message_gas: u64,
+    writes: Rows,
+    cases: Vec<PostReceipt>,
+}
+
+#[derive(Deserialize)]
+struct PostReceipt {
+    limit: u64,
+    gas_used: u64,
+    code: u32,
+    block_charge: u64,
 }
 
 #[derive(Deserialize)]
@@ -109,6 +126,100 @@ fn check_route(raw: &str) -> Result<()> {
     assert_eq!(failed.receipt.gas_used, Some(i64::try_from(charged)?));
     assert!(failed.changes.iter().next().is_none());
     assert!(failed.touched.swaps.is_empty());
+    Ok(())
+}
+
+#[test]
+fn pool_meter_charges_rejected_minimum_before_dropping_swaps() -> Result<()> {
+    for raw in [
+        include_str!("native-gas.json"),
+        include_str!("native-gas-reverse.json"),
+    ] {
+        let case: Fixture = serde_json::from_str(raw)?;
+        let parent = records(&case.before)?;
+        let store = parent.overlay(&Empty);
+        let (seconds, nanos) = cosmos_sdk_types::time::parse_rfc3339_nano(case.time.as_bytes())
+            .context("invalid block time")?;
+        let time = ctypes::Time::from_unix(seconds, nanos);
+        let rejected = case.rejected;
+        let msg = hex::decode(rejected.msg)?;
+        let trade = Trade::decode(&case.sender, &case.type_url, &msg)?;
+        assert_eq!(rejected.cases.len(), 8);
+        for row in rejected.cases {
+            assert!(row.limit >= rejected.message_gas);
+            let mut meter = Meter::new(row.limit);
+            let mut writes = Changes::default();
+            let mut touched = Activity::default();
+            let error = trade
+                .settle_metered_input(&store, &mut writes, time, &mut touched, &mut meter)
+                .err()
+                .context("the final pool must reject the increased minimum")?;
+            // Post sees both transfers but no final liquidity or volume updates.
+            assert_eq!(store_delta(&store, &writes, true)?, rejected.writes);
+            assert!(touched.swaps.is_empty());
+            let tx = Authenticated {
+                address: balances::address(&case.sender)?,
+                sender: case.sender.clone(),
+                messages: vec![Any {
+                    type_url: case.type_url.clone(),
+                    value: msg.clone(),
+                }],
+                gas_wanted: i64::try_from(row.limit)?,
+            };
+            let failed = Delivery::failed_direct_swap(&tx, writes, error)?;
+            assert_eq!(failed.receipt.code, row.code);
+            assert_eq!(failed.receipt.gas_wanted, tx.gas_wanted);
+            assert_eq!(failed.receipt.gas_used, Some(i64::try_from(row.gas_used)?));
+            assert_eq!(meter.test_consumed(), row.gas_used);
+            assert_eq!(meter.test_consumed().min(row.limit), row.block_charge);
+            assert!(failed.receipt.data.is_empty());
+            assert!(failed.changes.iter().next().is_none());
+            assert!(failed.touched.swaps.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pool_meter_does_not_price_a_rejection_after_an_unmetered_hop() -> Result<()> {
+    let case: Fixture = serde_json::from_str(include_str!("native-gas.json"))?;
+    let mut parent = records(&case.before)?;
+    let (seconds, nanos) = cosmos_sdk_types::time::parse_rfc3339_nano(case.time.as_bytes())
+        .context("invalid block time")?;
+    let time = ctypes::Time::from_unix(seconds, nanos);
+    let msg = hex::decode(case.rejected.msg)?;
+    let trade = Trade::decode(&case.sender, &case.type_url, &msg)?;
+    let route = ExactIn::decode(msg.as_slice())?;
+    // The meter stops at an unknown hook. A later minimum error cannot
+    // turn that partial charge into a measured transaction receipt.
+    let key = format!("\x14{}|beforeSwapExactAmountIn", route.routes[0].pool_id);
+    parent.set("concentratedliquidity", key.into_bytes(), vec![1]);
+    let mut meter = Meter::new(case.gas_used);
+    let mut writes = Changes::default();
+    let error = trade
+        .settle_metered_input(
+            &parent.overlay(&Empty),
+            &mut writes,
+            time,
+            &mut Activity::default(),
+            &mut meter,
+        )
+        .err()
+        .context("expected the final minimum error")?;
+    assert!(meter.test_consumed() < case.rejected.message_gas);
+    let tx = Authenticated {
+        address: balances::address(&case.sender)?,
+        sender: case.sender,
+        messages: vec![Any {
+            type_url: case.type_url,
+            value: msg,
+        }],
+        gas_wanted: i64::try_from(case.gas_used)?,
+    };
+    let failed = Delivery::failed_direct_swap(&tx, writes, error)?;
+    assert_eq!(failed.receipt.code, 1);
+    assert_eq!(failed.receipt.gas_used, None);
+    assert!(failed.changes.iter().next().is_none());
     Ok(())
 }
 

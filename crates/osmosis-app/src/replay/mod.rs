@@ -415,6 +415,12 @@ impl Delivery {
                 swaps::EXACT_IN | swaps::GAMM_EXACT_IN
             )
         {
+            #[cfg(feature = "wasm")]
+            if let Some(&swaps::MeteredMinimum(gas)) = error.downcast_ref() {
+                let mut failed = Self::failed_swap(tx, error)?;
+                failed.receipt.gas_used = Some(gas);
+                return Ok(failed);
+            }
             let code = if writes.iter().next().is_none() && error.is::<swaps::UnpaidTakerFee>() {
                 // The first debit failed. Only ante writes are visible.
                 5
