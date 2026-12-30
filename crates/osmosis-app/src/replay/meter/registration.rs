@@ -1,6 +1,8 @@
 //! Meter the Osmosis v33 token factory at each keeper operation. A new
 //! denomination is visible only after every message in its transaction succeeds.
 
+mod authority;
+
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
 use cosmos_sdk_math::Int;
@@ -13,7 +15,7 @@ use osmosis_state::{Changes, Store};
 use prost::Message;
 
 use super::{KV, Meter};
-use crate::replay::{Coin, balances, decode, read, rewards::community, send, tx};
+use crate::replay::{Any, Coin, balances, decode, read, rewards::community, send, tx};
 
 pub(in crate::replay) const CREATE: &str = "/osmosis.tokenfactory.v1beta1.MsgCreateDenom";
 
@@ -25,9 +27,16 @@ struct Create {
     subdenom: String,
 }
 
+pub(in crate::replay) fn supports(url: &str) -> bool {
+    matches!(url, CREATE | authority::CHANGE | authority::SET)
+}
+
 /// BaseApp validates every message before charging the transaction fee.
-pub(in crate::replay) fn validate(bytes: &[u8]) -> Result<()> {
-    let msg: Create = decode(bytes)?;
+pub(in crate::replay) fn validate(message: &Any) -> Result<()> {
+    if message.type_url != CREATE {
+        return authority::validate(message);
+    }
+    let msg: Create = decode(&message.value)?;
     balances::address(&msg.sender)?;
     cosmos_sdk_types::tokenfactory::create(
         DenomRules::for_sdk(crate::SDK_VERSION),
@@ -45,26 +54,29 @@ struct FeeCoin {
 }
 
 pub(in crate::replay) enum Outcome {
-    Created(Vec<u8>),
+    Applied(Vec<u8>),
     Rejected(u32),
 }
 
 pub(in crate::replay) fn apply(
     store: &impl Store,
     tx: &tx::Authenticated,
-    bytes: &[u8],
+    message: &Any,
     locked: &[(String, Int)],
     writes: &mut Changes,
     meter: Option<&mut Meter>,
 ) -> Result<Outcome> {
-    let msg: Create = decode(bytes)?;
-    ensure!(msg.sender == tx.sender, "factory signer mismatch");
     let mut keeper = Registration {
         store,
         writes,
         locked,
         meter,
     };
+    if message.type_url != CREATE {
+        return keeper.update(&tx.sender, message);
+    }
+    let msg: Create = decode(&message.value)?;
+    ensure!(msg.sender == tx.sender, "factory signer mismatch");
     let result = register::execute(
         osmosis_state::TOKEN_FACTORY_VERSION,
         DenomRules::for_sdk(crate::SDK_VERSION),
@@ -74,7 +86,7 @@ pub(in crate::replay) fn apply(
     );
     match result {
         // MsgCreateDenomResponse has a single string field with tag 1.
-        Ok(denom) => Ok(Outcome::Created(denom.encode_to_vec())),
+        Ok(denom) => Ok(Outcome::Applied(denom.encode_to_vec())),
         Err(register::Error::Native) => Ok(Outcome::Rejected(1)),
         Err(register::Error::Exists) => Ok(Outcome::Rejected(2)),
         Err(register::Error::Keeper(error)) if error.is::<balances::InsufficientBalance>() => {
@@ -230,11 +242,7 @@ impl<S: Store> register::Keeper for Registration<'_, S> {
             symbol: denom.to_owned(),
             ..Metadata::default()
         };
-        self.put(
-            "bank",
-            bank::denom_key(bank::DENOM_METADATA, denom.as_bytes()),
-            metadata.encode_to_vec(),
-        )
+        cosmos_sdk_types::tokenfactory::authority::MetadataKeeper::install(self, &metadata)
     }
 
     fn set_admin(&mut self, denom: &str, admin: &str) -> Result<()> {

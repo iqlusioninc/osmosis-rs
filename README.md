@@ -830,7 +830,8 @@ unchanged. Pass `receivers` to the Go recorder for nine cases including
 repeated recipients and a transfer to both new and existing accounts.
 
 An ordinary secp256k1 signer with a standard vesting account can use
-`MsgDelegate`, `MsgSend`, single-input `MsgMultiSend` and `MsgCreateDenom`.
+`MsgDelegate`, `MsgSend`, single-input `MsgMultiSend`, `MsgCreateDenom`,
+`MsgChangeAdmin` and `MsgSetDenomMetadata`.
 Replay checks the locked balance at block time before paying fees and
 before each ordinary transfer. Self-sends must cover the full debit. A delegation
 can use locked coins. The bank updates delegated vesting and free
@@ -855,6 +856,12 @@ fee and sequence change. Invalid denomination syntax stops replay before
 ante writes. The 28 signed Go cases compare result codes, gas for the 24
 admitted transactions and recorded store changes, including a successful
 retry after rollback.
+
+Pass `factory-authority` for `signed-factory-authority.json`. The 18 signed
+cases compare current administrator checks, metadata changes, handoffs and
+rollback. Replay validates every bank unit and alias before admission and
+looks up authority in the current transaction cache. Only the administrator
+record changes on handoff. The creator index stays with the original account.
 
 Pass `stake` to the same recorder to reproduce `signed-delegations.json`.
 It runs 24 signed transactions against a local validator. The Rust tests

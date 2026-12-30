@@ -405,8 +405,8 @@ fn envelope(bytes: &[u8], height: i64) -> Result<Envelope> {
     let auth: Auth = decode(&raw.auth)?;
     check_message_count(&body.messages)?;
     for message in &body.messages {
-        if message.type_url == super::registration::CREATE {
-            super::registration::validate(&message.value)?;
+        if super::registration::supports(&message.type_url) {
+            super::registration::validate(message)?;
         }
     }
     Rules::for_sdk(crate::SDK_VERSION)
