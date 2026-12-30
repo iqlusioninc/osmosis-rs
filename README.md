@@ -1631,9 +1631,15 @@ rejects a receiver of at least 4,096 bytes first. Both failures keep the
 receipt and discard application writes. An error acknowledgement for a
 refundable same-channel forward restores escrow and writes the error
 on the incoming packet. The regression uses a synthetic rejection with
-the signed pre-state of the successful relay at 79,257,963. Other
-destination channels, timeout retries and nonrefundable forwards stop
-replay.
+the signed pre-state of the successful relay at 79,257,963.
+
+Replay can settle an existing pending forward whose refund channel
+differs from the outgoing one. It checks the original receipt, channel
+state and capability owners before writing an acknowledgement. The
+shared policy selects escrow movement, voucher minting or burning. Bank
+and total escrow changes commit with the acknowledgement and removal
+of the pending record. New cross-channel sends, timeout retries and
+nonrefundable error recovery still stop replay.
 
 A Wasm hook credits the sender's local intermediary before calling the
 contract. A new recipient gets a base account. A successful hook must

@@ -1,7 +1,9 @@
 //! Original packet and later acknowledgement from the same classic transfer.
 use super::super::forward;
 use super::*;
-use celestia_proto::ibc::applications::transfer::v1::MsgTransfer;
+use celestia_proto::{
+    ibc::applications::transfer::v1::MsgTransfer, packetforward::v1::InFlightPacket,
+};
 
 #[derive(Deserialize)]
 struct Recorded {
@@ -357,5 +359,383 @@ fn forwarding_timeouts_use_go_duration_decoding() -> Result<()> {
     ] {
         assert!(outgoing(fields).is_err(), "{fields}");
     }
+    Ok(())
+}
+
+#[test]
+fn distinct_channel_refund_restores_the_original_escrow() -> Result<()> {
+    use cosmos_sdk_ibc::{forward as pfm, host, packet};
+    use cosmos_sdk_types::address::bech32::Codec;
+
+    // Move native escrow or restore vouchers previously burned on send.
+    for full_path in ["uosmo", "transfer/channel-8/uatom"] {
+        let (base, seed, packet, data, denom) = synthetic_cross_channel(full_path, true)?;
+        let state = seed.overlay(&base);
+        let source =
+            Codec::Auth("osmo").encode(&transfer::escrow_address("transfer", "channel-8"))?;
+        let target =
+            Codec::Auth("osmo").encode(&transfer::escrow_address("transfer", "channel-9"))?;
+        let initial = if full_path == "uosmo" {
+            amount(b"10")?
+        } else {
+            amount(b"0")?
+        };
+        assert_eq!(bank::supply(&state, &denom)?, initial);
+        assert_eq!(bank::balance(&state, &source, &denom)?, initial);
+        assert!(bank::balance(&state, &target, &denom)?.is_zero());
+        let checked = CheckedAck::parse(br#"{"error":"denied"}"#)?;
+        let mut writes = Changes::default();
+        assert!(forward::settle(
+            &state,
+            &mut writes,
+            &packet,
+            &data,
+            &checked,
+            false
+        )?);
+        let after = writes.overlay(&state);
+        assert!(bank::balance(&after, &source, &denom)?.is_zero());
+        assert_eq!(bank::balance(&after, &target, &denom)?, amount(b"10")?);
+        assert_eq!(bank::supply(&after, &denom)?, amount(b"10")?);
+        let total = transfer::total_escrow_for_denom_key(&denom);
+        assert_eq!(
+            cosmos_sdk_coins::escrow::canonical_total(after.get("transfer", &total)?.as_deref())?,
+            amount(b"10")?
+        );
+        let pending = pfm::refund_packet_key("channel-8", "transfer", packet.sequence);
+        assert!(after.get(pfm::STORE_KEY, &pending)?.is_none());
+        let ack = host::packet_acknowledgement_key("transfer", "channel-9", 7);
+        assert_eq!(
+            after.get("ibc", &ack)?,
+            Some(packet::commit_acknowledgement(&checked.wire).to_vec())
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_nonrefundable_acknowledgement_fails_closed() -> Result<()> {
+    use cosmos_sdk_ibc::{forward as pfm, host};
+
+    let (_, _, state) = fixture()?;
+    let message: MsgAcknowledgement = state.message(relay::ACK)?;
+    let packet = message.packet.context("missing forward")?;
+    let data = Transfer::decode(&packet.data)?;
+    let key = pfm::refund_packet_key(&packet.source_channel, &packet.source_port, packet.sequence);
+    let mut entries = state.before.clone();
+    let record = entries
+        .iter_mut()
+        .find(|(store, encoded_key, _)| {
+            store == pfm::STORE_KEY && encoded_key == &hex::encode(&key)
+        })
+        .context("missing synthetic in-flight record")?;
+    let raw = hex::decode(record.2.as_deref().context("missing record bytes")?)?;
+    let mut pending: InFlightPacket = decode(&raw)?;
+    pending.nonrefundable = true;
+    record.2 = Some(hex::encode(pending.encode_to_vec()));
+    let synthetic = Case {
+        height: state.height,
+        time: state.time,
+        transaction: state.transaction.clone(),
+        before: entries,
+        expected: Vec::new(),
+    };
+    let mut writes = Changes::default();
+    let checked = CheckedAck::parse(br#"{"error":"denied"}"#)?;
+    assert!(forward::settle(&synthetic, &mut writes, &packet, &data, &checked, false).is_err());
+    assert_eq!(writes.iter().count(), 0);
+    let receipt = host::packet_receipt_key(
+        "transfer",
+        &pending.refund_channel_id,
+        pending.refund_sequence,
+    );
+    assert!(synthetic.get("ibc", &receipt)?.is_some());
+    Ok(())
+}
+
+fn original_channel(state: celestia_proto::ibc::core::channel::v1::State) -> Vec<u8> {
+    celestia_proto::ibc::core::channel::v1::Channel {
+        state: state as i32,
+        ..Default::default()
+    }
+    .encode_to_vec()
+}
+
+#[test]
+fn pending_refund_requires_the_stored_channel_capability() -> Result<()> {
+    use cosmos_sdk_capability as capability;
+    let (base, seed, packet, data, _) = synthetic_cross_channel("transfer/channel-9/uatom", true)?;
+    let state = seed.overlay(&base);
+    let checked = CheckedAck::parse(relay::SUCCESS)?;
+    let mut writes = Changes::default();
+    // Pending owner changes invalidate the index hint and force a proof lookup.
+    writes.remove(capability::STORE_KEY, capability::owners_key(1));
+    let error = forward::settle(&state, &mut writes, &packet, &data, &checked, false)
+        .err()
+        .context("accepted missing channel ownership")?;
+    assert_eq!(
+        error.to_string(),
+        "transfer and IBC channel capability missing or outside replay limit"
+    );
+    assert_eq!(writes.iter().count(), 1);
+    Ok(())
+}
+
+#[test]
+fn only_writable_refund_channels_receive_an_acknowledgement() -> Result<()> {
+    use celestia_proto::ibc::core::channel::v1::State;
+    use cosmos_sdk_ibc::{forward as pfm, host, packet};
+    let (base, seed, packet, data, _) = synthetic_cross_channel("transfer/channel-9/uatom", true)?;
+    let state = seed.overlay(&base);
+    let checked = CheckedAck::parse(relay::SUCCESS)?;
+    let key = host::channel_key("transfer", "channel-9");
+    let ack = host::packet_acknowledgement_key("transfer", "channel-9", 7);
+    let pending = pfm::refund_packet_key("channel-8", "transfer", packet.sequence);
+    for status in [
+        State::Open,
+        State::Flushing,
+        State::Flushcomplete,
+        State::Closed,
+    ] {
+        let mut writes = Changes::default();
+        writes.set("ibc", key.clone(), original_channel(status));
+        let result = forward::settle(&state, &mut writes, &packet, &data, &checked, false);
+        let after = writes.overlay(&state);
+        if status == State::Closed {
+            let error = result.err().context("accepted closed channel")?;
+            assert_eq!(
+                error.to_string(),
+                "original channel cannot accept acknowledgements"
+            );
+            assert!(after.get("ibc", &ack)?.is_none());
+            assert!(after.get(pfm::STORE_KEY, &pending)?.is_some());
+        } else {
+            assert!(result?);
+            assert_eq!(
+                after.get("ibc", &ack)?,
+                Some(packet::commit_acknowledgement(relay::SUCCESS).to_vec())
+            );
+            assert!(after.get(pfm::STORE_KEY, &pending)?.is_none());
+        }
+    }
+    Ok(())
+}
+
+struct SyntheticStore {
+    entries: std::collections::BTreeMap<(String, Vec<u8>), Vec<u8>>,
+    channel_capability: String,
+}
+
+impl SyntheticStore {
+    fn new(channel_capability: String) -> Self {
+        Self {
+            entries: std::collections::BTreeMap::new(),
+            channel_capability,
+        }
+    }
+
+    fn set(&mut self, store: &str, key: impl AsRef<[u8]>, value: Vec<u8>) {
+        self.entries
+            .insert((store.to_owned(), key.as_ref().to_vec()), value);
+    }
+}
+
+impl Store for SyntheticStore {
+    fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        Ok(self.entries.get(&(store.to_owned(), key.to_vec())).cloned())
+    }
+
+    fn transfer_capability_hint(&self, name: &str) -> Result<Option<u64>> {
+        Ok((name == self.channel_capability).then_some(1))
+    }
+}
+
+fn synthetic_cross_channel(
+    full_path: &str,
+    escrow_total: bool,
+) -> Result<(SyntheticStore, Changes, Packet, Transfer, String)> {
+    use celestia_proto::capability::v1::{CapabilityOwners, Owner};
+    use cosmos_sdk_capability as capability;
+    use cosmos_sdk_ibc::{forward as pfm, host, transfer::voucher::Voucher};
+
+    let channel = "channel-9";
+    let path = host::channel_capability_path("transfer", channel);
+    let mut store = SyntheticStore::new(path.clone());
+    store.set(
+        "ibc",
+        host::channel_key("transfer", channel),
+        original_channel(celestia_proto::ibc::core::channel::v1::State::Open),
+    );
+    store.set(
+        capability::STORE_KEY,
+        capability::KEY_INDEX,
+        capability::index_to_key(2).to_vec(),
+    );
+    let owner_key = capability::owners_key(1);
+    store.set(
+        capability::STORE_KEY,
+        owner_key,
+        CapabilityOwners {
+            owners: ["ibc", "transfer"]
+                .map(|module| Owner {
+                    module: module.to_owned(),
+                    name: path.clone(),
+                })
+                .into(),
+        }
+        .encode_to_vec(),
+    );
+
+    let path = crate::IBC_HOST.parse_denom(full_path);
+    let denom = if path.path.is_empty() {
+        path.base.to_owned()
+    } else {
+        let voucher = Voucher::new(crate::IBC_HOST, path.path, path.base.as_bytes())
+            .context("construct synthetic voucher")?;
+        store.set(
+            "transfer",
+            crate::IBC_HOST.denom_key(voucher.hash()),
+            voucher.trace_bytes(),
+        );
+        voucher.denom().to_owned()
+    };
+
+    let packet = Packet {
+        sequence: 42,
+        source_port: "transfer".into(),
+        source_channel: "channel-8".into(),
+        destination_port: "transfer".into(),
+        destination_channel: "channel-80".into(),
+        data: Vec::new(),
+        ..Default::default()
+    };
+    let data = Transfer {
+        denom: full_path.into(),
+        amount: "10".into(),
+        sender: "osmo1sender".into(),
+        receiver: "osmo1forward".into(),
+        memo: String::new(),
+    };
+    let pending = InFlightPacket {
+        original_sender_address: "osmo1original".into(),
+        refund_channel_id: channel.into(),
+        refund_port_id: "transfer".into(),
+        packet_src_channel_id: "channel-3".into(),
+        packet_src_port_id: "transfer".into(),
+        packet_timeout_timestamp: 100,
+        packet_timeout_height: "0-100".into(),
+        packet_data: br#"{"denom":"uatom","amount":"10"}"#.to_vec(),
+        refund_sequence: 7,
+        retries_remaining: 0,
+        timeout: 100,
+        nonrefundable: false,
+    };
+    store.set(
+        pfm::STORE_KEY,
+        pfm::refund_packet_key("channel-8", "transfer", packet.sequence),
+        pending.encode_to_vec(),
+    );
+    store.set(
+        "ibc",
+        host::packet_receipt_key("transfer", channel, pending.refund_sequence),
+        vec![1],
+    );
+
+    let value = amount(data.amount.as_bytes())?;
+    let module = bank::module("transfer");
+    let source = transfer::escrow_address("transfer", "channel-8");
+    let mut seed = Changes::default();
+    if full_path == "transfer/channel-8/uatom" {
+        // The send burned the voucher, leaving no outstanding supply.
+        return Ok((store, seed, packet, data, denom));
+    }
+    bank::mint(&store, &mut seed, &module, &denom, &value)?;
+    bank::transfer(&store, &mut seed, &module, &source, &denom, &value)?;
+    if escrow_total {
+        crate::replay::ibc::transfer::adjust_escrow(&store, &mut seed, &denom, &value)?;
+    }
+    Ok((store, seed, packet, data, denom))
+}
+
+#[test]
+fn distinct_channel_burn_settlement_updates_escrow_supply_and_original_ack() -> Result<()> {
+    use cosmos_sdk_ibc::{forward as pfm, host, packet};
+    use cosmos_sdk_types::address::bech32::Codec;
+
+    let (base, seed, packet, data, denom) =
+        synthetic_cross_channel("transfer/channel-9/uatom", true)?;
+    let state = seed.overlay(&base);
+    let pending_key =
+        pfm::refund_packet_key(&packet.source_channel, &packet.source_port, packet.sequence);
+    let source = Codec::Auth("osmo").encode(&transfer::escrow_address("transfer", "channel-8"))?;
+    let module = Codec::Auth("osmo").encode(&bank::module("transfer"))?;
+    assert_eq!(bank::balance(&state, &source, &denom)?, amount(b"10")?);
+    assert_eq!(bank::supply(&state, &denom)?, amount(b"10")?);
+
+    let checked = CheckedAck::parse(br#"{"error":"denied"}"#)?;
+    let mut writes = Changes::default();
+    assert!(forward::settle(
+        &state,
+        &mut writes,
+        &packet,
+        &data,
+        &checked,
+        false
+    )?);
+    let after = writes.overlay(&state);
+    assert!(after.get(pfm::STORE_KEY, &pending_key)?.is_none());
+    assert_eq!(bank::balance(&after, &source, &denom)?, amount(b"0")?);
+    assert_eq!(bank::balance(&after, &module, &denom)?, amount(b"0")?);
+    assert_eq!(bank::supply(&after, &denom)?, amount(b"0")?);
+    let total = transfer::total_escrow_for_denom_key(&denom);
+    assert_eq!(
+        cosmos_sdk_coins::escrow::canonical_total(after.get("transfer", &total)?.as_deref())?,
+        amount(b"0")?
+    );
+    let ack_key = host::packet_acknowledgement_key("transfer", "channel-9", 7);
+    let error_ack = acknowledgement::Response::Error(b"denied").acknowledgement(crate::IBC_HOST);
+    assert_eq!(
+        after.get("ibc", &ack_key)?,
+        Some(packet::commit_acknowledgement(&error_ack).to_vec())
+    );
+    Ok(())
+}
+
+#[test]
+fn distinct_channel_burn_partial_failure_discards_all_settlement_writes() -> Result<()> {
+    use cosmos_sdk_ibc::{forward as pfm, host};
+    use cosmos_sdk_types::address::bech32::Codec;
+
+    // The synthetic source balance and supply are valid, but the escrow total
+    // record is absent. Burn succeeds in the refund's private cache, then its
+    // total-escrow decrement fails. Settlement must publish none of that cache.
+    let (base, seed, packet, data, denom) =
+        synthetic_cross_channel("transfer/channel-9/uatom", false)?;
+    let state = seed.overlay(&base);
+    let pending_key =
+        pfm::refund_packet_key(&packet.source_channel, &packet.source_port, packet.sequence);
+    let source = Codec::Auth("osmo").encode(&transfer::escrow_address("transfer", "channel-8"))?;
+    let module = Codec::Auth("osmo").encode(&bank::module("transfer"))?;
+    let supply_before = bank::supply(&state, &denom)?;
+    let balance_before = bank::balance(&state, &source, &denom)?;
+    let checked = CheckedAck::parse(br#"{"error":"denied"}"#)?;
+    let mut writes = Changes::default();
+    let error = forward::settle(&state, &mut writes, &packet, &data, &checked, false)
+        .err()
+        .context("accepted missing total escrow")?;
+    assert_eq!(error.to_string(), "insufficient total escrow");
+    assert_eq!(writes.iter().count(), 0);
+    assert_eq!(bank::supply(&state, &denom)?, supply_before);
+    assert_eq!(bank::balance(&state, &source, &denom)?, balance_before);
+    assert_eq!(bank::balance(&state, &module, &denom)?, amount(b"0")?);
+    assert!(state.get(pfm::STORE_KEY, &pending_key)?.is_some());
+    assert!(
+        state
+            .get(
+                "ibc",
+                &host::packet_acknowledgement_key("transfer", "channel-9", 7)
+            )?
+            .is_none()
+    );
     Ok(())
 }
