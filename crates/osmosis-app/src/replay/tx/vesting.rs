@@ -38,7 +38,8 @@ impl Payer {
                 crate::replay::send::MSG_SEND
                     | crate::replay::send::multi::MULTI_SEND
                     | crate::replay::staking::delegate::DELEGATE
-                    | crate::replay::registration::CREATE
+            ) || crate::replay::registration::supports(
+                &msg.type_url
             )),
             "unsupported message from vesting signer"
         );

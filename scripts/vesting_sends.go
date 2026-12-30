@@ -1,5 +1,6 @@
 // From the Osmosis v33.0.0 checkout, go run /path/to/scripts/vesting_sends.go.
-// Pass stake for delegations, or factory and factory-fee for token creation.
+// Pass stake for delegations, factory or factory-fee for token creation,
+// or factory-authority for administrator and metadata updates.
 // Use an isolated local chain. These test accounts have no external funds.
 package main
 
@@ -36,7 +37,7 @@ const fee = 10000
 const at = 1750000005
 
 func registration() bool {
-	return len(os.Args) == 2 && (os.Args[1] == "factory" || os.Args[1] == "factory-fee")
+	return len(os.Args) == 2 && (os.Args[1] == "factory" || os.Args[1] == "factory-fee" || os.Args[1] == "factory-authority")
 }
 
 type records map[string]string
@@ -264,6 +265,26 @@ func main() {
 		msg := func(to sdk.AccAddress, n int64) *bank.MsgSend { return bank.NewMsgSend(owner, to, native(n)) }
 		if registration() {
 			create := func(sub string) sdk.Msg { return factory.NewMsgCreateDenom(owner.String(), sub) }
+			if os.Args[1] == "factory-authority" {
+				other := sdk.AccAddress(signers[1-i].PubKey().Address()).String()
+				denom := func(creator string) string { return "factory/" + creator + "/vault/share" }
+				mine := denom(owner.String())
+				change := func(next string) sdk.Msg { return factory.NewMsgChangeAdmin(owner.String(), mine, next) }
+				edit := func(base string, exp uint32) sdk.Msg {
+					data := bank.Metadata{Base: base, Display: "share", Name: "Vault share", Symbol: "SHARE", Description: "Local share", URI: "https://example.org/metadata", URIHash: "opaque", DenomUnits: []*bank.DenomUnit{{Denom: base, Aliases: []string{"test"}}, {Denom: "share", Exponent: exp, Aliases: []string{"s", "SHARE"}}}}
+					return factory.NewMsgSetDenomMetadata(owner.String(), data)
+				}
+				deliver("new", direct, 4*fee, create("vault/share"))
+				deliver("other", direct, 4*fee, edit(denom(other), 6))
+				deliver("same", direct, 4*fee, change(owner.String()))
+				deliver("metadata", direct, 4*fee, edit(mine, 6))
+				deliver("bad-metadata", direct, 4*fee, edit(mine, 0))
+				deliver("rollback", direct, 4*fee, change(other), edit(mine, 9))
+				deliver("handoff", direct, 4*fee, edit(mine, 9), change(other))
+				deliver("old-admin", direct, 4*fee, change(owner.String()))
+				deliver("old-metadata", direct, 4*fee, edit(mine, 6))
+				continue
+			}
 			for _, row := range []struct{ name, sub string }{{"new", "share"}, {"duplicate", "share"}, {"native", "uosmo"}, {"nested", "vault/share"}} {
 				deliver(row.name, direct, 4*fee, create(row.sub))
 			}

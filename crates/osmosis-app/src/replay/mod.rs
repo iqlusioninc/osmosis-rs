@@ -932,11 +932,11 @@ fn run_messages_after_epoch(
                 }
                 // The auction keeper has already charged the bidder in ante.
                 tx::BID => Vec::new(),
-                registration::CREATE => {
+                url if registration::supports(url) => {
                     let result = registration::apply(
                         &parent,
                         tx,
-                        &message.value,
+                        message,
                         locks.as_deref().unwrap_or_default(),
                         &mut writes,
                         gas.as_deref_mut(),
@@ -945,7 +945,7 @@ fn run_messages_after_epoch(
                         return Ok(Delivery::failed(tx, 11));
                     }
                     match result? {
-                        registration::Outcome::Created(response) => response,
+                        registration::Outcome::Applied(response) => response,
                         registration::Outcome::Rejected(code) => {
                             return Ok(Delivery::failed(tx, code));
                         }
