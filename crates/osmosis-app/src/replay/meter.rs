@@ -13,7 +13,7 @@ mod unjail;
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::auth::v1beta1::Params;
 use cosmos_sdk_gas::ante::{Key, SignatureCosts, charge_signature, charge_size};
-use cosmos_sdk_gas::{GasConfig, StoreCharge, TransactionGas};
+use cosmos_sdk_gas::{ChargeError, GasConfig, StoreCharge, TransactionGas};
 use cosmos_sdk_store::{auth, bank, length_prefixed, tokenfactory, wasmd};
 use osmosis_state::{Changes, OrderedStore, Store};
 
@@ -112,7 +112,7 @@ impl std::error::Error for RecoveredBlockingHookGas {}
 pub(super) struct Meter(TransactionGas);
 
 impl Meter {
-    #[cfg(all(test, feature = "wasm"))]
+    #[cfg(test)]
     pub(in crate::replay) fn test_consumed(&self) -> u64 {
         self.0.consumed()
     }
@@ -130,6 +130,24 @@ impl Meter {
 
     pub(super) fn out_of_gas(&self) -> bool {
         self.0.first_out_of_gas().is_some()
+    }
+
+    pub(super) fn charge_recovered_creation_fee_post(&mut self) -> Result<()> {
+        let Some((_, first)) = self.0.first_out_of_gas() else {
+            anyhow::bail!("missing creation fee hook gas recovery");
+        };
+        ensure!(
+            first == self.0.consumed(),
+            "unexpected gas after creation fee hook recovery"
+        );
+        // The native blocking hook recovers the keeper panic and
+        // returns an error to BaseApp. ProtoRev uses an isolated meter.
+        // The classic post-handler then reads the smart-account switch.
+        // Its flat read panics before loading or charging the key/value.
+        match self.0.consume_deferred(KV.read_cost_flat, "ReadFlat") {
+            Err(ChargeError::OutOfGas { first: false, .. }) => Ok(()),
+            charged => anyhow::bail!("unexpected creation fee post gas outcome: {charged:?}"),
+        }
     }
 
     pub(super) fn settle(
