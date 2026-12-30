@@ -134,3 +134,35 @@ impl OrderedStore for Empty {
         Ok(None)
     }
 }
+
+/// Serialized keeper snapshots use 'store/hex-key' paths and hex values.
+/// '-' denotes deletion, distinct from a stored empty byte string.
+pub(crate) type Rows = std::collections::BTreeMap<String, String>;
+
+pub(crate) fn records(rows: &Rows) -> Result<Changes> {
+    let mut writes = Changes::default();
+    for (path, value) in rows {
+        let (name, raw) = path.split_once('/').context("invalid keeper path")?;
+        if value == "-" {
+            writes.remove(name, hex::decode(raw)?);
+        } else {
+            writes.set(name, hex::decode(raw)?, hex::decode(value)?);
+        }
+    }
+    Ok(writes)
+}
+
+/// Older staking fixtures aggregate transfers at the bank boundary.
+pub(crate) fn store_delta(base: &impl Store, writes: &Changes, with_bank: bool) -> Result<Rows> {
+    let mut net = Rows::new();
+    for (name, key, value) in writes.iter() {
+        if (!with_bank && name == "bank") || base.get(name, key)?.as_deref() == value {
+            continue;
+        }
+        net.insert(
+            format!("{name}/{}", hex::encode(key)),
+            value.map(hex::encode).unwrap_or_else(|| "-".into()),
+        );
+    }
+    Ok(net)
+}

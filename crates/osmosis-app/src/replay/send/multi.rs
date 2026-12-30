@@ -70,6 +70,10 @@ pub(in crate::replay) fn apply(
     }
     ensure!(total == sum, "multi-send totals differ");
     ensure!(enabled(store)?, "uosmo sends disabled");
+    ensure!(
+        !outputs.iter().any(|output| super::blocked(&output.address)),
+        super::BlockedRecipient
+    );
 
     // All outputs use the same denomination and hooks cannot change
     // during this message. A configured hook needs a separate VM path.

@@ -829,20 +829,27 @@ fn run_messages_after_epoch(
                 ibc::UPDATE => {
                     ibc::apply(&parent, header, &tx.sender, &message.value, &mut writes)?
                 }
-                send::multi::MULTI_SEND => {
-                    send::multi::apply(&parent, tx, &message.value, &mut writes)?
-                }
                 // The auction keeper has already charged the bidder in ante.
                 tx::BID => Vec::new(),
-                send::MSG_SEND => match send::apply(&parent, tx, &message.value, &mut writes) {
-                    Ok(value) => value,
-                    // A decoded, locked-funds-checked bank debit failed.
-                    // Discard all message writes, preserving the ante cache.
-                    Err(error) if error.is::<balances::InsufficientBalance>() => {
-                        return Ok(Delivery::failed(tx, 5));
+                send::MSG_SEND | send::multi::MULTI_SEND => {
+                    let outcome = if message.type_url == send::MSG_SEND {
+                        send::apply(&parent, tx, &message.value, &mut writes)
+                    } else {
+                        send::multi::apply(&parent, tx, &message.value, &mut writes)
+                    };
+                    // Discard message writes on SDK rejection. Unsupported
+                    // account and hook behavior must still stop replay.
+                    match outcome {
+                        Ok(value) => value,
+                        Err(error) if error.is::<send::BlockedRecipient>() => {
+                            return Ok(Delivery::failed(tx, 4));
+                        }
+                        Err(error) if error.is::<balances::InsufficientBalance>() => {
+                            return Ok(Delivery::failed(tx, 5));
+                        }
+                        Err(error) => return Err(error),
                     }
-                    Err(error) => return Err(error),
-                },
+                }
                 swaps::EXACT_IN
                 | swaps::GAMM_EXACT_IN
                 | swaps::SPLIT_IN

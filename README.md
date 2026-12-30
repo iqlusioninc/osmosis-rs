@@ -777,6 +777,14 @@ absence of before-send hooks. It uses the shared Osmosis keeper order
 and publishes writes only after all checks pass. At 79,259,124 a
 token-factory send transfers 52,000,000 units of `t7s`. A spend-limited
 grant must cover every denomination in the payment.
+
+Both send messages check module recipients against the v33 registration
+table before debiting the sender. `protorev` accepts direct payments.
+Replay checks its existing account and permissions without treating it
+as a signer. Regenerate the bank store comparisons by running
+`go run /path/to/osmosis-rs/scripts/record_bank.go` in the Osmosis
+v33.0.0 module.
+
 `MsgMultiSend` accepts one uosmo input. A transfer to a new address creates
 a base account using the same counter and index as an incoming voucher.
 Repeated outputs reuse the account. A proven absent collections counter
@@ -1503,14 +1511,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,298,001. The 11,401 transactions and block handlers produced
-603,957 writes across 43,000 consecutive blocks. Each commit matched the
+reached 79,299,001. The 11,642 transactions and block handlers produced
+615,848 writes across 44,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,298,001 all 39 reopened store roots matched proofs from a
+through 79,299,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`1C085D874B63DD11150D91BC7B6887D42302B36AD6140E2CA8746D6388773173`.
+`6A6BBF3A88C64B842916F3B7C8840D74416612BA956F4AA39AA284AD7DF3DA67`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

@@ -12,7 +12,7 @@ use cosmos_sdk_coins::staking::{BONDED_POOL, NOT_BONDED_POOL};
 use cosmos_sdk_store::bank::balance_key;
 use serde::Deserialize;
 
-type Rows = BTreeMap<String, String>;
+use crate::replay::recorded::{Rows, records, store_delta};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -56,39 +56,12 @@ impl OrderedStore for Empty {
     }
 }
 
-fn records(rows: &Rows) -> Result<Changes> {
-    let mut writes = Changes::default();
-    for (path, value) in rows {
-        let (name, raw) = path.split_once('/').context("invalid keeper path")?;
-        if value == "-" {
-            writes.remove(name, hex::decode(raw)?);
-        } else {
-            writes.set(name, hex::decode(raw)?, hex::decode(value)?);
-        }
-    }
-    Ok(writes)
-}
-
 fn delta(base: &impl Store, writes: &Changes) -> Result<Rows> {
     store_delta(base, writes, false)
 }
 
 // Creation uses the real bank keeper. Older fixtures capture only
 // aggregate transfers between staking pools.
-fn store_delta(base: &impl Store, writes: &Changes, with_bank: bool) -> Result<Rows> {
-    let mut net = Rows::new();
-    for (name, key, value) in writes.iter() {
-        if (!with_bank && name == "bank") || base.get(name, key)?.as_deref() == value {
-            continue;
-        }
-        net.insert(
-            format!("{name}/{}", hex::encode(key)),
-            value.map(hex::encode).unwrap_or_else(|| "-".into()),
-        );
-    }
-    Ok(net)
-}
-
 fn sample() -> Result<Fixture> {
     Ok(serde_json::from_str(include_str!("rotation.json"))?)
 }

@@ -1,8 +1,13 @@
-//! Osmosis bank sends to base accounts.
+//! Osmosis bank sends and recipient checks.
 
 #[cfg(test)]
 mod accounts;
 pub(super) mod multi;
+mod recipients;
+#[cfg(test)]
+mod reference;
+
+pub(super) use recipients::{BlockedRecipient, blocked, module_recipient};
 
 use anyhow::{Result, ensure};
 use celestia_proto::cosmos::bank::v1beta1::Params;
@@ -134,6 +139,7 @@ pub(super) fn pay_with_hooks(
         enabled_for(store, payment.iter().map(|(denom, _)| *denom))?,
         "bank sends disabled"
     );
+    ensure!(!blocked(&recipient), BlockedRecipient);
     // The account check follows both balance writes. Publish the
     // payment only after every step succeeds, including self-sends.
     let mut writes = Changes::default();

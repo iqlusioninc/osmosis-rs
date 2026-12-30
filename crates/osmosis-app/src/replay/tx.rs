@@ -278,7 +278,11 @@ pub(super) fn ensure_recipient(
     use bech32::{ToBase32, Variant};
 
     if let Some(raw) = changes.get(store, "acc", &auth::account_key(address))? {
-        return decode_account(address, &raw).map(|_| ());
+        let wrapper: Any = decode(&raw)?;
+        if wrapper.type_url == "/cosmos.auth.v1beta1.ModuleAccount" {
+            return super::send::module_recipient(address, &wrapper.value);
+        }
+        return decode_base(address, &wrapper).map(|_| ());
     }
     let allocation = allocate(|key| changes.get(store, "acc", key))?;
     let number = allocation.number;
