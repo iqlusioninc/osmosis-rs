@@ -293,8 +293,8 @@ pub(super) fn input_error(
     input: &str,
     error: anyhow::Error,
 ) -> anyhow::Error {
-    if let Some(pools::GammZeroOutput(fee)) = error.downcast_ref() {
-        if let Err(debit) = charge_taker_fee(store, changes, sender, input, fee) {
+    if let Some(rejected) = error.downcast_ref::<pools::GammRejection>() {
+        if let Err(debit) = charge_taker_fee(store, changes, sender, input, &rejected.fee) {
             return debit;
         }
         return error.context(BeforeGammSettlement);
@@ -642,13 +642,12 @@ impl Trade {
             for (index, hop) in hops.iter().enumerate() {
                 let quote = match kind {
                     Kind::ExactIn => {
-                        let quote = pools::quote(
+                        let quote = pools::swap_input(
                             &changes.overlay(store),
                             hop.pool_id,
                             input,
                             &hop.token_out,
                             &specified,
-                            kind,
                         )
                         .map_err(|err| input_error(store, changes, &self.address, input, err))
                         .with_context(|| {

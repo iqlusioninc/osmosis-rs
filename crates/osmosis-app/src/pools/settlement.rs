@@ -131,7 +131,7 @@ fn settle<'a>(
 impl Stableswap {
     // Swaps check after adding the input and before paying the output.
     // Exits check the remaining balances after each payout is rounded.
-    fn validate_liquidity(&self, deposit: Option<(&str, &Int)>) -> Result<()> {
+    pub(super) fn validate_liquidity(&self, deposit: Option<(&str, &Int)>) -> Result<()> {
         ensure!(
             (2..=MAX_ASSETS).contains(&self.pool_liquidity.len()),
             "invalid Stableswap asset count"
@@ -140,6 +140,18 @@ impl Stableswap {
             self.scaling_factors.len() == self.pool_liquidity.len(),
             "invalid scaling factor count"
         );
+        ensure!(
+            self.pool_liquidity
+                .windows(2)
+                .all(|w| w[0].denom < w[1].denom),
+            "expected sorted distinct Stableswap assets"
+        );
+        if let Some((input, _)) = deposit {
+            ensure!(
+                self.pool_liquidity.iter().any(|coin| coin.denom == input),
+                "missing Stableswap input"
+            );
+        }
         let max = Int::from_bigint(10_u128.pow(34).into())?;
         for (coin, &factor) in self.pool_liquidity.iter().zip(&self.scaling_factors) {
             ensure!(i64::try_from(factor)? > 0, "invalid scaling factor");
@@ -150,10 +162,8 @@ impl Stableswap {
                 amount = amount.checked_add(added)?;
             }
             let scaled = amount.checked_quo(&Int::from_u64(factor))?;
-            ensure!(
-                scaled.is_positive() && scaled <= max,
-                super::NoQuote::ScaledLiquidity
-            );
+            ensure!(scaled <= max, super::NoQuote::AboveMaxScaled);
+            ensure!(scaled.is_positive(), super::NoQuote::BelowMinScaled);
         }
         Ok(())
     }

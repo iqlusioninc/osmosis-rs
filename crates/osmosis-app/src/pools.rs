@@ -21,7 +21,7 @@ pub(crate) use settlement::{Gamm, LiquidityChange, settle_liquidity, update_gamm
 mod quotes;
 mod routes;
 pub use quotes::{Estimate, GammQuote, Kind, quote};
-pub(crate) use quotes::{GammZeroOutput, NoQuote, quote_with_fee};
+pub(crate) use quotes::{GammRejection, NoQuote, quote_with_fee, swap_input};
 pub use routes::{Hop, MAX_HOPS, route};
 pub(crate) use routes::{Route, route_with_fee, trading_order};
 
@@ -562,12 +562,61 @@ mod tests {
                 Some(NoQuote::ZeroOutput)
             ));
             let rounded = error
-                .downcast_ref::<quotes::GammZeroOutput>()
+                .downcast_ref::<quotes::GammRejection>()
                 .context("missing fee context")?;
-            assert!(rounded.0.is_zero());
+            assert!(rounded.fee.is_zero());
+            assert_eq!(rounded.code, 8);
             assert_eq!(probe("uosmo", 2)?.output(), &Int::from_u64(1));
             assert!(matches!(probe("other", 1), Err(error) if !error.is::<NoQuote>()));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn scaled_reserve_bounds_match_the_v33_stableswap_keeper() -> Result<()> {
+        use crate::fees::Int;
+        let swap = |a: u128, b: u128, net: u64| {
+            let stable = Stableswap {
+                id: 258,
+                pool_params: Params {
+                    swap_fee: "0".into(),
+                    ..params()
+                },
+                scaling_factors: vec![10, 10],
+                pool_liquidity: [("uaaa", a), ("ubbb", b)]
+                    .into_iter()
+                    .map(|(d, v)| Coin {
+                        denom: d.to_owned(),
+                        amount: v.to_string(),
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let mut store = gamm_store(STABLESWAP, stable);
+            store
+                .0
+                .push(("params", b"poolmanager/DefaultTakerFee", b"\"0\"".to_vec()));
+            swap_input(&store, 258, "uaaa", "ubbb", &Int::from_u64(net))
+        };
+        let large = 10_u128.pow(35);
+        // The first invalid asset in pool order wins. The input is
+        // already added and no output has been removed at this point.
+        for (a, b, net, code) in [
+            (8, 100, 1, 66),
+            (100, 9, 10, 66),
+            (large, 100, 10, 65),
+            (large, 9, 10, 65),
+        ] {
+            let error = swap(a, b, net)
+                .err()
+                .context("expected invalid scaled amount")?;
+            let failure = error
+                .downcast_ref::<GammRejection>()
+                .context("expected GAMM error")?;
+            assert_eq!(failure.code, code);
+            assert!(failure.fee.is_zero());
+        }
+        assert!(swap(8, 100, 2)?.output().is_positive());
         Ok(())
     }
 
