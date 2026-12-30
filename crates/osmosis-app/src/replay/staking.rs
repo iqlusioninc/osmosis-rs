@@ -141,6 +141,49 @@ fn save_record<const N: usize>(
     }
 }
 
+// Run the bank keeper in its own cache. A failed refund must not
+// publish a debit, an account rewrite or a partial credit.
+fn refund_stake(
+    store: &impl Store,
+    changes: &mut Changes,
+    delegator: &[u8],
+    denom: &str,
+    value: &cosmos_sdk_math::Int,
+) -> Result<()> {
+    use cosmos_sdk_coins::bank::{self, StakeStep, StakeTransfer};
+    use cosmos_sdk_coins::staking::NOT_BONDED_POOL;
+    let pool = balances::module(NOT_BONDED_POOL);
+    let parent = changes.overlay(store);
+    let mut writes = Changes::default();
+    bank::transfer_stake(
+        crate::SDK_VERSION,
+        StakeTransfer::Refund,
+        |step| match step {
+            StakeStep::ModuleAccount => {
+                let key = cosmos_sdk_store::auth::account_key(&pool);
+                read(&parent, "acc", &key).context("unknown staking pool account")?;
+                Ok(())
+            }
+            StakeStep::CheckClawback => anyhow::bail!("unexpected delegation check on refund"),
+            StakeStep::Validate => {
+                ensure!(value.is_positive(), "invalid staking refund");
+                Ok(())
+            }
+            StakeStep::BlockBeforeSend | StakeStep::TrackBeforeSend => {
+                super::send::check_hook_for(&parent, denom)
+            }
+            StakeStep::Debit => balances::adjust(&parent, &mut writes, &pool, denom, &value.neg()),
+            StakeStep::TrackVesting => {
+                tx::track_undelegation(&parent, &mut writes, delegator, denom, value)
+            }
+            StakeStep::Spent => Ok(()),
+            StakeStep::Credit => balances::adjust(&parent, &mut writes, delegator, denom, value),
+        },
+    )?;
+    changes.extend(writes);
+    Ok(())
+}
+
 fn unbond(
     store: &impl OrderedStore,
     changes: &mut Changes,
@@ -188,15 +231,7 @@ fn unbond(
         };
         let value = amount(entry.balance.as_bytes())?;
         if !value.is_zero() {
-            tx::track_undelegation(store, changes, &delegator, &denom, &value)?;
-            balances::transfer(
-                store,
-                changes,
-                &balances::module("not_bonded_tokens_pool"),
-                &delegator,
-                &denom,
-                &value,
-            )?;
+            refund_stake(store, changes, &delegator, &denom, &value)?;
         }
     }
     save_record(

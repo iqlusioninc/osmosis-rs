@@ -28,6 +28,13 @@ use crate::replay::{
 const STAKE: &str = "staking";
 const DIST: &str = "distribution";
 
+#[derive(Clone, Copy)]
+enum StakeDebit<'a> {
+    Insufficient,
+    Balance,
+    AfterReward(&'a [u8]),
+}
+
 impl Meter {
     pub(in crate::replay) fn delegate(
         &mut self,
@@ -76,11 +83,12 @@ impl Meter {
             anyhow::bail!("expected account-funded delegation")
         };
         if rejected {
-            self.stake_accounts(store, owner, &balances::module(pool))?;
-            self.get(&after, "bank", &Self::balance_key(owner)?)?;
-            return Ok(());
+            return self.stake_tokens(store, &after, owner, pool, StakeDebit::Insufficient);
         }
-        self.stake_tokens(store, &after, owner, pool, credited.as_deref())?;
+        let debit = credited
+            .as_deref()
+            .map_or(StakeDebit::Balance, StakeDebit::AfterReward);
+        self.stake_tokens(store, &after, owner, pool, debit)?;
         self.bond_writes(&after, &validator, keys, &old, &start_key)
     }
 
@@ -152,11 +160,15 @@ impl Meter {
         let old = self.close_period(&before, &after, &op, Some(owner))?;
         self.read(store, STAKE, staking::PARAMS)?;
         if code == 5 {
-            self.stake_accounts(store, owner, &balances::module(NOT_BONDED_POOL))?;
-            self.get(store, "bank", &Self::balance_key(owner)?)?;
-            return Ok(());
+            return self.stake_tokens(
+                store,
+                store,
+                owner,
+                NOT_BONDED_POOL,
+                StakeDebit::Insufficient,
+            );
         }
-        self.stake_tokens(store, &after, owner, NOT_BONDED_POOL, None)?;
+        self.stake_tokens(store, &after, owner, NOT_BONDED_POOL, StakeDebit::Balance)?;
         self.bond_writes(&after, owner, keys, &old, &rewards::starting_info(&op, &op))
     }
 
@@ -445,30 +457,60 @@ impl Meter {
         Ok(credited)
     }
 
-    fn stake_accounts(&mut self, store: &impl Store, owner: &[u8], pool: &[u8]) -> Result<()> {
-        self.account(store, pool)?;
-        self.account(store, pool)?;
-        self.account(store, owner)?;
-        self.send_hooks(store)
-    }
-
     fn stake_tokens(
         &mut self,
         store: &impl Store,
         after: &impl Store,
         owner: &[u8],
         module: &str,
-        credited: Option<&[u8]>,
+        debit: StakeDebit<'_>,
     ) -> Result<()> {
+        use crate::replay::staking::delegate::InsufficientStake;
+        use cosmos_sdk_coins::bank::{self, StakeStep, StakeTransfer};
+
         let pool = balances::module(module);
-        self.stake_accounts(store, owner, &pool)?;
-        if let Some(value) = credited {
-            let key = Self::balance_key(owner)?;
-            self.cached(&key, value)?;
-            self.set_balance(owner, after.get("bank", &key)?)?;
-        } else {
-            self.balance(store, after, owner)?;
+        let hook = cosmos_sdk_store::tokenfactory::before_send_hook_key(super::DENOM);
+        // DelegateCoinsFromAccountToModule resolves the address before DelegateCoins.
+        self.account(store, &pool)?;
+        let result =
+            bank::transfer_stake(
+                crate::SDK_VERSION,
+                StakeTransfer::Delegate,
+                |step| match step {
+                    StakeStep::ModuleAccount => self.account(store, &pool),
+                    StakeStep::CheckClawback => self.account(store, owner),
+                    StakeStep::BlockBeforeSend => self.denom_hook(store, &hook),
+                    StakeStep::TrackBeforeSend => self.cached(&hook, &[]),
+                    StakeStep::Validate | StakeStep::Spent => Ok(()),
+                    StakeStep::Debit => match debit {
+                        StakeDebit::Insufficient => {
+                            self.get(after, "bank", &Self::balance_key(owner)?)?;
+                            Err(anyhow::anyhow!(InsufficientStake))
+                        }
+                        StakeDebit::Balance => self.balance(store, after, owner),
+                        StakeDebit::AfterReward(value) => {
+                            let key = Self::balance_key(owner)?;
+                            self.cached(&key, value)?;
+                            self.set_balance(owner, after.get("bank", &key)?)
+                        }
+                    },
+                    StakeStep::TrackVesting => self.stake_vesting(store, after, owner),
+                    StakeStep::Credit => self.balance(store, after, &pool),
+                },
+            );
+        // The bank rejected the debit. Only that stop is a complete gas trace.
+        match result {
+            Err(err) if err.is::<InsufficientStake>() => Ok(()),
+            other => other,
         }
+    }
+
+    fn stake_vesting(
+        &mut self,
+        store: &impl Store,
+        after: &impl Store,
+        owner: &[u8],
+    ) -> Result<()> {
         // TrackDelegation reads every delegator but writes the account
         // and its account-number index only for a vesting record.
         let key = cosmos_sdk_store::auth::account_key(owner);
@@ -485,6 +527,6 @@ impl Meter {
                 updated,
             )?;
         }
-        self.balance(store, after, &pool)
+        Ok(())
     }
 }

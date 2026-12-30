@@ -209,13 +209,18 @@ impl Meter {
     }
 
     fn denom_hooks(&mut self, store: &impl Store, denom: &str) -> Result<()> {
-        let key = tokenfactory::before_send_hook_key(denom);
         // The token factory calls its blocking and tracking hooks separately.
+        let key = tokenfactory::before_send_hook_key(denom);
+        self.denom_hook(store, &key)?;
+        self.cached(&key, &[])
+    }
+
+    fn denom_hook(&mut self, store: &impl Store, key: &[u8]) -> Result<()> {
         ensure!(
-            self.get(store, "tokenfactory", &key)?.is_none(),
+            self.get(store, "tokenfactory", key)?.is_none(),
             "metered token hook unsupported"
         );
-        self.cached(&key, &[])
+        Ok(())
     }
 
     fn balance_key(owner: &[u8]) -> Result<Vec<u8>> {
