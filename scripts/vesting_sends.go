@@ -1,5 +1,5 @@
 // From the Osmosis v33.0.0 checkout, go run /path/to/scripts/vesting_sends.go.
-// Pass stake to record signed delegations on a deterministic local validator.
+// Pass stake for delegations, or factory and factory-fee for token creation.
 // Use an isolated local chain. These test accounts have no external funds.
 package main
 
@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	sdkerrors "cosmossdk.io/errors"
@@ -27,11 +28,16 @@ import (
 	stakingkeeper "github.com/cosmos/cosmos-sdk/x/staking/keeper"
 	staking "github.com/cosmos/cosmos-sdk/x/staking/types"
 	"github.com/osmosis-labs/osmosis/v33/app"
+	factory "github.com/osmosis-labs/osmosis/v33/x/tokenfactory/types"
 )
 
 const chain = "vesting-local-1"
 const fee = 10000
 const at = 1750000005
+
+func registration() bool {
+	return len(os.Args) == 2 && (os.Args[1] == "factory" || os.Args[1] == "factory-fee")
+}
 
 type records map[string]string
 type receipt struct {
@@ -54,7 +60,9 @@ func signed(ctx sdk.Context, cfg client.TxConfig, key *secp256k1.PrivKey, accoun
 	sig := signing.SignatureV2{PubKey: key.PubKey(), Data: data, Sequence: account.GetSequence()}
 	builder := cfg.NewTxBuilder()
 	must(builder.SetMsgs(msgs...))
-	if len(msgs) > 2 {
+	if registration() {
+		builder.SetGasLimit(1_200_000)
+	} else if len(msgs) > 2 {
 		builder.SetGasLimit(600000)
 	} else {
 		builder.SetGasLimit(300000)
@@ -91,6 +99,9 @@ func validator(a *app.OsmosisApp, ctx sdk.Context) sdk.ValAddress {
 func capture(a *app.OsmosisApp, ctx sdk.Context, owners []sdk.AccAddress, operator sdk.ValAddress) records {
 	out := records{}
 	names := []string{"acc", "bank", "wasm", "params", "txfees"}
+	if registration() {
+		names = append(names, "tokenfactory", "distribution")
+	}
 	if len(operator) != 0 {
 		names = append(names, "staking", "distribution")
 	}
@@ -107,15 +118,20 @@ func capture(a *app.OsmosisApp, ctx sdk.Context, owners []sdk.AccAddress, operat
 				}
 			case "bank":
 				include = len(k) > 0 && (k[0] == 5 || k[0] == 4)
+				if registration() && (bytes.Equal(k, []byte("\x00uosmo")) || bytes.HasPrefix(k, []byte("\x01factory/"))) {
+					include = true
+				}
 				for _, addr := range owners {
 					include = include || bytes.Contains(k, addr)
 				}
 			case "staking", "distribution":
-				include = bytes.Contains(k, operator) || bytes.Equal(v, operator) || len(k) == 1
+				include = len(k) == 1 || len(operator) != 0 && (bytes.Contains(k, operator) || bytes.Equal(v, operator))
+			case "tokenfactory":
+				include = bytes.HasPrefix(k, []byte("denoms|")) || bytes.HasPrefix(k, []byte("creator|"))
 			case "wasm":
 				include = bytes.Equal(k, []byte{8})
 			case "params":
-				include = string(k) == "smartaccount/IsSmartAccountActive"
+				include = string(k) == "smartaccount/IsSmartAccountActive" || registration() && strings.HasPrefix(string(k), "tokenfactory/")
 			case "txfees":
 				include = string(k) == "base_denom"
 			}
@@ -173,6 +189,15 @@ func main() {
 		owners = append(owners, ak.GetModuleAddress(staking.NotBondedPoolName))
 	}
 	names := []string{"continuous", "delayed", "periodic", "permanent"}
+	if registration() {
+		names = names[:2]
+		owners = append(owners, ak.GetModuleAddress("distribution"))
+		params := factory.DefaultParams()
+		if os.Args[1] == "factory-fee" {
+			params.DenomCreationFee = native(17)
+		}
+		a.TokenFactoryKeeper.SetParams(ctx, params)
+	}
 	var signers []*secp256k1.PrivKey
 	for i, name := range names {
 		key := secp256k1.GenPrivKeyFromSecret([]byte("osmosis-rs local vesting " + name))
@@ -202,7 +227,11 @@ func main() {
 			grant.EndTime = 0
 			ak.SetAccount(ctx, &vest.PermanentLockedAccount{BaseVestingAccount: grant})
 		}
-		must(testutil.FundAccount(ctx, bk, owner, sdk.NewCoins(sdk.NewInt64Coin("uatom", 120), sdk.NewInt64Coin("uosmo", 130000))))
+		funds := int64(130000)
+		if registration() {
+			funds = 360000
+		}
+		must(testutil.FundAccount(ctx, bk, owner, sdk.NewCoins(sdk.NewInt64Coin("uatom", 120), sdk.NewInt64Coin("uosmo", funds))))
 	}
 	prev := capture(a, ctx, owners, operator)
 	result := struct {
@@ -224,12 +253,32 @@ func main() {
 			row := receipt{Name: names[i] + "/" + label, Tx: hex.EncodeToString(encoded), Gas: gas.GasUsed, Final: changes(prev, after)}
 			if deliverErr != nil {
 				_, row.Code, _ = sdkerrors.ABCIInfo(deliverErr, false)
+				if registration() && (label == "new" || label == "nested") {
+					panic(deliverErr)
+				}
 			}
 			result.Cases = append(result.Cases, row)
 			prev = after
 		}
 		direct := signing.SignMode_SIGN_MODE_DIRECT
 		msg := func(to sdk.AccAddress, n int64) *bank.MsgSend { return bank.NewMsgSend(owner, to, native(n)) }
+		if registration() {
+			create := func(sub string) sdk.Msg { return factory.NewMsgCreateDenom(owner.String(), sub) }
+			for _, row := range []struct{ name, sub string }{{"new", "share"}, {"duplicate", "share"}, {"native", "uosmo"}, {"nested", "vault/share"}} {
+				deliver(row.name, direct, 4*fee, create(row.sub))
+			}
+			if os.Args[1] == "factory-fee" {
+				// Message validation precedes transaction fees, even for a later entry.
+				deliver("invalid", direct, 4*fee, create(strings.Repeat("x", 45)))
+				deliver("invalid-batch", direct, 4*fee, create("pending"), create("bad space"))
+				// Both failures must discard the first registration and pool credit.
+				deliver("rolled-back", direct, 4*fee, create("retry"), create("retry"))
+				deliver("gas", direct, 4*fee, create("retry"), create("over"))
+				deliver("retry", direct, 4*fee, create("retry"))
+				deliver("locked", direct, spendable("uosmo")-16, create("vest"))
+			}
+			continue
+		}
 		if len(operator) != 0 {
 			delegate := func(n int64) sdk.Msg {
 				return staking.NewMsgDelegate(owner.String(), operator.String(), sdk.NewInt64Coin("uosmo", n))

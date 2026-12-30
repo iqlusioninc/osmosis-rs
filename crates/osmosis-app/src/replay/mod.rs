@@ -26,6 +26,7 @@ mod ibc;
 mod liquidity;
 mod lockup;
 mod meter;
+use meter::registration;
 #[cfg(test)]
 mod proposal_tests;
 mod protocol;
@@ -931,6 +932,25 @@ fn run_messages_after_epoch(
                 }
                 // The auction keeper has already charged the bidder in ante.
                 tx::BID => Vec::new(),
+                registration::CREATE => {
+                    let result = registration::apply(
+                        &parent,
+                        tx,
+                        &message.value,
+                        locks.as_deref().unwrap_or_default(),
+                        &mut writes,
+                        gas.as_deref_mut(),
+                    );
+                    if gas.as_deref().is_some_and(meter::Meter::out_of_gas) {
+                        return Ok(Delivery::failed(tx, 11));
+                    }
+                    match result? {
+                        registration::Outcome::Created(response) => response,
+                        registration::Outcome::Rejected(code) => {
+                            return Ok(Delivery::failed(tx, code));
+                        }
+                    }
+                }
                 send::MSG_SEND | send::multi::MULTI_SEND => {
                     let locked = locks.as_deref().unwrap_or_default();
                     let outcome = if message.type_url == send::MSG_SEND {

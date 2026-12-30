@@ -54,6 +54,17 @@ pub(in crate::replay) fn fund(
     for (denom, value) in payment {
         balances::transfer(&state, &mut writes, sender, &recipient, denom, value)?;
     }
+    credit(&state, &mut writes, payment)?;
+    changes.extend(writes);
+    Ok(())
+}
+
+// Account-to-module transfers precede a separate distribution keeper write.
+pub(in crate::replay) fn credit(
+    state: &impl Store,
+    writes: &mut Changes,
+    payment: &[(&str, Int)],
+) -> Result<()> {
     let mut pool: FeePool = decode(&state.get(STORE, &[0])?.context("missing fee pool")?)?;
     let credit: Vec<_> = payment
         .iter()
@@ -61,6 +72,5 @@ pub(in crate::replay) fn fund(
         .collect();
     pool.community_pool = accrue(&pool.community_pool, &credit)?;
     writes.set(STORE, vec![0], pool.encode_to_vec());
-    changes.extend(writes);
     Ok(())
 }

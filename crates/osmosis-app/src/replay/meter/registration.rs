@@ -1,0 +1,256 @@
+//! Meter the Osmosis v33 token factory at each keeper operation. A new
+//! denomination is visible only after every message in its transaction succeeds.
+
+use anyhow::{Context as _, Result, ensure};
+use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
+use cosmos_sdk_math::Int;
+use cosmos_sdk_store::{bank, length_prefixed, tokenfactory as keys};
+use cosmos_sdk_types::{
+    DenomRules,
+    tokenfactory::register::{self, Cost, FeeAction},
+};
+use osmosis_state::{Changes, Store};
+use prost::Message;
+
+use super::{KV, Meter};
+use crate::replay::{Coin, balances, decode, read, rewards::community, send, tx};
+
+pub(in crate::replay) const CREATE: &str = "/osmosis.tokenfactory.v1beta1.MsgCreateDenom";
+
+#[derive(Clone, Message)]
+struct Create {
+    #[prost(string, tag = "1")]
+    sender: String,
+    #[prost(string, tag = "2")]
+    subdenom: String,
+}
+
+/// BaseApp validates every message before charging the transaction fee.
+pub(in crate::replay) fn validate(bytes: &[u8]) -> Result<()> {
+    let msg: Create = decode(bytes)?;
+    balances::address(&msg.sender)?;
+    cosmos_sdk_types::tokenfactory::create(
+        DenomRules::for_sdk(crate::SDK_VERSION),
+        &msg.sender,
+        &msg.subdenom,
+    )
+    .map_err(|_| anyhow::anyhow!("invalid token factory denomination"))?;
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct FeeCoin {
+    denom: String,
+    amount: String,
+}
+
+pub(in crate::replay) enum Outcome {
+    Created(Vec<u8>),
+    Rejected(u32),
+}
+
+pub(in crate::replay) fn apply(
+    store: &impl Store,
+    tx: &tx::Authenticated,
+    bytes: &[u8],
+    locked: &[(String, Int)],
+    writes: &mut Changes,
+    meter: Option<&mut Meter>,
+) -> Result<Outcome> {
+    let msg: Create = decode(bytes)?;
+    ensure!(msg.sender == tx.sender, "factory signer mismatch");
+    let mut keeper = Registration {
+        store,
+        writes,
+        locked,
+        meter,
+    };
+    let result = register::execute(
+        osmosis_state::TOKEN_FACTORY_VERSION,
+        DenomRules::for_sdk(crate::SDK_VERSION),
+        &msg.sender,
+        &msg.subdenom,
+        &mut keeper,
+    );
+    match result {
+        // MsgCreateDenomResponse has a single string field with tag 1.
+        Ok(denom) => Ok(Outcome::Created(denom.encode_to_vec())),
+        Err(register::Error::Native) => Ok(Outcome::Rejected(1)),
+        Err(register::Error::Exists) => Ok(Outcome::Rejected(2)),
+        Err(register::Error::Keeper(error)) if error.is::<balances::InsufficientBalance>() => {
+            Ok(Outcome::Rejected(5))
+        }
+        Err(register::Error::Keeper(error)) => Err(error),
+        // ValidateBasic runs before account changes. Never label its errors
+        // as failed deliveries that preserve the signer's ante writes.
+        Err(register::Error::Invalid(error)) => {
+            anyhow::bail!("invalid creation message: {error:?}")
+        }
+    }
+}
+
+struct Registration<'a, S> {
+    store: &'a S,
+    writes: &'a mut Changes,
+    locked: &'a [(String, Int)],
+    meter: Option<&'a mut Meter>,
+}
+
+impl<S: Store> Registration<'_, S> {
+    fn get(&mut self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        match &mut self.meter {
+            Some(m) => m.get(self.store, store, key),
+            None => self.store.get(store, key),
+        }
+    }
+
+    fn put(&mut self, store: &str, key: Vec<u8>, value: Vec<u8>) -> Result<()> {
+        if let Some(m) = &mut self.meter {
+            m.set(&key, &value)?;
+        }
+        self.writes.set(store, key, value);
+        Ok(())
+    }
+
+    // Bill the read even on a rejected debit. Charge only completed writes.
+    fn adjust(&mut self, owner: &[u8], denom: &str, delta: &Int) -> Result<()> {
+        let key = bank::balance_key(&length_prefixed(owner)?, denom.as_bytes());
+        if let Some(m) = &mut self.meter {
+            m.get(self.store, "bank", &key)?;
+        }
+        balances::adjust_unlocked(self.store, self.writes, owner, denom, delta, self.locked)?;
+        if let Some(m) = &mut self.meter {
+            m.set_denom_balance(owner, denom, self.writes.get(self.store, "bank", &key)?)?;
+        }
+        Ok(())
+    }
+}
+
+impl<S: Store> register::Keeper for Registration<'_, S> {
+    type Error = anyhow::Error;
+    type Fee = Vec<Coin>;
+
+    fn has_supply(&mut self, subdenom: &str) -> Result<bool> {
+        if let Some(m) = &mut self.meter {
+            m.charge(KV.has())?;
+        }
+        let key = bank::denom_key(bank::SUPPLY, subdenom.as_bytes());
+        Ok(self.store.get("bank", &key)?.is_some())
+    }
+
+    fn has_metadata(&mut self, denom: &str) -> Result<bool> {
+        let key = bank::denom_key(bank::DENOM_METADATA, denom.as_bytes());
+        // GetDenomMetaData reports a decode error as an absent record.
+        Ok(self
+            .get("bank", &key)?
+            .is_some_and(|raw| Metadata::decode(raw.as_slice()).is_ok()))
+    }
+
+    fn cost(&mut self) -> Result<Cost<Self::Fee>> {
+        let fee = self
+            .get("params", b"tokenfactory/DenomCreationFee")?
+            .context("missing creation fee")?;
+        let gas = self
+            .get("params", b"tokenfactory/DenomCreationGasConsume")?
+            .context("missing creation gas")?;
+        // The amino parameter decoder treats an empty coin list as nil.
+        let fee: Option<Vec<FeeCoin>> = serde_json::from_slice(&fee)?;
+        let fee = fee.filter(|coins| !coins.is_empty()).map(|coins| {
+            coins
+                .into_iter()
+                .map(|c| Coin {
+                    denom: c.denom,
+                    amount: c.amount.into_bytes(),
+                })
+                .collect()
+        });
+        Ok(Cost {
+            fee,
+            gas: serde_json::from_slice::<String>(&gas)?.parse()?,
+            community_pool: true,
+        })
+    }
+
+    fn pay(&mut self, action: FeeAction, creator: &str, fee: &Self::Fee) -> Result<()> {
+        ensure!(
+            action == FeeAction::Fund,
+            "unexpected token factory fee action"
+        );
+        let sender = balances::address(creator)?;
+        let recipient = balances::module("distribution");
+        let coins = send::payment(fee)?;
+        if let Some(m) = &mut self.meter {
+            m.account(self.store, &recipient)?;
+            for (denom, _) in &coins {
+                m.denom_hooks(self.store, denom)?;
+            }
+            m.account(self.store, &sender)?;
+        } else {
+            for (denom, _) in &coins {
+                send::check_hook_for(self.store, denom)?;
+            }
+        }
+        for (denom, amount) in &coins {
+            self.adjust(&sender, denom, &amount.neg())?;
+        }
+        for (denom, amount) in &coins {
+            self.adjust(&recipient, denom, amount)?;
+        }
+        if let Some(m) = &mut self.meter {
+            m.charge(KV.has())?;
+            m.read(self.store, "distribution", &[0])?;
+        }
+        community::credit(self.store, self.writes, &coins)?;
+        if let Some(m) = &mut self.meter {
+            m.set(
+                &[0],
+                &read(&self.writes.overlay(self.store), "distribution", &[0])?,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn consume_gas(&mut self, amount: u64) -> Result<()> {
+        if let Some(m) = &mut self.meter {
+            m.0.consume(amount, "consume denom creation gas")
+                .map_err(|e| anyhow::anyhow!("denomination creation gas: {e:?}"))?;
+        }
+        Ok(())
+    }
+
+    fn install_metadata(&mut self, denom: &str) -> Result<()> {
+        let metadata = Metadata {
+            denom_units: vec![DenomUnit {
+                denom: denom.to_owned(),
+                ..DenomUnit::default()
+            }],
+            base: denom.to_owned(),
+            display: denom.to_owned(),
+            name: denom.to_owned(),
+            symbol: denom.to_owned(),
+            ..Metadata::default()
+        };
+        self.put(
+            "bank",
+            bank::denom_key(bank::DENOM_METADATA, denom.as_bytes()),
+            metadata.encode_to_vec(),
+        )
+    }
+
+    fn set_admin(&mut self, denom: &str, admin: &str) -> Result<()> {
+        // DenomAuthorityMetadata.admin is the only field, with tag 1.
+        self.put(
+            keys::STORE,
+            keys::authority_key(denom),
+            admin.to_owned().encode_to_vec(),
+        )
+    }
+
+    fn index(&mut self, creator: &str, denom: &str) -> Result<()> {
+        self.put(
+            keys::STORE,
+            keys::creator_key(creator, denom),
+            denom.as_bytes().to_vec(),
+        )
+    }
+}

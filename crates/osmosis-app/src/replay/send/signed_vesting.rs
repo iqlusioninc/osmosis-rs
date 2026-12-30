@@ -36,6 +36,16 @@ fn signed_vesting_bank_payments_match_osmosis_v33() -> Result<()> {
 }
 
 #[test]
+fn signed_factory_creation_matches_osmosis_v33() -> Result<()> {
+    check(include_str!("signed-factory.json"), 8, 8)
+}
+
+#[test]
+fn signed_factory_fees_match_osmosis_v33() -> Result<()> {
+    check(include_str!("signed-factory-fee.json"), 20, 16)
+}
+
+#[test]
 fn signed_vesting_delegations_match_osmosis_v33() -> Result<()> {
     check(include_str!("signed-delegations.json"), 24, 24)
 }
@@ -62,6 +72,15 @@ fn check(raw: &str, cases: usize, priced: usize) -> Result<()> {
             #[cfg(feature = "wasm")]
             None,
         );
+        if case.name.contains("/invalid") {
+            let error = signed.err().context("accepted invalid denomination")?;
+            assert_eq!(error.to_string(), "invalid token factory denomination");
+            assert_eq!(case.code, 4);
+            assert!(case.final_.is_empty());
+            assert_eq!(writes.iter().count(), 0);
+            block.data.txs.pop();
+            continue;
+        }
         if case.name.ends_with("/fee") {
             // A failed ante handler leaves even the tx counter untouched.
             let error = signed.err().context("spent locked fees")?;
