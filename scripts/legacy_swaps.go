@@ -18,6 +18,7 @@ import (
 	legacygov "github.com/cosmos/cosmos-sdk/x/gov/types/v1beta1"
 	staking "github.com/cosmos/cosmos-sdk/x/staking/types"
 	"github.com/cosmos/gogoproto/proto"
+	client "github.com/cosmos/ibc-go/v8/modules/core/02-client/types"
 	cl "github.com/osmosis-labs/osmosis/v33/x/concentrated-liquidity/types"
 	gamm "github.com/osmosis-labs/osmosis/v33/x/gamm/types"
 	pm "github.com/osmosis-labs/osmosis/v33/x/poolmanager/types"
@@ -28,6 +29,7 @@ func main() {
 	// Mirror app/params.MakeEncodingConfig. The legacy Amino sign mode
 	// uses the protobuf descriptors and can differ from LegacyAmino JSON.
 	registry := testutil.CodecOptions{AccAddressPrefix: "osmo", ValAddressPrefix: "osmovaloper"}.NewInterfaceRegistry()
+	client.RegisterInterfaces(registry)
 	gov.RegisterInterfaces(registry)
 	legacygov.RegisterInterfaces(registry)
 	staking.RegisterInterfaces(registry)
@@ -67,6 +69,14 @@ func main() {
 		sdk.NewInt64Coin("factory/osmo10n8rv8npx870l69248hnp6djy6pll2yuzzn9x8/BADKID", 77642886932),
 		sdk.NewInt64Coin("uosmo", 507796),
 	)
+	recovery := &client.MsgRecoverClient{
+		SubjectClientId: "07-tendermint-3681", SubstituteClientId: "07-tendermint-3782",
+		Signer: "osmo10d07y265gmmuvt4z0w9aw880jnsr700jjeq4qp",
+	}
+	submit, err := gov.NewMsgSubmitProposal([]sdk.Msg{recovery}, sdk.NewCoins(input), sender, "proposal&text", "title", "summary", false)
+	if err != nil {
+		panic(err)
+	}
 	for _, msg := range []proto.Message{
 		&staking.MsgBeginRedelegate{DelegatorAddress: "osmo1cy5v3kw9wgul7kj3008tf37aat8q7s3mhqc3cl", ValidatorSrcAddress: "osmovaloper1clpqr4nrk4khgkxj78fcwwh6dl3uw4ep88n0y4", ValidatorDstAddress: "osmovaloper130r77dtdgz3yjyyskhrr3j2c90aqezugkhr3rs", Amount: sdk.NewInt64Coin("uosmo", 3354043)},
 		&staking.MsgUndelegate{DelegatorAddress: "osmo1uq4emt355r7km40q89x3rhsfh3z6gclv57rnf4", ValidatorAddress: "osmovaloper12rzd5qr2wmpseypvkjl0spusts0eruw2g35lkn", Amount: sdk.NewInt64Coin("uosmo", 179796874)},
@@ -107,6 +117,9 @@ func main() {
 		&legacygov.MsgDeposit{ProposalId: 1074, Depositor: sender, Amount: sdk.NewCoins(input)},
 		&gov.MsgDeposit{Depositor: sender},
 		&legacygov.MsgDeposit{Depositor: sender},
+		submit,
+		&gov.MsgSubmitProposal{Proposer: sender, Metadata: "metadata", Title: "title", Summary: "<summary>", Expedited: true},
+		&gov.MsgSubmitProposal{Proposer: sender},
 	} {
 		wire, err := proto.Marshal(msg)
 		if err != nil {
