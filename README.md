@@ -953,8 +953,12 @@ altogether.
   A `MsgExitPool` burns the full share input and truncates each payout
   after the exit fee. Minimums may specify a subset of the assets. At
   79,260,044 pool 1470 paid 79,633,730,187 base units of BADKID and
-  520,817 uosmo. The recorder is `scripts/record_exit.py`. These joins and exits
-  stop on unsupported token-factory hooks.
+  520,817 uosmo. The recorder is `scripts/record_exit.py`. When every
+  payout but one rounds to zero, ProtoRev records each other denomination
+  as an input against the paid asset. To check both exits with Go v33,
+  run `go run -mod=readonly ../osmosis-rs/scripts/exit_hooks.go ../osmosis-rs/crates/osmosis-verify/tests/fixtures/exit-79260043.json`
+  from the sibling Osmosis checkout with `GOWORK=off GOEXPERIMENT=nojsonv2`.
+  These joins and exits stop on unsupported token-factory hooks.
   A `MsgExitSwapShareAmountIn` first withdraws proportionally. Each other
   asset then swaps into the requested denomination against the updated
   reserves. These swaps pay the pool spread and bypass poolmanager routing.

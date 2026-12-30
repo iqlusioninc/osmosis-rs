@@ -1,5 +1,5 @@
-//! GAMM liquidity changes update TWAP. A single-asset join also
-//! registers a ProtoRev swap for every other pool denomination.
+//! GAMM liquidity changes update TWAP. A join or exit that settles
+//! in one asset registers each other denomination with ProtoRev.
 
 use super::{Any, Coin, amount, balances, decode, protocol, send, swaps, twap, tx};
 use crate::pools::{LiquidityChange, settle_liquidity};
@@ -161,6 +161,8 @@ pub(super) fn apply(
     // Publish both the proportional exit and the subsequent swaps only
     // after the final minimum check. Failed exits must leave no hooks.
     let mut activity = swaps::Activity::default();
+    // v33 AfterExitPool checks the number of nonzero payouts. Even a
+    // proportional exit can pay one asset after the others round down.
     if let [coin] = settled.coins.as_slice() {
         for denom in settled.pool.denoms() {
             if denom == coin.denom {

@@ -225,7 +225,7 @@ fn exits_accept_a_subset_of_minimums_and_roll_back_failed_burns() -> Result<()> 
         &mut ante,
     )?;
     let original: PoolMessage = decode(&tx.messages[0].value)?;
-    let attempt = |before: &Changes, change: fn(&mut PoolMessage)| -> Result<Exited> {
+    let attempt = |before: &Changes, change: fn(&mut PoolMessage)| -> Result<(Exited, Activity)> {
         let mut msg = original.clone();
         change(&mut msg);
         let message = Any {
@@ -246,16 +246,34 @@ fn exits_accept_a_subset_of_minimums_and_roll_back_failed_burns() -> Result<()> 
             assert!(activity.prices.is_empty());
             assert!(activity.swaps.is_empty());
         }
-        decode(&res?)
+        Ok((decode(&res?)?, activity))
     };
-    let no_limits = attempt(&ante, |m| m.limits.clear())?;
-    let one_limit = attempt(&ante, |m| {
+    let (no_limits, both) = attempt(&ante, |m| m.limits.clear())?;
+    assert!(both.swaps.is_empty());
+    let (one_limit, _) = attempt(&ante, |m| {
         m.limits.remove(0);
         m.limits[0].amount = b"520817".to_vec();
     })?;
     assert_eq!(no_limits.encode_to_vec(), one_limit.encode_to_vec());
     assert_eq!(no_limits.outputs[0].amount, b"79633730187");
     assert_eq!(no_limits.outputs[1].amount, b"520817");
+
+    // Compare the same pool and both inputs with the v33 keeper in
+    // scripts/exit_hooks.go. Rounding on the smaller exit removes uosmo.
+    assert_eq!(original.shares, b"377819634325086715855");
+    let (small, activity) = attempt(&ante, |m| {
+        m.limits.clear();
+        m.shares = b"3778196343250".to_vec();
+    })?;
+    assert_eq!(small.outputs.len(), 1);
+    assert_eq!(small.outputs[0].amount, b"796");
+    assert_eq!(small.outputs[0].denom, no_limits.outputs[0].denom);
+    assert_eq!(activity.swaps.len(), 1);
+    let trade = &activity.swaps[0];
+    assert_eq!(trade.pool, 1470);
+    assert_eq!(trade.input, "uosmo");
+    assert_eq!(trade.output, small.outputs[0].denom);
+
     assert!(attempt(&ante, |m| m.limits[1].amount = b"520818".to_vec()).is_err());
     assert!(attempt(&ante, |m| m.limits[0].amount = b"0".to_vec()).is_err());
     assert!(attempt(&ante, |m| m.limits[1].denom = "uother".into()).is_err());
