@@ -19,7 +19,7 @@ cosmos-sdk-ibc = { workspace = true, features = ["sdk-math"] }
 cosmos-sdk-json.workspace = true
 cosmos-sdk-capability = { workspace = true, optional = true }
 cosmos-sdk-proofs = { workspace = true, optional = true }
-cosmos-sdk-wasmd = { workspace = true, optional = true }
+cosmos-sdk-wasmd = { workspace = true, optional = true, features = ["tokenfactory"] }
 cosmos-sdk-types.workspace = true
 cosmos-sdk-coins.workspace = true
 cosmos-sdk-gas.workspace = true

@@ -278,10 +278,7 @@ pub(in crate::replay) fn verify_ack_channel(store: &impl Store, channel: &str) -
     check_owners(store, channel)?;
     let ch: Channel = decode(&read(store, STORE, &host::channel_key(PORT, channel))?)?;
     ensure!(
-        matches!(
-            State::try_from(ch.state),
-            Ok(State::Open | State::Flushing | State::Flushcomplete)
-        ),
+        crate::IBC_HOST.allows_inbound_packet_channel_state(ch.state),
         "original channel cannot accept acknowledgements"
     );
     Ok(())
