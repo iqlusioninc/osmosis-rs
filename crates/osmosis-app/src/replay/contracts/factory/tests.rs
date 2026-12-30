@@ -1,7 +1,10 @@
 //! A pool 1878 mint from 79,255,169, before the native hop spends the output.
 
+use celestia_proto::cosmos::auth::v1beta1::ModuleAccount;
+
 use super::super::tests::{ADAPTER, Parent};
 use super::*;
+use crate::codec::Coin;
 
 const POOL: &str = "osmo1k6c8jln7ejuqwtqmay3yvzrg3kueaczl96pk067ldg8u835w0yhsw27twm";
 const DENOM: &str =

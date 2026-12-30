@@ -2,6 +2,7 @@
 //! denomination is visible only after every message in its transaction succeeds.
 
 mod authority;
+pub(in crate::replay) mod supply;
 
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::bank::v1beta1::{DenomUnit, Metadata};
@@ -28,13 +29,18 @@ struct Create {
 }
 
 pub(in crate::replay) fn supports(url: &str) -> bool {
-    matches!(url, CREATE | authority::CHANGE | authority::SET)
+    matches!(
+        url,
+        CREATE | authority::CHANGE | authority::SET | supply::MINT | supply::BURN
+    )
 }
 
 /// BaseApp validates every message before charging the transaction fee.
 pub(in crate::replay) fn validate(message: &Any) -> Result<()> {
-    if message.type_url != CREATE {
-        return authority::validate(message);
+    match message.type_url.as_str() {
+        supply::MINT | supply::BURN => return supply::validate(message),
+        CREATE => {}
+        _ => return authority::validate(message),
     }
     let msg: Create = decode(&message.value)?;
     balances::address(&msg.sender)?;
@@ -60,12 +66,16 @@ pub(in crate::replay) enum Outcome {
 
 pub(in crate::replay) fn apply(
     store: &impl Store,
+    header: &ctypes::Header,
     tx: &tx::Authenticated,
     message: &Any,
     locked: &[(String, Int)],
     writes: &mut Changes,
     meter: Option<&mut Meter>,
 ) -> Result<Outcome> {
+    if matches!(message.type_url.as_str(), supply::MINT | supply::BURN) {
+        return supply::apply(store, header, tx, message, writes, meter);
+    }
     let mut keeper = Registration {
         store,
         writes,

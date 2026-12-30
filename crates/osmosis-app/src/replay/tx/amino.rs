@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 
 use super::{Body, Fee};
 use crate::replay::{
-    Coin, amount, decode, governance, rewards::withdraw::WITHDRAW, send, staking::delegate, swaps,
+    Coin, amount, decode, governance, registration::supply, rewards::withdraw::WITHDRAW, send,
+    staking::delegate, swaps,
 };
 
 #[cfg(feature = "wasm")]
@@ -109,6 +110,22 @@ pub(super) fn sign_bytes(
             }
             super::grant::CREATE | super::grant::LOCK | super::grant::PERIODIC => {
                 super::grant::legacy(entry)?
+            }
+            supply::MINT | supply::BURN => {
+                let msg: supply::SupplyChange = decode(&entry.value)?;
+                let (name, field) = if entry.type_url == supply::MINT {
+                    ("osmosis/tokenfactory/mint", "mintToAddress")
+                } else {
+                    ("osmosis/tokenfactory/burn", "burnFromAddress")
+                };
+                json!({
+                    "type":name,
+                    "value":{
+                        "amount":{"amount":amount(&msg.amount.amount)?.to_string(),"denom":msg.amount.denom},
+                        "sender":msg.sender,
+                        (field):msg.account,
+                    }
+                })
             }
             send::multi::MULTI_SEND => send::multi::legacy(&entry.value)?,
             send::MSG_SEND => {

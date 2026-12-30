@@ -232,6 +232,20 @@ impl Meter {
         self.cached(&key, &[])
     }
 
+    fn factory_payment_hooks(&mut self, store: &impl Store, denom: &str) -> Result<()> {
+        let charge = self.denom_hooks(store, denom);
+        if self.out_of_gas() {
+            // Each hook recovers its read panic. Exhausting the blocking
+            // hook reaches the post-handler; exhausting the tracking hook
+            // reaches LockedCoins. Both next reads panic at ReadFlat.
+            self.charge(StoreCharge {
+                amount: Some(KV.read_cost_flat),
+                descriptor: "ReadFlat",
+            })?;
+        }
+        charge
+    }
+
     fn denom_hook(&mut self, store: &impl Store, key: &[u8]) -> Result<()> {
         ensure!(
             self.get(store, "tokenfactory", key)?.is_none(),
@@ -291,8 +305,17 @@ impl Meter {
         self.account(credited, module)?;
         self.account(credited, module)?;
         self.denom_balance(credited, after, module, denom)?;
+        self.change_supply(credited, after, denom)
+    }
+
+    fn change_supply(
+        &mut self,
+        before: &impl Store,
+        after: &impl Store,
+        denom: &str,
+    ) -> Result<()> {
         let supply = bank::denom_key(bank::SUPPLY, denom.as_bytes());
-        self.read(credited, "bank", &supply)?;
+        self.get(before, "bank", &supply)?;
         match after.get("bank", &supply)? {
             Some(raw) => self.set(&supply, &raw)?,
             None => self.charge(KV.delete())?,

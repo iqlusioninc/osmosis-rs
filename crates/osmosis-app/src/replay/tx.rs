@@ -429,6 +429,9 @@ fn envelope(bytes: &[u8], height: i64) -> Result<Envelope> {
     let key: Vec<u8> = decode(&public.value)?;
     let pubkey = PublicKey::from_byte_array_compressed(key.as_slice().try_into()?)?;
     let address = Ripemd160::digest(Sha256::digest(&key)).to_vec();
+    for message in &body.messages {
+        super::registration::supply::check_signer(message, &address)?;
+    }
     Ok(Envelope {
         raw,
         body,

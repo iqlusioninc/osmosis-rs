@@ -863,6 +863,14 @@ rollback. Replay validates every bank unit and alias before admission and
 looks up authority in the current transaction cache. Only the administrator
 record changes on handoff. The creator index stays with the original account.
 
+Pass `factory-supply` for `signed-factory-supply.json`. Native mints and
+burns use the shared v33 supply keeper. An administrator can mint to a
+new or existing account and burn spendable coins from a different holder.
+The 42 signed transactions cover direct and legacy Amino signatures, a
+burn to zero supply, reissue, and rollback. They compare result codes, gas,
+response bytes, supply, balances and recipient account allocation.
+Configured token factory send hooks stop replay.
+
 Pass `stake` to the same recorder to reproduce `signed-delegations.json`.
 It runs 24 signed transactions against a local validator. The Rust tests
 compare every result code, gas total and recorded change to the bank,

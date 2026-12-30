@@ -935,6 +935,7 @@ fn run_messages_after_epoch(
                 url if registration::supports(url) => {
                     let result = registration::apply(
                         &parent,
+                        header,
                         tx,
                         message,
                         locks.as_deref().unwrap_or_default(),
