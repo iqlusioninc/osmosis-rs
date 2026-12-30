@@ -793,6 +793,14 @@ the same Go recorder to compare 16 cases, including the legacy Amino
 signing payloads. Exact gas for creation and signing as a vesting
 account remain unsupported.
 
+The same keeper creates permanent locks and periodic grants. Each
+period retains its original coin list. The account stores the sorted
+total across periods and funding uses that total. The active SDK
+selects when the bank checks send permissions, blocked addresses and
+existing accounts. Pass `schedules` to the Go recorder for 30 cases
+covering those checks, time boundaries and rollback. All three grant
+messages use the shared SDK coin validation order.
+
 `MsgMultiSend` accepts one uosmo input. A transfer to a new address creates
 a base account using the same counter and index as an incoming voucher.
 Repeated outputs reuse the account. A proven absent collections counter

@@ -31,13 +31,12 @@ pub(in crate::replay) fn decode_payment(coins: &[Coin]) -> Result<Payment<'_>> {
     Ok(result)
 }
 
-pub(in crate::replay) fn valid(coins: &Payment<'_>) -> bool {
-    let mut previous = "";
-    for (denom, n) in coins {
-        if !n.is_positive() || crate::fees::validate_next(previous, denom).is_err() {
-            return false;
-        }
-        previous = denom;
-    }
-    true
+pub(in crate::replay) fn valid(coins: &[(&str, Int)]) -> bool {
+    cosmos_sdk_types::coins::validate(
+        crate::SDK_VERSION,
+        coins,
+        |coin| coin.0,
+        |coin| Ok::<_, std::convert::Infallible>(coin.1.is_positive()),
+    )
+    .is_ok()
 }

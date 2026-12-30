@@ -1,6 +1,6 @@
 // Run from the Osmosis v33.0.0 module. The application supplies its
 // module blocklist, the SDK handles each message in a fresh cache.
-// Pass vesting to record MsgCreateVestingAccount and its legacy Amino form.
+// Pass vesting for timed grants or schedules for periodic grants and permanent locks.
 // Compare the status and committed accounts and balances byte for byte.
 package main
 
@@ -121,7 +121,7 @@ func main() {
 	if len(os.Args) == 2 {
 		mode = os.Args[1]
 	}
-	if mode == "vesting" {
+	if mode == "vesting" || mode == "schedules" {
 		bk.SetSendEnabled(ctx, "udisabled", false)
 	}
 	f := fixture{Time: ctx.BlockTime().Unix(), Sender: sender, Parent: snapshot(ctx, keys)}
@@ -137,6 +137,12 @@ func main() {
 		case *vest.MsgCreateVestingAccount:
 			row.Amino = amino.MustMarshalJSON(m)
 			_, err = grants.CreateVestingAccount(working, m)
+		case *vest.MsgCreatePermanentLockedAccount:
+			row.Amino = amino.MustMarshalJSON(m)
+			_, err = grants.CreatePermanentLockedAccount(working, m)
+		case *vest.MsgCreatePeriodicVestingAccount:
+			row.Amino = amino.MustMarshalJSON(m)
+			_, err = grants.CreatePeriodicVestingAccount(working, m)
 		default:
 			panic("unsupported case")
 		}
@@ -188,8 +194,48 @@ func main() {
 		} {
 			handle(tc.name, &vest.MsgCreateVestingAccount{FromAddress: sender, ToAddress: tc.to, Amount: tc.amount, EndTime: f.Time + 1})
 		}
+	case "schedules":
+		disabled := sdk.Coins{sdk.NewInt64Coin("udisabled", 1)}
+		unsorted := sdk.Coins{sdk.NewInt64Coin("uother", 1), sdk.NewInt64Coin("uosmo", 1)}
+		for _, tc := range []struct {
+			name, to string
+			amount   sdk.Coins
+		}{
+			{"ok", other, coins(10)},
+			{"blocked", gov, coins(10)},
+			{"exists", existing, coins(10)},
+			{"module", protorev, coins(10)},
+			{"unfunded", other, coins(101)},
+			{"empty", other, nil},
+			{"invalid", gov, unsorted},
+			{"disabled", other, disabled},
+			{"disabled-blocked", gov, disabled},
+			{"disabled-existing", existing, disabled},
+		} {
+			handle("lock-"+tc.name, &vest.MsgCreatePermanentLockedAccount{FromAddress: sender, ToAddress: tc.to, Amount: tc.amount})
+			handle("periodic-"+tc.name, &vest.MsgCreatePeriodicVestingAccount{FromAddress: sender, ToAddress: tc.to, StartTime: f.Time, VestingPeriods: []vest.Period{{Length: 30, Amount: tc.amount}}})
+		}
+		p := func(length, amount int64) vest.Period { return vest.Period{Length: length, Amount: coins(amount)} }
+		for _, tc := range []struct {
+			name, to string
+			start    int64
+			periods  []vest.Period
+		}{
+			{"future", other, f.Time + 100, []vest.Period{p(30, 10), p(30, 25), p(60, 10)}},
+			{"past", other, 1, []vest.Period{p(1, 10), p(1, 15)}},
+			{"overdrawn", other, 1, []vest.Period{p(1, 40), p(2, 61)}},
+			{"start-before-amount", other, 0, []vest.Period{{Length: 1, Amount: unsorted}}},
+			{"length-before-amount", other, 1, []vest.Period{{Length: 0, Amount: unsorted}}},
+			{"bad-second-period", other, 1, []vest.Period{p(2, 25), p(-1, 4)}},
+			{"no-periods", other, 1, nil},
+			{"no-periods-blocked", gov, 1, nil},
+			{"end-overflow", other, 1, []vest.Period{p(1<<63-1, 5)}},
+			{"second-debit", other, 1, []vest.Period{p(1, 1), {Length: 1, Amount: sdk.Coins{sdk.NewInt64Coin("uother", 1)}}}},
+		} {
+			handle("periodic-"+tc.name, &vest.MsgCreatePeriodicVestingAccount{FromAddress: sender, ToAddress: tc.to, StartTime: tc.start, VestingPeriods: tc.periods})
+		}
 	default:
-		panic("expected bank or vesting")
+		panic("expected bank, vesting or schedules")
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")

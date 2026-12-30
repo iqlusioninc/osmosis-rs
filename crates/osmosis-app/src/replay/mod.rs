@@ -564,14 +564,10 @@ fn run_messages_after_epoch(
         let value = {
             let parent = changes.overlay(store);
             match message.type_url.as_str() {
-                tx::grant::CREATE => {
-                    if let Some(code) = tx::grant::apply(
-                        &parent,
-                        header.time.seconds,
-                        tx,
-                        &message.value,
-                        &mut writes,
-                    )? {
+                tx::grant::CREATE | tx::grant::LOCK | tx::grant::PERIODIC => {
+                    if let Some(code) =
+                        tx::grant::apply(&parent, header.time.seconds, tx, message, &mut writes)?
+                    {
                         return Ok(Delivery::failed(tx, code));
                     }
                     Vec::new()
