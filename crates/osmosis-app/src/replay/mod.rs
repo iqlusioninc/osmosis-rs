@@ -17,6 +17,9 @@ mod fee_shares;
 mod gamm;
 #[cfg(test)]
 mod gas_tests;
+mod governance;
+#[cfg(test)]
+mod governance_tests;
 mod ibc;
 mod liquidity;
 mod lockup;
@@ -539,6 +542,15 @@ fn run_messages_after_epoch(
         let value = {
             let parent = changes.overlay(store);
             match message.type_url.as_str() {
+                governance::VOTE
+                | governance::WEIGHTED
+                | governance::LEGACY
+                | governance::LEGACY_WEIGHTED => {
+                    if let Some(code) = governance::apply(&parent, tx, message, &mut writes)? {
+                        return Ok(Delivery::failed(tx, code));
+                    }
+                    Vec::new()
+                }
                 staking::delegate::create::CREATE => {
                     if let Some(code) = staking::delegate::create::apply(
                         &parent,

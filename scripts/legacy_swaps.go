@@ -14,6 +14,8 @@ import (
 	signing "github.com/cosmos/cosmos-sdk/types/tx/signing"
 	authsigning "github.com/cosmos/cosmos-sdk/x/auth/signing"
 	"github.com/cosmos/cosmos-sdk/x/auth/tx"
+	gov "github.com/cosmos/cosmos-sdk/x/gov/types/v1"
+	legacygov "github.com/cosmos/cosmos-sdk/x/gov/types/v1beta1"
 	staking "github.com/cosmos/cosmos-sdk/x/staking/types"
 	"github.com/cosmos/gogoproto/proto"
 	cl "github.com/osmosis-labs/osmosis/v33/x/concentrated-liquidity/types"
@@ -26,6 +28,8 @@ func main() {
 	// Mirror app/params.MakeEncodingConfig. The legacy Amino sign mode
 	// uses the protobuf descriptors and can differ from LegacyAmino JSON.
 	registry := testutil.CodecOptions{AccAddressPrefix: "osmo", ValAddressPrefix: "osmovaloper"}.NewInterfaceRegistry()
+	gov.RegisterInterfaces(registry)
+	legacygov.RegisterInterfaces(registry)
 	staking.RegisterInterfaces(registry)
 	gamm.RegisterInterfaces(registry)
 	pm.RegisterInterfaces(registry)
@@ -88,6 +92,17 @@ func main() {
 			{ValOperAddress: "osmovaloper130r77dtdgz3yjyyskhrr3j2c90aqezugkhr3rs", Weight: math.LegacyOneDec()},
 		}},
 		&pref.MsgDelegateToValidatorSet{Delegator: sender, Coin: input},
+		&gamm.MsgExitSwapShareAmountIn{Sender: sender, PoolId: 679, TokenOutDenom: output.Denom, ShareInAmount: exiting, TokenOutMinAmount: minimum},
+		&gov.MsgVote{Voter: sender, ProposalId: 9007199254740993, Option: gov.OptionYes, Metadata: "a<&b"},
+		&legacygov.MsgVote{Voter: sender, ProposalId: 1074, Option: legacygov.OptionAbstain},
+		&gov.MsgVoteWeighted{Voter: sender, ProposalId: 1, Metadata: "a&b", Options: []*gov.WeightedVoteOption{
+			{Option: gov.OptionYes, Weight: "0.50"}, {Option: gov.OptionNo, Weight: "0.500"},
+		}},
+		&legacygov.MsgVoteWeighted{Voter: sender, ProposalId: 1, Options: []legacygov.WeightedVoteOption{
+			{Option: legacygov.OptionYes, Weight: math.LegacyOneDec()},
+		}},
+		&gov.MsgVoteWeighted{Voter: sender},
+		&legacygov.MsgVoteWeighted{Voter: sender},
 	} {
 		wire, err := proto.Marshal(msg)
 		if err != nil {
