@@ -1714,12 +1714,13 @@ An authorized contract call can carry its SDK meter into the first
 nested dispatch. Replay only reports exact gas when every operation
 up to the result has a known charge. A partial trace leaves the result
 and state checks in force. The pool adapter accounts for native trades in
-the transaction's temporary route and single-step concentrated swaps with
-positive spread. Both GAMM and pool manager exact-input messages use the
-same router. Single-hop concentrated trades also charge for fee sharing
-in path order and the final account check. Metering stops at tick
-crossings. Contract bank queries
-charge for stored balances and supply. All-balances queries use the same
+the transaction's temporary route and concentrated swaps with positive
+spread. Both GAMM and pool manager exact-input messages use the same
+router. A tick crossing reloads the uptime accumulators and charges for
+the tick write before advancing the cursor. Only the first crossing can
+advance the pool time and update incentives. Single-hop concentrated
+trades also charge for fee sharing in path order and the final account
+check. Contract bank queries charge for stored balances and supply. All-balances queries use the same
 metered cursor as contract storage. A factory self-burn and its following
 payout use the intermediate balances while pricing each submessage.
 

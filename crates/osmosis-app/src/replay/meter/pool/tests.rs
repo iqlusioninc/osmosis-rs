@@ -307,3 +307,157 @@ fn pool_meter_only_finishes_a_direct_input_after_the_last_read() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn pool_meter_prices_crossings_before_advancing_the_tick_cursor() -> Result<()> {
+    use crate::concentrated::{Charge, tick_key};
+    use crate::fees::LegacyDec;
+    const CL: &str = "concentratedliquidity";
+    let pool = pools::Concentrated {
+        id: 7,
+        last_liquidity_update: vec![8, 1],
+        ..Default::default()
+    };
+    let step = |crossed, tick_bytes| Charge {
+        liquidity: LegacyDec::one(),
+        spread: LegacyDec::one(),
+        crossed,
+        tick_bytes,
+    };
+    let steps = [step(Some(12), 41), step(Some(9), 52), step(None, 63)];
+    let mut original = Changes::default();
+    let mut delta = Changes::default();
+    let key = pools::concentrated_key(pool.id);
+    let mut changed = pool.clone();
+    changed.last_liquidity_update = vec![8, 128, 1];
+    let intermediate = changed.encoded_len() as u64;
+    changed.current_tick = -77;
+    delta.set(CL, key, changed.encode_to_vec());
+    original.set(CL, vec![0x15], vec![0; 8]);
+    for slot in 0..6 {
+        let key = format!("accum||acc||\x0c/7/{slot}").into_bytes();
+        original.set(CL, key.clone(), vec![1; 11]);
+        delta.set(CL, key, vec![2; 22]);
+    }
+    delta.set(CL, tick_key(7, 12).to_vec(), vec![0; 18]);
+    delta.set(CL, tick_key(7, 9).to_vec(), vec![0; 29]);
+
+    let seek = |size: u64| KV.iter_next_cost_flat + (18 + size) * KV.read_cost_per_byte;
+    let get = |size| KV.read_cost_flat + size * KV.read_cost_per_byte;
+    let set = |size| KV.write_cost_flat + size * KV.write_cost_per_byte;
+    // The second crossing sees the updated accumulators. The pool written
+    // before the first crossing has the new time but still the old tick.
+    let before_first_tick = seek(41)
+        + 6 * get(17 + 11)
+        + KV.iter_next_cost_flat
+        + get(1 + 8)
+        + 6 * set(17 + 22)
+        + set(2 + intermediate);
+    let expected =
+        before_first_tick + set(18 + 18) + seek(41) + 6 * get(17 + 22) + set(18 + 29) + seek(52);
+    let store = original.overlay(&Parent);
+    let reload = get(2 + intermediate);
+    let mut meter = Meter::new(expected + reload);
+    let interim = meter
+        .concentrated_ticks(&store, &delta, &pool, &steps)?
+        .context("the first crossing advances the timestamp")?;
+    assert_eq!(meter.0.consumed(), expected);
+    let reloaded = pools::Concentrated::decode(interim.as_slice())?;
+    assert_eq!(reloaded.current_tick, pool.current_tick);
+    assert_eq!(
+        reloaded.last_liquidity_update,
+        changed.last_liquidity_update
+    );
+    assert_ne!(reloaded.encoded_len(), pool.encoded_len());
+    meter.cached(&pools::concentrated_key(pool.id), &interim)?;
+    assert_eq!(meter.0.consumed(), expected + reload);
+
+    let mut meter = Meter::new(before_first_tick);
+    let err = meter
+        .pool_step(|m| m.concentrated_ticks(&store, &delta, &pool, &steps))
+        .err()
+        .context("expected first tick write to exhaust gas")?;
+    assert_eq!(
+        err.downcast_ref::<PoolOutOfGas>().context("tick charge")?.0,
+        before_first_tick + KV.write_cost_flat
+    );
+
+    let mut same_block = Meter::new(1_000_000);
+    assert!(
+        same_block
+            .concentrated_ticks(&store, &delta, &changed, &steps[..1])?
+            .is_none()
+    );
+    assert_eq!(
+        same_block.0.consumed(),
+        2 * seek(41) + 6 * get(17 + 11) + set(18 + 18)
+    );
+    Ok(())
+}
+
+#[test]
+fn pool_meter_iterates_incentives_before_pricing_replacements_and_deletions() -> Result<()> {
+    use crate::concentrated::{Charge, tick_key};
+    use crate::fees::LegacyDec;
+    const CL: &str = "concentratedliquidity";
+    let pool = pools::Concentrated {
+        id: 7,
+        ..Default::default()
+    };
+    let mut updated = pool.clone();
+    updated.last_liquidity_update = vec![8, 1];
+    let mut original = Changes::default();
+    let mut delta = Changes::default();
+    original.set(CL, vec![0x15], vec![0; 8]);
+    for slot in 0..6 {
+        original.set(
+            CL,
+            format!("accum||acc||\x0c/7/{slot}").into_bytes(),
+            vec![1; 11],
+        );
+    }
+    // No active liquidity. The keeper still iterates all incentives and
+    // sets their remaining values, but never credits the accumulators.
+    let a = b"\x04|7|0|1|";
+    let b = b"\x04|7|1|21|";
+    original.set(CL, a.to_vec(), vec![4; 21]);
+    original.set(CL, b.to_vec(), vec![5; 16]);
+    delta.set(CL, a.to_vec(), vec![6; 14]);
+    delta.remove(CL, b.to_vec());
+    delta.set(CL, b"\x04|70|0|1|".to_vec(), vec![7; 100]);
+    delta.set(
+        CL,
+        pools::concentrated_key(pool.id),
+        updated.encode_to_vec(),
+    );
+    delta.set(CL, tick_key(7, 1).to_vec(), vec![2; 32]);
+    let step = [Charge {
+        liquidity: LegacyDec::zero(),
+        spread: LegacyDec::zero(),
+        crossed: Some(1),
+        tick_bytes: 20,
+    }];
+    let seek = |size: u64| KV.iter_next_cost_flat + size * KV.read_cost_per_byte;
+    let get = |size: u64| KV.read_cost_flat + size * KV.read_cost_per_byte;
+    let set = |size: u64| KV.write_cost_flat + size * KV.write_cost_per_byte;
+    // Seek bills the first row. Next bills each current row before
+    // advancing, so the first row is charged twice.
+    let expected = 2 * seek(18 + 20)
+        + 6 * get(17 + 11)
+        + 2 * seek(8 + 21)
+        + seek(9 + 16)
+        + get(1 + 8)
+        + 2 * KV.has_cost
+        + set(8 + 14)
+        + KV.delete_cost
+        + set(2 + updated.encoded_len() as u64)
+        + set(18 + 32);
+    let mut meter = Meter::new(expected);
+    assert!(
+        meter
+            .concentrated_ticks(&original.overlay(&Parent), &delta, &pool, &step)?
+            .is_some()
+    );
+    assert_eq!(meter.0.consumed(), expected);
+    Ok(())
+}
