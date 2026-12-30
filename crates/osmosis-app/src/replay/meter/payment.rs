@@ -52,6 +52,10 @@ impl Meter {
         let after = delivery.changes.overlay(store);
 
         self.send_enabled(store, DENOM)?;
+        if delivery.receipt.code == 4 {
+            anyhow::ensure!(send::blocked(&to), "recipient was not blocked");
+            return Ok(());
+        }
         self.send_hooks(store)?;
         self.account(store, &tx.address)?;
         if delivery.receipt.code == 5 {

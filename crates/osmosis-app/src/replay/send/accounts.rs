@@ -287,3 +287,73 @@ fn factory_send_credits_the_recorded_asset_and_checks_every_denom() -> Result<()
     }
     Ok(())
 }
+
+// Users may send to protorev. The bank refuses a blocked module before
+// consulting the sender's balance or dispatching a before-send hook.
+#[test]
+fn direct_and_multi_sends_reject_a_blocked_receiver_before_debit() -> Result<()> {
+    use crate::replay::{Any, recorded::Empty, run_messages};
+    use bech32::{ToBase32 as _, Variant};
+
+    let to = bech32::encode("osmo", balances::module("gov").to_base32(), Variant::Bech32)?;
+    let direct = Send {
+        from: FROM.into(),
+        to: to.clone(),
+        coins: vec![Coin {
+            denom: DENOM.into(),
+            amount: b"1".to_vec(),
+        }],
+    };
+    let coins = |amount: &str| {
+        vec![SdkCoin {
+            denom: DENOM.into(),
+            amount: amount.into(),
+        }]
+    };
+    let multi = MsgMultiSend {
+        inputs: vec![Input {
+            address: FROM.into(),
+            coins: coins("2"),
+        }],
+        outputs: vec![
+            Output {
+                address: TO.into(),
+                coins: coins("1"),
+            },
+            Output {
+                address: to,
+                coins: coins("1"),
+            },
+        ],
+    };
+    let mut parent = Changes::default();
+    let params = Params {
+        default_send_enabled: true,
+        ..Params::default()
+    };
+    parent.set("bank", bank::PARAMS.to_vec(), params.encode_to_vec());
+    let state = parent.overlay(&Empty);
+    let header = ctypes::Header::default();
+    for (url, raw) in [
+        (MSG_SEND, direct.encode_to_vec()),
+        (multi::MULTI_SEND, multi.encode_to_vec()),
+    ] {
+        let mut signer = sender()?;
+        signer.messages.push(Any {
+            type_url: url.into(),
+            value: raw,
+        });
+        let delivery = run_messages(
+            &state,
+            &header,
+            &signer,
+            #[cfg(feature = "wasm")]
+            None,
+            #[cfg(feature = "wasm")]
+            0,
+        )?;
+        assert_eq!(delivery.receipt.code, 4, "{url}");
+        assert_eq!(delivery.changes.iter().count(), 0);
+    }
+    Ok(())
+}
