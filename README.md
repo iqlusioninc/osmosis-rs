@@ -1393,9 +1393,13 @@ It verifies the remote acknowledgement and local packet commitment
 before deleting the commitment. A registered callback receives the original
 acknowledgement. Transfer memos use the ICS-20 limit of 32,768 bytes.
 A remote memo without a top-level `ibc_callback` keeps its bytes.
-A local callback may accompany a forwarding instruction or an
-Orbiter instruction. Replay removes the callback and preserves the remote
-instruction in the packet commitment.
+A local callback may accompany a forwarding instruction, an Orbiter
+instruction or a Wasm call to the destination receiver. Replay removes
+the callback and preserves the remote instruction in the packet commitment.
+At 79,292,834 a contract transfer to Terra used both a callback and a
+destination Wasm call. The offline test checks the packet commitment and
+callback registration against proofs. Replay also executed the sending
+contract and matched the next signed header.
 
 For a direct error acknowledgement, replay reverses the rate limit
 reservation before refunding the original sender.
@@ -1751,6 +1755,7 @@ retaining the parent heights.
 python3 scripts/record_attached_funds.py HTTPS_RPC_URL
 python3 scripts/record_bank_batch.py HTTPS_RPC_URL
 python3 scripts/record_refund_callback.py HTTPS_RPC_URL
+python3 scripts/record_wasm_callback.py HTTPS_RPC_URL
 python3 scripts/record_failed_send.py HTTPS_RPC_URL
 cargo run --release --locked -p osmosis-verify --features osmosis-state/rocksdb \
   --example record_parent -- osmosis-state --balancer 79271162 1700 > balancer-79271162.json

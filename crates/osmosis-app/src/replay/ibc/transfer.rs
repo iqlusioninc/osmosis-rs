@@ -51,15 +51,27 @@ impl Callback {
     }
 }
 
+fn field<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Kind> {
+    fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| &value.kind)
+}
+
+// The sender does not execute the destination's contract. Recognize the
+// two fields consumed by the remote Wasm hook and keep its message opaque.
+fn remote_wasm(receiver: &str, envelope: &Value) -> bool {
+    let Kind::Object(fields) = &envelope.kind else {
+        return false;
+    };
+    fields.len() == 2
+        && matches!(field(fields, "contract"), Some(Kind::String(dest)) if dest == receiver)
+        && matches!(field(fields, "msg"), Some(Kind::Object(_)))
+}
+
 // Require the five typed Axelar fields and the two fee fields. The
 // payload stays a JSON array in the map that Go sends to the next hop.
 fn axelar(fields: &[(String, Value)]) -> bool {
-    fn field<'a>(fields: &'a [(String, Value)], name: &str) -> Option<&'a Kind> {
-        fields
-            .iter()
-            .find(|(key, _)| key == name)
-            .map(|(_, value)| &value.kind)
-    }
     if fields.len() != 5 {
         return false;
     }
@@ -371,8 +383,8 @@ pub(super) fn endpoint(
     Ok((cp, connection, hop.clone(), capability))
 }
 
-// The send hook looks for a top-level callback only. Retain the original
-// memo bytes for remote contracts, including their whitespace and key order.
+// Without a local callback the original memo bytes pass through. The
+// callback path removes only that field and marshals the remaining map.
 fn local_callback(receiver: &str, memo: &str) -> Result<Option<Callback>> {
     transfer::validate_destination(receiver.as_bytes(), memo.as_bytes())?;
     if !memo.trim_start().starts_with('{') {
@@ -396,6 +408,7 @@ fn local_callback(receiver: &str, memo: &str) -> Result<Option<Callback>> {
         [(name, value)]
             if matches!(name.as_str(), "forward" | "orbiter")
                 && matches!(value.kind, Kind::Object(_)) => {}
+        [(name, value)] if name == "wasm" && remote_wasm(receiver, value) => {}
         _ => ensure!(axelar(fields), "unsupported remote callback instructions"),
     }
     Ok(Some(Callback {
@@ -805,6 +818,9 @@ mod tests {
 
 #[cfg(all(test, feature = "wasm"))]
 mod axelar_tests;
+
+#[cfg(all(test, feature = "wasm"))]
+mod callback_tests;
 
 #[cfg(test)]
 mod wire_tests {
