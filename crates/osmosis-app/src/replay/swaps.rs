@@ -247,6 +247,19 @@ impl Split {
     }
 }
 
+/// Both the Sumtree v2 swap and its independent pre-swap quote
+/// reported insufficient liquidity for the same net input.
+#[cfg(feature = "wasm")]
+#[derive(Debug)]
+pub(super) struct OrderbookLiquidity;
+
+#[cfg(feature = "wasm")]
+impl std::fmt::Display for OrderbookLiquidity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("insufficient orderbook liquidity during exact input swap")
+    }
+}
+
 // A missing tick at the end of a proven range is a plain v33 Go
 // error during execution. The same signal from a read-only query or
 // protocol arbitrage probe must never become a transaction receipt.

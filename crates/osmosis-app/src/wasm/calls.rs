@@ -9,7 +9,7 @@ use std::rc::Rc;
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use cosmos_sdk_wasmd::{ModuleCache, runtime};
 use cosmwasm_std::{
-    Addr, BlockInfo, ContractInfo, ContractResult, Env, MessageInfo, Response, Timestamp,
+    Addr, Binary, BlockInfo, ContractInfo, ContractResult, Env, MessageInfo, Response, Timestamp,
     TransactionInfo,
 };
 use cosmwasm_vm::internals::compile_module;
@@ -385,23 +385,44 @@ impl<'a> Runtime<'a> {
         msg: &[u8],
         depth: usize,
     ) -> Result<Vec<u8>> {
+        match self.run_query(store, index, contract, msg, depth)? {
+            ContractResult::Ok(data) => Ok(data.to_vec()),
+            ContractResult::Err(reason) => Err(anyhow!("contract query failed: {reason}"))
+                .with_context(|| format!("calling {contract}")),
+        }
+    }
+
+    /// Preserve the contract's response for pool quotes. A VM or host
+    /// error still leaves through the outer Result.
+    pub(crate) fn query_result(
+        &mut self,
+        store: &impl OrderedStore,
+        index: u32,
+        contract: &str,
+        msg: &[u8],
+    ) -> Result<ContractResult<Binary>> {
+        self.run_query(store, Some(index), contract, msg, 0)
+    }
+
+    fn run_query(
+        &mut self,
+        store: &dyn OrderedStore,
+        index: Option<u32>,
+        contract: &str,
+        msg: &[u8],
+        depth: usize,
+    ) -> Result<ContractResult<Binary>> {
         ensure!(
             (1..=MAX_QUERY_BYTES).contains(&msg.len()),
             "invalid contract query size"
         );
         let env = self.env(contract, index);
-        let (_, response) = self.invoke(
-            store,
-            contract,
-            Access::Query(depth),
-            index,
-            |instance| match call_query(instance, &env, msg)
-                .map_err(|e| anyhow!("VM query: {e}"))?
-            {
-                ContractResult::Ok(data) => Ok((data.to_vec(), 0)),
-                ContractResult::Err(msg) => bail!("contract query failed: {msg}"),
-            },
-        )?;
+        let (_, response) =
+            self.invoke(store, contract, Access::Query(depth), index, |instance| {
+                let result =
+                    call_query(instance, &env, msg).map_err(|e| anyhow!("VM query: {e}"))?;
+                Ok((result, 0))
+            })?;
         Ok(response)
     }
 

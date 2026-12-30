@@ -1153,9 +1153,12 @@ after prior hops have settled. A quote over the maximum and an explicit rejectio
 by the contract together establish Wasm code 5. For exact input, replay queries
 the pool on its pre-swap state after an explicit contract rejection.
 The CW2 name and version select the Sumtree orderbook 2.0.0 query
-spelling. A failed quote stops replay. Replay requires the quoted output
-denomination to match and the quoted amount to fall below the signed
-minimum before accepting code 5. The same typed
+spelling. A successful quote must have the expected output denomination
+and fall below the signed minimum to establish code 5. At height
+79,294,895, Sumtree returns an explicit liquidity error instead of an
+amount. Replay accepts this error only when execution and the pre-payment
+quote both return that exact contract error for the same net input.
+Other failed quotes stop replay. The same typed
 price errors can terminate a direct contract call or an authorized
 execution, including after successful messages in the same transaction. If the parent requested an error callback,
 replay stops. VM errors also stop replay.
@@ -1461,14 +1464,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,294,001. The 10,017 transactions and block handlers produced
-543,135 writes across 39,000 consecutive blocks. Each commit matched the
+reached 79,295,001. The 10,429 transactions and block handlers produced
+561,353 writes across 40,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,294,001 all 39 reopened store roots matched proofs from a
+through 79,295,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`E0462E4A053F3C6A13135FFA2E056260262F651F3E0C2F73742360FD887CB7A0`.
+`C4A52CEB4515353800FA0D92FB3E22B1412F3266A2D0F4689C896FBE9582D982`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
