@@ -9,7 +9,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
     pub(super) fn execute_with_reply(
         &mut self,
         contract: &str,
-        sub: SubMsg,
+        sub: SubMsg<crate::wasm::RawCustom>,
         depth: usize,
         policy: Policy,
     ) -> Result<Option<Reply>> {

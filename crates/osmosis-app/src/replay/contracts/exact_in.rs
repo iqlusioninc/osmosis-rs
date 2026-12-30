@@ -100,11 +100,11 @@ pub(super) fn pay_input(
 // Price a plain payout, optionally preceded by a factory self-burn.
 // Continue pricing only when this covers the entire response. Dispatch
 // still owns the writes, events and reply.
-pub(super) fn price_payout(
+pub(super) fn price_payout<T>(
     gas: &mut crate::wasm::SudoGas,
     store: &impl Store,
     contract: &str,
-    response: &mut cosmwasm_std::Response,
+    response: &mut cosmwasm_std::Response<T>,
 ) -> Result<bool> {
     use cosmwasm_std::ReplyOn;
     if let [burn, payout] = response.messages.as_mut_slice()
@@ -122,11 +122,11 @@ pub(super) fn price_payout(
     Ok(price_send(gas, store, contract, sub)? && single)
 }
 
-fn price_send(
+fn price_send<T>(
     gas: &mut crate::wasm::SudoGas,
     store: &impl Store,
     contract: &str,
-    sub: &mut cosmwasm_std::SubMsg,
+    sub: &mut cosmwasm_std::SubMsg<T>,
 ) -> Result<bool> {
     use cosmwasm_std::{BankMsg, CosmosMsg};
     let msg = match &sub.msg {
@@ -316,7 +316,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         self.changes.extend(payment);
         self.events.call("sudo", &pool.address, &response)?;
         let data = self
-            .respond(&pool.address, writes, response, depth)?
+            .respond_raw(&pool.address, writes, response, depth)?
             .context("missing swap response")?;
         let result: serde_json::Value = serde_json::from_slice(&data)?;
         let received = amount(

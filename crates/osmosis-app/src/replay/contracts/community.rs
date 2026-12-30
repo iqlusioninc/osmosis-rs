@@ -5,7 +5,7 @@ use cosmos_sdk_coins::CoinTotals;
 
 // ConvertWasmCoinsToSdkCoins adds and sorts. The raw SDK envelope
 // skips this conversion and validates the submitted order directly.
-pub(super) fn encode(signer: &str, funds: Vec<Funds>) -> Result<CosmosMsg> {
+pub(super) fn encode<T>(signer: &str, funds: Vec<Funds>) -> Result<CosmosMsg<T>> {
     ensure!(funds.len() <= MAX_FUNDS, "invalid coin count");
     let mut totals = CoinTotals::default();
     for coin in funds {

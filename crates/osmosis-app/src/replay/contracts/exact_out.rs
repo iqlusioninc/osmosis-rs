@@ -127,7 +127,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             ContractResult::Ok(response) => response,
         };
         let data = self
-            .respond(&step.pool.address, writes, response, 0)?
+            .respond_raw(&step.pool.address, writes, response, 0)?
             .context("missing swap response")?;
         let result: Value = serde_json::from_slice(&data)?;
         let spent = amount(

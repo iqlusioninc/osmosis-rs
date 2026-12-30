@@ -4,6 +4,7 @@
 mod authz;
 mod child;
 mod community;
+mod custom_factory;
 mod events;
 mod exact_in;
 mod exact_out;
@@ -24,7 +25,7 @@ use prost::Message;
 use super::{Coin, amount, balances, decode, read, send, swaps, tx};
 use crate::fees;
 use crate::pools::CosmWasmPool as Pool;
-use crate::wasm::Runtime;
+use crate::wasm::{RawCustom, Runtime, WireResponse};
 
 pub(super) use authz::EXEC;
 pub(super) use exact_out::SwapResult;
@@ -346,15 +347,15 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             (_, info) => self.vm.dispatch(&store, self.index, contract, info, msg)?,
         };
         self.events.call(kind, contract, &response)?;
-        let result = self.respond(contract, writes, response, depth)?;
+        let result = self.respond_raw(contract, writes, response, depth)?;
         Ok(result.map_or_else(Vec::new, |data| data.to_vec()))
     }
 
-    fn respond(
+    fn respond_raw(
         &mut self,
         contract: &str,
         writes: Changes,
-        response: cosmwasm_std::Response,
+        response: WireResponse,
         depth: usize,
     ) -> Result<Option<cosmwasm_std::Binary>> {
         self.reserve_messages(response.messages.len())?;
@@ -366,7 +367,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         // the next sibling, without recursing for each successive reply.
         // Each push spends the same message budget as a nested contract.
         while let Some(sub) = pending.pop() {
-            let reply = self.dispatch_child(contract, sub, depth)?;
+            let reply = self.dispatch_child_raw(contract, sub, depth)?;
             // A reply or a sibling requires the preceding child's full
             // settlement. This prefix covers only the first dispatch.
             self.pool_meter = None;
@@ -390,6 +391,50 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         Ok(data)
     }
 
+    #[cfg(test)]
+    fn respond(
+        &mut self,
+        contract: &str,
+        writes: Changes,
+        response: cosmwasm_std::Response,
+        depth: usize,
+    ) -> Result<Option<cosmwasm_std::Binary>> {
+        self.respond_raw(
+            contract,
+            writes,
+            response
+                .change_custom()
+                .context("empty custom test response")?,
+            depth,
+        )
+    }
+
+    #[cfg(test)]
+    fn dispatch_child(
+        &mut self,
+        contract: &str,
+        sub: cosmwasm_std::SubMsg,
+        depth: usize,
+    ) -> Result<Option<cosmwasm_std::Reply>> {
+        self.dispatch_child_raw(
+            contract,
+            sub.change_custom()
+                .context("empty custom test submessage")?,
+            depth,
+        )
+    }
+
+    #[cfg(test)]
+    fn message(&mut self, sender: &str, message: CosmosMsg, depth: usize) -> Result<()> {
+        self.message_raw(
+            sender,
+            message
+                .change_custom()
+                .context("empty custom test message")?,
+            depth,
+        )
+    }
+
     fn reserve_messages(&mut self, count: usize) -> Result<()> {
         self.remaining = self
             .remaining
@@ -398,10 +443,10 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         Ok(())
     }
 
-    fn dispatch_child(
+    fn dispatch_child_raw(
         &mut self,
         contract: &str,
-        mut sub: cosmwasm_std::SubMsg,
+        mut sub: cosmwasm_std::SubMsg<RawCustom>,
         depth: usize,
     ) -> Result<Option<cosmwasm_std::Reply>> {
         ensure!(sub.gas_limit.is_none(), "contract gas caps unsupported");
@@ -436,6 +481,15 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 error
             }
         };
+        if let CosmosMsg::Custom(raw) = &sub.msg {
+            if wants_reply {
+                ensure!(depth < MAX_DEPTH, "reply exceeds contract call depth");
+            }
+            self.factory_custom(contract, raw.get().as_bytes())
+                .map_err(child_error)?;
+            return Ok(wants_reply
+                .then(|| success_reply(sub.id, sub.payload, None, Vec::new(), Vec::new())));
+        }
         let reply = if let Some(msg) = ibc::parse(contract, &sub.msg)? {
             ensure!(depth < MAX_DEPTH, "transfer exceeds contract call depth");
             let sent = self.transfer(contract, &msg).map_err(child_error)?;
@@ -468,14 +522,19 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 bail!("unsupported non-Wasm reply");
             }
         } else {
-            self.message(contract, sub.msg, depth + 1)
+            self.message_raw(contract, sub.msg, depth + 1)
                 .map_err(child_error)?;
             None
         };
         Ok(reply)
     }
 
-    fn message(&mut self, sender: &str, message: CosmosMsg, depth: usize) -> Result<()> {
+    fn message_raw(
+        &mut self,
+        sender: &str,
+        message: CosmosMsg<RawCustom>,
+        depth: usize,
+    ) -> Result<()> {
         if let Some((url, bytes)) = sdk_envelope(&message) {
             return self.sdk_message(sender, url, bytes, depth);
         }
@@ -743,7 +802,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
 }
 
 #[allow(deprecated, reason = "Osmosis v33 adapters use the Stargate encoding")]
-fn sdk_envelope(message: &CosmosMsg) -> Option<(&str, &[u8])> {
+fn sdk_envelope<T>(message: &CosmosMsg<T>) -> Option<(&str, &[u8])> {
     match message {
         CosmosMsg::Any(any) => Some((&any.type_url, &any.value)),
         CosmosMsg::Stargate { type_url, value } => Some((type_url, value)),

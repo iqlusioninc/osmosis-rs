@@ -52,6 +52,14 @@ pub(in crate::replay) fn validate(message: &Any) -> Result<()> {
 }
 
 impl Create {
+    #[cfg(feature = "wasm")]
+    pub(in crate::replay) fn new(sender: &str, subdenom: String) -> Self {
+        Self {
+            sender: sender.to_owned(),
+            subdenom,
+        }
+    }
+
     pub(in crate::replay) fn validate(&self) -> Result<()> {
         balances::address(&self.sender)?;
         cosmos_sdk_types::tokenfactory::create(

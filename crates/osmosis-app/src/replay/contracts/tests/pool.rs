@@ -1150,7 +1150,7 @@ fn pool_meter_prices_a_factory_burn_before_the_payout() -> Result<()> {
     .err()
     .context("expected a rejected module burn")?;
     assert!(error.to_string().contains("module account"));
-    let burn = SubMsg::new(CosmosMsg::Any(AnyMsg {
+    let burn = SubMsg::new(CosmosMsg::<cosmwasm_std::Empty>::Any(AnyMsg {
         type_url: factory::BURN.into(),
         value: burn.into(),
     }));

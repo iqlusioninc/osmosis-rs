@@ -12,8 +12,8 @@ use cosmwasm_std::{
     Addr, Binary, BlockInfo, ContractInfo, ContractResult, Env, MessageInfo, Response, Timestamp,
     TransactionInfo,
 };
+use cosmwasm_vm::call_query;
 use cosmwasm_vm::internals::compile_module;
-use cosmwasm_vm::{call_execute, call_query, call_sudo};
 use ctypes::Header;
 use osmosis_state::{Changes, OrderedStore};
 use wasmer::{Engine, Module};
@@ -71,8 +71,8 @@ impl ContractRejection {
 
     pub(crate) fn response(
         entry: &'static str,
-        result: ContractResult<Response>,
-    ) -> Result<Response> {
+        result: ContractResult<super::WireResponse>,
+    ) -> Result<super::WireResponse> {
         match result {
             ContractResult::Ok(response) => Ok(response),
             // wasmd treats an empty error with no success payload as
@@ -200,7 +200,7 @@ impl SudoGas {
 
     // wasmd charges raw attributes before normalizing them or adding
     // the contract address. These charges also apply without reply events.
-    fn charge_events(&mut self, response: &Response) -> Result<()> {
+    fn charge_events<T>(&mut self, response: &Response<T>) -> Result<()> {
         fn fields(attrs: &[cosmwasm_std::Attribute]) -> impl Iterator<Item = (&str, &str)> {
             attrs.iter().map(|a| (a.key.as_str(), a.value.as_str()))
         }
@@ -503,7 +503,7 @@ impl<'a> Runtime<'a> {
         contract: &str,
         info: Option<MessageInfo>,
         msg: &[u8],
-    ) -> Result<(Changes, Response)> {
+    ) -> Result<(Changes, super::WireResponse)> {
         let (changes, result) = self.dispatch_result(store, index, contract, info, msg)?;
         Ok((changes, ContractRejection::response("execution", result)?))
     }
@@ -516,7 +516,7 @@ impl<'a> Runtime<'a> {
         info: MessageInfo,
         msg: &[u8],
         gas: &mut SudoGas,
-    ) -> Result<(Changes, Response)> {
+    ) -> Result<(Changes, super::WireResponse)> {
         let (writes, result) =
             self.dispatch_inner(store, index, contract, Some(info), msg, Some(gas))?;
         let response = ContractRejection::response("execution", result)?;
@@ -533,7 +533,7 @@ impl<'a> Runtime<'a> {
         contract: &str,
         info: Option<MessageInfo>,
         msg: &[u8],
-    ) -> Result<(Changes, ContractResult<Response>)> {
+    ) -> Result<(Changes, ContractResult<super::WireResponse>)> {
         self.dispatch_inner(store, index, contract, info, msg, None)
     }
 
@@ -544,7 +544,7 @@ impl<'a> Runtime<'a> {
         contract: &str,
         msg: &[u8],
         gas: Option<&mut SudoGas>,
-    ) -> Result<(Changes, Response)> {
+    ) -> Result<(Changes, super::WireResponse)> {
         let (writes, result) = match gas {
             Some(gas) => self.metered_sudo(store, index, contract, msg, gas)?,
             None => self.dispatch_result(store, index, contract, None, msg)?,
@@ -559,7 +559,7 @@ impl<'a> Runtime<'a> {
         contract: &str,
         msg: &[u8],
         gas: &mut SudoGas,
-    ) -> Result<(Changes, ContractResult<Response>)> {
+    ) -> Result<(Changes, ContractResult<super::WireResponse>)> {
         let (writes, result) = self.dispatch_inner(store, index, contract, None, msg, Some(gas))?;
         if let ContractResult::Ok(response) = &result {
             gas.charge_events(response)?;
@@ -575,7 +575,7 @@ impl<'a> Runtime<'a> {
         info: Option<MessageInfo>,
         msg: &[u8],
         gas: Option<&mut SudoGas>,
-    ) -> Result<(Changes, ContractResult<Response>)> {
+    ) -> Result<(Changes, ContractResult<super::WireResponse>)> {
         ensure!(
             (1..=128 * 1024).contains(&msg.len()),
             "invalid contract message length"
@@ -588,26 +588,25 @@ impl<'a> Runtime<'a> {
             Access::Write(gas),
             Some(index),
             |instance| {
+                // wasmd passes through the exact custom JSON. Decode the
+                // same 256 KiB wire result used by the typed VM calls.
+                let env = cosmwasm_vm::to_vec(&env)?;
+                let raw = match info {
+                    Some(info) => {
+                        let info = cosmwasm_vm::to_vec(&info)?;
+                        cosmwasm_vm::call_execute_raw(instance, &env, &info, msg)
+                    }
+                    None => cosmwasm_vm::call_sudo_raw(instance, &env, msg),
+                };
                 if metered {
-                    // Both ordinary VM entry points use a 256 KiB decode
-                    // limit. Count the original bytes before decoding JSON.
-                    let env = cosmwasm_vm::to_vec(&env)?;
-                    let raw = match info {
-                        Some(info) => {
-                            let info = cosmwasm_vm::to_vec(&info)?;
-                            cosmwasm_vm::call_execute_raw(instance, &env, &info, msg)?
-                        }
-                        None => cosmwasm_vm::call_sudo_raw(instance, &env, msg)?,
-                    };
+                    let raw = raw?;
                     let value = cosmwasm_vm::from_slice(&raw, 256 * 1024)?;
-                    return Ok((value, u64::try_from(raw.len())?));
+                    Ok((value, u64::try_from(raw.len())?))
+                } else {
+                    raw.and_then(|raw| cosmwasm_vm::from_slice(&raw, 256 * 1024))
+                        .map(|value| (value, 0))
+                        .map_err(|e| anyhow!("contract VM: {e}"))
                 }
-                match info {
-                    Some(info) => call_execute(instance, &env, &info, msg),
-                    None => call_sudo(instance, &env, msg),
-                }
-                .map(|result| (result, 0))
-                .map_err(|e| anyhow!("contract VM: {e}"))
             },
         )
     }
@@ -620,7 +619,7 @@ impl<'a> Runtime<'a> {
         index: u32,
         contract: &str,
         msg: &cosmwasm_std::Reply,
-    ) -> Result<(Changes, Response)> {
+    ) -> Result<(Changes, super::WireResponse)> {
         ensure!(msg.payload.len() <= 128 * 1024, "reply payload too large");
         let env = self.env(contract, Some(index));
         let (changes, result) = self.invoke(
@@ -629,7 +628,10 @@ impl<'a> Runtime<'a> {
             Access::Write(None),
             Some(index),
             |instance| {
-                cosmwasm_vm::call_reply(instance, &env, msg)
+                let env = cosmwasm_vm::to_vec(&env)?;
+                let msg = cosmwasm_vm::to_vec(msg)?;
+                cosmwasm_vm::call_reply_raw(instance, &env, &msg)
+                    .and_then(|raw| cosmwasm_vm::from_slice(&raw, 256 * 1024))
                     .map(|result| (result, 0))
                     .map_err(|e| anyhow!("VM reply: {e}"))
             },

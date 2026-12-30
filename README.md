@@ -1429,6 +1429,8 @@ A Wasm SDK `MsgCreateDenom` uses the native creation keeper and returns
 the full denomination in its typed response. A configured creation fee
 credits the community pool and emits the bank transfer events before
 `create_denom`. Rejected creation discards fee and registration writes.
+The v33 custom JSON `create_denom` binding uses the same keeper and emits
+the same events. Its submessage reply carries no SDK response data.
 
 The SDK envelope also supports `MsgChangeAdmin` and
 `MsgSetDenomMetadata` from the current administrator contract. Later

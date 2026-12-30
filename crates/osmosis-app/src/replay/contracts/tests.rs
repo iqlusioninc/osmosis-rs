@@ -6,6 +6,7 @@ mod authority;
 mod community;
 mod create;
 mod crossing;
+mod custom_factory;
 mod force;
 mod funds;
 mod pool;
@@ -282,7 +283,7 @@ fn native_reply_uses_the_encoded_swap_response_without_wasm_events() -> Result<(
 
     let request = message("1");
     let (url, bytes) = sdk_envelope(&request).context("missing SDK request")?;
-    let legacy = CosmosMsg::Stargate {
+    let legacy = CosmosMsg::<cosmwasm_std::Empty>::Stargate {
         type_url: url.to_owned(),
         value: bytes.into(),
     };
@@ -398,7 +399,7 @@ fn reply_keeps_ordered_events_and_typed_execute_response() -> Result<()> {
     events.start()?;
     assert!(events.start().is_err());
     events.transfer("from", "to", "1uosmo")?;
-    let response = Response::new()
+    let response = Response::<cosmwasm_std::Empty>::new()
         .add_attribute("z", "first")
         .add_attribute(" a", " middle ")
         .add_attribute("z", "last")
@@ -446,14 +447,18 @@ fn reply_uses_the_keeper_event_type_and_error_text() -> Result<()> {
     let mut events = events::Events::default();
     events.start()?;
     let custom = Event::new(" 猫 ").add_attribute(" k ", "  ");
-    events.call("execute", ADAPTER, &Response::new().add_event(custom))?;
+    events.call(
+        "execute",
+        ADAPTER,
+        &Response::<cosmwasm_std::Empty>::new().add_event(custom),
+    )?;
     let captured = events.finish();
     assert_eq!(captured[1].ty, "wasm-猫");
     assert_eq!(captured[1].attributes[1].key, "k");
     assert_eq!(captured[1].attributes[1].value, "");
     for (response, reason) in [
         (
-            Response::new().add_event(Event::new(" é ")),
+            Response::<cosmwasm_std::Empty>::new().add_event(Event::new(" é ")),
             "Event type too short: 'é'",
         ),
         (
@@ -480,7 +485,7 @@ fn reply_uses_the_keeper_event_type_and_error_text() -> Result<()> {
 fn reject_invalid_or_excessive_reply_attributes() -> Result<()> {
     use cosmwasm_std::Response;
     for response in [
-        Response::new().add_attribute(" _reserved", "x"),
+        Response::<cosmwasm_std::Empty>::new().add_attribute(" _reserved", "x"),
         Response::new().add_attribute(" ", "x"),
         Response::new().add_attribute("price", "x".repeat(1 << 20)),
     ] {
