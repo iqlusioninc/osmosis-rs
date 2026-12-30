@@ -1,6 +1,6 @@
 //! The v33 pool router bills the caller for the uncapped gas used by
 //! each isolated CosmWasm call. Only a fully priced prefix can establish
-//! exhaustion. Later hops and the post-handler have their own costs.
+//! exhaustion. A missing charge ends the measured prefix.
 
 #[cfg(test)]
 mod tests;
@@ -75,6 +75,45 @@ impl Meter {
             return Err(PoolOutOfGas(self.0.consumed()).into());
         }
         result
+    }
+
+    pub(in crate::replay) fn grant_read(&mut self, store: &impl Store, key: &[u8]) -> Result<()> {
+        self.read(store, "authz", key).map(drop)
+    }
+
+    pub(in crate::replay) fn execution_setup(
+        &mut self,
+        store: &impl Store,
+        contract: &str,
+    ) -> Result<()> {
+        self.wasm_setup(store, contract, "Loading CosmWasm module: execute")
+    }
+
+    pub(in crate::replay) fn execution_funds(
+        &mut self,
+        before: &impl Store,
+        after: &impl Store,
+        from: &[u8],
+        to: &[u8],
+        denom: &str,
+    ) -> Result<()> {
+        self.send_enabled(before, denom)?;
+        self.pool_payment(before, after, from, to, denom)
+    }
+
+    // Wasm executions use the transaction meter directly. An unpriced
+    // host query still returns its application result, but breaks the
+    // chain of measured charges leading to the next pool hop.
+    pub(in crate::replay) fn execution<T>(
+        &mut self,
+        run: impl FnOnce(&mut SudoGas) -> Result<T>,
+    ) -> Result<(T, bool)> {
+        let mut gas = SudoGas::new(self.0.clone());
+        let result = run(&mut gas);
+        if gas.complete {
+            self.0 = gas.meter;
+        }
+        result.map(|value| (value, gas.complete))
     }
 
     // Preserve the intermediate sender balance. Charging the combined
@@ -209,6 +248,52 @@ impl Meter {
         )
     }
 
+    // The pool manager tracks input value in the bond denomination.
+    // The volume write is produced by the actual keeper. Price the lookup
+    // and the encoded result, including a possible missing reference pool.
+    pub(in crate::replay) fn pool_volume(
+        &mut self,
+        store: &impl Store,
+        writes: &Changes,
+        id: u64,
+        denom: &str,
+    ) -> Result<bool> {
+        self.read(store, "staking", &[0x51])?;
+        if denom != DENOM {
+            let route = format!("\x02\x02uosmo|{denom}");
+            let Some(pair) = self.get(store, "protorev", route.as_bytes())? else {
+                return Ok(true);
+            };
+            let reference = u64::from_be_bytes(pair.as_slice().try_into()?);
+            let route = self.read(store, "poolmanager", &pools::route_key(reference))?;
+            match pools::decode_route(reference, &route)? {
+                0 => {
+                    self.charge(KV.has())?;
+                    self.read(store, "gamm", &pools::gamm_key(reference))?;
+                }
+                2 => {
+                    self.read(
+                        store,
+                        "concentratedliquidity",
+                        &pools::concentrated_key(reference),
+                    )?;
+                }
+                _ => return Ok(false),
+            }
+        }
+        let key = format!("\x03|{id}|");
+        let value = writes.iter().find_map(|(name, k, v)| {
+            (name == "poolmanager" && k == key.as_bytes())
+                .then_some(v)
+                .flatten()
+        });
+        if let Some(value) = value {
+            self.get(store, "poolmanager", key.as_bytes())?;
+            self.set(key.as_bytes(), value)?;
+        }
+        Ok(true)
+    }
+
     // Return the call result and whether the parent still has an exact
     // gas total. A supported but unpriced host query ends metering only.
     pub(in crate::replay) fn pool_call<T>(
@@ -240,6 +325,20 @@ impl Meter {
         self.0
             .consume(gas.meter.consumed(), charge)
             .map_err(|e| anyhow::anyhow!("pool gas: {e:?}"))?;
+        if result
+            .as_ref()
+            .is_err_and(|e| e.is::<crate::wasm::TransferOutOfGas>())
+        {
+            // The VM can use its exact allowance. Osmoutils recovered the
+            // child panic, so the outer message returns an error and still
+            // enters the classic transaction's post handler. At zero gas
+            // the next parameter read fails before consulting the store.
+            if self.0.remaining() == Some(0) {
+                self.read(store, "params", super::SMART_ACTIVE)?;
+            }
+            // A smaller module cap alone proves no transaction result.
+            anyhow::bail!("pool call reached its isolated allowance");
+        }
         result.map(|value| (value, true))
     }
 

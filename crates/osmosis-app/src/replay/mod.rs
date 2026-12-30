@@ -449,6 +449,13 @@ impl Delivery {
         {
             return Ok(Self::failed(tx, 5));
         }
+        if matches!(tx.messages.as_slice(), [message] if message.type_url == contracts::EXEC)
+            && let Some(exhausted) = error.downcast_ref::<meter::pool::PoolOutOfGas>()
+        {
+            let mut failed = Self::failed(tx, 11);
+            failed.receipt.gas_used = Some(i64::try_from(exhausted.0)?);
+            return Ok(failed);
+        }
         // MsgExec preserves the original bank code from the authorized
         // swap. Its partial message cache cannot be used for confirmation.
         if let [message] = tx.messages.as_slice()
@@ -546,7 +553,7 @@ fn run_admitted(
     // These keepers carry the meter across contract calls. They record
     // the total only on fully metered paths, including a proven overrun.
     #[cfg(feature = "wasm")]
-    if matches!(admitted.tx.messages.as_slice(), [msg] if matches!(msg.type_url.as_str(), ibc::TRANSFER | swaps::EXACT_IN))
+    if matches!(admitted.tx.messages.as_slice(), [msg] if matches!(msg.type_url.as_str(), ibc::TRANSFER | swaps::EXACT_IN | contracts::EXEC))
     {
         return Ok(delivery);
     }
@@ -893,7 +900,13 @@ fn run_messages_after_epoch(
                         header,
                         &mut touched,
                     );
-                    dispatcher.transfer_meter = gas.as_deref().cloned();
+                    if message.type_url == contracts::EXEC {
+                        if epoch.is_empty() {
+                            dispatcher.pool_meter = gas.as_deref().cloned();
+                        }
+                    } else {
+                        dispatcher.transfer_meter = gas.as_deref().cloned();
+                    }
                     match dispatcher.apply_message(tx, message) {
                         Ok(contracts::Outcome::Data(data)) => {
                             gas_used = dispatcher.transfer_gas_used;

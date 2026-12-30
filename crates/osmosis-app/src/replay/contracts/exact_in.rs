@@ -98,30 +98,31 @@ pub(super) fn pay_input(
 }
 
 // Price just the first plain bank send. Dispatch still owns the writes,
-// events and reply. A subsequent message must establish its own gas usage.
+// events and reply. Continue pricing only when this covers the entire response.
 pub(super) fn price_payout(
     gas: &mut crate::wasm::SudoGas,
     store: &impl Store,
     contract: &str,
     response: &mut cosmwasm_std::Response,
-) -> Result<()> {
+) -> Result<bool> {
     use cosmwasm_std::{BankMsg, CosmosMsg};
+    let single = response.messages.len() == 1;
     let Some(sub) = response.messages.first_mut() else {
-        return Ok(());
+        return Ok(true);
     };
     let msg = match &sub.msg {
         CosmosMsg::Bank(BankMsg::Send { to_address, amount }) => {
             let [coin] = amount.as_slice() else {
-                return Ok(());
+                return Ok(false);
             };
             if coin.amount.is_zero() {
-                return Ok(());
+                return Ok(false);
             }
             super::bank_message(contract, to_address, amount)
         }
         msg => {
             let Some((send::MSG_SEND, bytes)) = super::sdk_envelope(msg) else {
-                return Ok(());
+                return Ok(false);
             };
             let msg: send::Send = super::decode(bytes)?;
             ensure!(msg.from == contract, "contract bank signer mismatch");
@@ -129,15 +130,20 @@ pub(super) fn price_payout(
         }
     };
     if msg.coins.len() != 1 || send::blocked(&balances::address(&msg.to)?) {
-        return Ok(());
+        return Ok(false);
     }
     msg.payment()?;
     if Meter::payout(gas, store, &msg, sub.gas_limit)? {
         // Only this fully charged message may proceed through normal
         // dispatch. A capped but unpriced message must still stop replay.
         sub.gas_limit = None;
+        return Ok(single
+            && matches!(
+                sub.reply_on,
+                cosmwasm_std::ReplyOn::Never | cosmwasm_std::ReplyOn::Error
+            ));
     }
-    Ok(())
+    Ok(false)
 }
 
 impl<S: OrderedStore> Dispatch<'_, '_, S> {
@@ -153,8 +159,8 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         let output = &hop.token_out;
         fees::validate_denom(output)?;
         ensure!(&input.denom != output, "same denomination swap");
-        // Take the meter once. No gas total is claimed for a later hop
-        // after unpriced contract responses or pool volume updates.
+        // The meter stays outside nested dispatch while the child accounts
+        // for its own work. Resume only after pricing the complete hop.
         let mut meter = self.pool_meter.take();
         let (pool, address) = self.check_pool(id)?;
         let state = self.changes.overlay(self.store);
@@ -228,7 +234,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             );
             let funded = payment.overlay(&state);
             let (writes, result) = if let Some(parent) = &mut meter {
-                let (outcome, _) = parent.pool_step(|m| {
+                let ((outcome, priced), complete) = parent.pool_step(|m| {
                     m.pool_call(&funded, &pool.address, Call::Sudo, |gas| {
                         let (writes, mut result) = self.vm.metered_sudo(
                             &funded,
@@ -237,14 +243,19 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                             &payload,
                             gas,
                         )?;
-                        if gas.complete
+                        let priced = if gas.complete
                             && let ContractResult::Ok(response) = &mut result
                         {
-                            price_payout(gas, &writes.overlay(&funded), &pool.address, response)?;
-                        }
-                        Ok((writes, result))
+                            price_payout(gas, &writes.overlay(&funded), &pool.address, response)?
+                        } else {
+                            false
+                        };
+                        Ok(((writes, result), priced))
                     })
                 })?;
+                if !complete || !priced {
+                    meter = None;
+                }
                 outcome
             } else {
                 self.vm
@@ -314,6 +325,12 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             &input.denom,
             &quote.gross,
         )?;
+        if let Some(mut parent) = meter {
+            let state = self.changes.overlay(self.store);
+            if parent.pool_step(|m| m.pool_volume(&state, &delta, id, &input.denom))? {
+                self.pool_meter = Some(parent);
+            }
+        }
         self.changes.extend(delta);
         self.events.swap(
             id,

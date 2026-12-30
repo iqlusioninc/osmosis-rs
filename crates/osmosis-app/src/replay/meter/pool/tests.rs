@@ -133,3 +133,91 @@ fn pool_meter_partial_calls_keep_the_result_and_original_errors() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn pool_meter_exact_vm_failure_runs_the_post_handler_only_for_the_parent_limit() -> Result<()> {
+    let contract = bech32::encode("osmo", CONTRACT.to_base32(), Variant::Bech32)?;
+    for op in [Call::Query, Call::Sudo] {
+        for limit in [CALL_LIMIT + 1, CALL_LIMIT, CALL_LIMIT - 1] {
+            let mut meter = Meter::new(limit);
+            let error = meter
+                .pool_step(|m| {
+                    m.pool_call(&Parent, &contract, op, |gas| -> Result<()> {
+                        let cap = limit.min(CALL_LIMIT);
+                        child_charge(gas, cap - gas.meter.consumed())?;
+                        Err(crate::wasm::TransferOutOfGas(Some(cap)).into())
+                    })
+                })
+                .err()
+                .context("expected the VM failure")?;
+            if limit > CALL_LIMIT {
+                assert_eq!(meter.0.consumed(), CALL_LIMIT);
+                assert!(error.downcast_ref::<PoolOutOfGas>().is_none());
+                assert!(crate::replay::contracts::rejection_code(&error).is_none());
+            } else {
+                let exhausted = error
+                    .downcast_ref::<PoolOutOfGas>()
+                    .context("missing parent gas charge")?;
+                assert_eq!(exhausted.0, limit + KV.read_cost_flat);
+                assert_eq!(meter.0.consumed(), exhausted.0);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn pool_meter_exact_success_and_ordinary_rejection_have_no_implicit_post_charge() -> Result<()> {
+    let contract = bech32::encode("osmo", CONTRACT.to_base32(), Variant::Bech32)?;
+    for reject in [false, true] {
+        let mut meter = Meter::new(CALL_LIMIT);
+        let result = meter.pool_step(|m| {
+            m.pool_call(&Parent, &contract, Call::Sudo, |gas| {
+                child_charge(gas, CALL_LIMIT - gas.meter.consumed())?;
+                ensure!(!reject, "ordinary rejection");
+                Ok(())
+            })
+        });
+        assert_eq!(result.is_err(), reject);
+        assert_eq!(meter.0.consumed(), CALL_LIMIT);
+        assert!(!meter.out_of_gas());
+    }
+    Ok(())
+}
+
+#[test]
+fn pool_meter_carries_volume_cost_to_the_next_hop() -> Result<()> {
+    let mut records = Changes::default();
+    let price_id = 7u64;
+    let volume = b"\x03|8|";
+    let route = b"\x02\x02uosmo|utest";
+    records.set("staking", vec![0x51], vec![0; 5]);
+    records.set("protorev", route.to_vec(), price_id.to_be_bytes().to_vec());
+    records.set("poolmanager", pools::route_key(price_id), vec![8, 2]);
+    records.set(
+        "concentratedliquidity",
+        pools::concentrated_key(price_id),
+        vec![0; 50],
+    );
+    records.set("poolmanager", volume.to_vec(), vec![0; 4]);
+    let mut writes = Changes::default();
+    writes.set("poolmanager", volume.to_vec(), vec![0; 11]);
+    let mut meter = Meter::new(CALL_LIMIT);
+    assert!(meter.pool_volume(&records.overlay(&Parent), &writes, 8, "utest")?);
+    let mut expected = Meter::new(CALL_LIMIT);
+    for (k, v) in [(1, 5), (route.len(), 8), (2, 2), (2, 50), (volume.len(), 4)] {
+        expected.cached(&vec![0; k], &vec![0; v])?;
+    }
+    expected.set(volume, &[0; 11])?;
+    assert_eq!(meter.0.consumed(), expected.0.consumed());
+    records.set("poolmanager", pools::route_key(price_id), vec![]);
+    records.set("gamm", pools::gamm_key(price_id).to_vec(), vec![0; 45]);
+    let mut gamm = Meter::new(CALL_LIMIT);
+    assert!(gamm.pool_volume(&records.overlay(&Parent), &writes, 8, "utest")?);
+    // The route and pool together read the same number of bytes. Only
+    // the check for existence differs on the Balancer path.
+    assert_eq!(gamm.0.consumed(), expected.0.consumed() + KV.has_cost);
+    records.set("poolmanager", pools::route_key(price_id), vec![8, 3]);
+    assert!(!meter.pool_volume(&records.overlay(&Parent), &writes, 8, "utest")?);
+    Ok(())
+}

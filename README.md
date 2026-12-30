@@ -1675,6 +1675,11 @@ the delegated swap left the owner's balance and grant unchanged. The
 grantee still paid the transaction fee and advanced its sequence.
 `scripts/record_authz_pool.py` records the signed block and state proofs.
 
+An authorized contract call can carry its SDK meter into the first
+nested dispatch. Replay only reports exact gas when every operation
+up to the result has a known charge. A partial trace leaves the result
+and state checks in force.
+
 When the only outer message is a delegation-only batch, it can use
 all 64 actions otherwise split across eight batches of eight. Blocks
 79,271,726 and 79,271,858 include batches of 22 and 37 delegators
@@ -1798,8 +1803,12 @@ A block can make up to 256 calls. The runtime keeps eight compiled
 modules resident and evicts an idle module before loading a new one.
 Each block can compile up to 32 modules and 64 MiB of source bytecode,
 including reloads after eviction. A single binary is limited to 8 MiB.
-Each invocation reserves up to 140 billion VM gas and returns unused gas to a shared
-4.48 trillion VM gas budget. Replay also caps host traffic at 64 MiB
+Calls share a block budget of 4.48 trillion VM gas. An ordinary call
+reserves up to 140 billion units. A call that reports SDK host charges
+to the VM can reserve another 140 billion from that same budget.
+Replay rejects a call whose internal usage exceeds 140 billion units
+and returns unused gas after each completed call.
+Replay also caps host traffic at 64 MiB
 per block. These local limits do not determine the on-chain gas charge.
 
 Replay uses evidence from signed finalized blocks. Independent consensus

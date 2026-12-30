@@ -587,7 +587,7 @@ fn admit(
         // contracts and should not require their route proofs.
         #[cfg(feature = "wasm")]
         _ if vm.is_none()
-            && matches!(body.messages.as_slice(),[msg] if msg.type_url==super::swaps::EXACT_IN) =>
+            && matches!(body.messages.as_slice(),[msg] if matches!(msg.type_url.as_str(),super::contracts::EXEC | super::swaps::EXACT_IN)) =>
         {
             None
         }
@@ -717,6 +717,52 @@ mod tests {
         assert!(!meter::covers(&Unused, &fee, &messages, true)?);
         messages.swap(0, 1);
         assert!(!meter::covers(&Unused, &fee, &messages, true)?);
+        Ok(())
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn pool_meter_single_authorized_contract() -> Result<()> {
+        use crate::replay::{contracts, meter, swaps};
+        struct Parent;
+        impl Store for Parent {
+            fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+                anyhow::bail!("selecting an authz call does not read a grant")
+            }
+        }
+        use celestia_proto::cosmos::authz::v1beta1::MsgExec;
+        let fee = FeePayment {
+            pool: None,
+            denom: "uosmo",
+            amount: cosmos_sdk_math::Int::one(),
+        };
+        let child = celestia_proto::Any {
+            type_url: amino::EXECUTE.to_owned(),
+            value: amino::Execute::default().encode_to_vec(),
+        };
+        let request = |msgs| Any {
+            type_url: contracts::EXEC.to_owned(),
+            value: MsgExec {
+                grantee: String::new(),
+                msgs,
+            }
+            .encode_to_vec(),
+        };
+        let exec = request(vec![child.clone()]);
+        assert!(meter::covers(
+            &Parent,
+            &fee,
+            std::slice::from_ref(&exec),
+            true
+        )?);
+        assert!(!meter::covers(&Parent, &fee, &[exec.clone(), exec], true)?);
+        let pair = request(vec![child.clone(), child]);
+        assert!(!meter::covers(&Parent, &fee, &[pair], true)?);
+        let swap = request(vec![celestia_proto::Any {
+            type_url: swaps::EXACT_IN.to_owned(),
+            value: vec![],
+        }]);
+        assert!(!meter::covers(&Parent, &fee, &[swap], true)?);
         Ok(())
     }
 
