@@ -22,13 +22,16 @@ pub const MODULES: ModuleVersions = ModuleVersions {
     packet_forward: Some(PacketForwardVersion::UpstreamV8_2_0),
     evidence: EvidenceVersion::UpstreamV0_1_1,
     wasmd: Some(WasmdVersion::V0_54_12),
+    token_factory: Some(TokenFactoryVersion::OsmosisV33_0_0),
 };
 
 /// SDK shared by state import and transaction execution.
 pub const SDK_VERSION: SdkVersion = MODULES.sdk;
 
 /// Token factory built into the v33 application.
-pub const TOKEN_FACTORY_VERSION: TokenFactoryVersion = TokenFactoryVersion::OsmosisV33_0_0;
+pub const TOKEN_FACTORY_VERSION: TokenFactoryVersion = MODULES
+    .token_factory
+    .expect("Osmosis v33 requires a token factory");
 
 /// Reads at one state height. Only a missing key returns Ok(None).
 pub trait Store {
