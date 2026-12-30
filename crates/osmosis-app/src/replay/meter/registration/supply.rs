@@ -1,6 +1,8 @@
 //! Native token factory supply changes share the v33 message server order
 //! with Wasm dispatch and use the ordinary bank keeper for payments.
 
+pub(in crate::replay) mod force;
+
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::auth::v1beta1::{BaseAccount, ModuleAccount};
 use cosmos_sdk_store::{auth, length_prefixed};
@@ -95,28 +97,42 @@ impl SupplyChange {
 }
 
 pub(in crate::replay) fn check_signer(message: &Any, signer: &[u8]) -> Result<()> {
-    if matches!(message.type_url.as_str(), MINT | BURN) {
-        let msg: SupplyChange = decode(&message.value)?;
-        msg.check_signer(signer)?;
+    match message.type_url.as_str() {
+        MINT | BURN => {
+            let msg: SupplyChange = decode(&message.value)?;
+            msg.check_signer(signer)
+        }
+        force::FORCE => {
+            let msg: force::ForceTransfer = decode(&message.value)?;
+            msg.check_signer(signer)
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
-pub(in crate::replay) fn verify_module(raw: &[u8], address: &[u8], permission: &str) -> Result<()> {
+fn module_record(raw: &[u8], name: &str, address: &[u8]) -> Result<ModuleAccount> {
     let wrapper: Any = decode(raw)?;
     ensure!(
         wrapper.type_url == MODULE_ACCOUNT,
-        "expected token factory module account"
+        "expected module account"
     );
     let account: ModuleAccount = decode(&wrapper.value)?;
     let base = account
         .base_account
-        .context("missing factory base account")?;
+        .as_ref()
+        .context("missing module base account")?;
     ensure!(
-        account.name == keys::STORE
-            && balances::address(&base.address)? == address
-            && account.permissions.iter().any(|p| p == permission),
-        "invalid token factory module or permission"
+        account.name == name && balances::address(&base.address)? == address,
+        "invalid module account"
+    );
+    Ok(account)
+}
+
+pub(in crate::replay) fn verify_module(raw: &[u8], address: &[u8], permission: &str) -> Result<()> {
+    let account = module_record(raw, keys::STORE, address)?;
+    ensure!(
+        account.permissions.iter().any(|p| p == permission),
+        "invalid token factory module permission"
     );
     Ok(())
 }
@@ -136,28 +152,22 @@ pub(super) fn apply(
     } else {
         Action::Burn
     };
-    let mut keeper = Factory {
+    let mut keeper = Factory::new(
         store,
         header,
-        denom: &msg.amount.denom,
-        value: valid_amount(&msg.amount)?,
-        writes: Changes::default(),
+        &msg.amount.denom,
+        valid_amount(&msg.amount)?,
         meter,
-    };
-    match supply::execute(
+    );
+    let result = supply::execute(
         osmosis_state::TOKEN_FACTORY_VERSION,
         action,
         &msg.sender,
         &msg.account,
         &mut keeper,
-    ) {
-        Ok(_) => {
-            writes.extend(keeper.writes);
-            Ok(Outcome::Applied(Vec::new()))
-        }
-        Err(Error::Rejected(code)) => Ok(Outcome::Rejected(code)),
-        Err(Error::Replay(error)) => Err(error),
-    }
+    )
+    .map(drop);
+    keeper.finish(result, writes)
 }
 
 struct Factory<'a, S> {
@@ -169,7 +179,35 @@ struct Factory<'a, S> {
     meter: Option<&'a mut Meter>,
 }
 
-impl<S: Store> Factory<'_, S> {
+impl<'a, S: Store> Factory<'a, S> {
+    fn new(
+        store: &'a S,
+        header: &'a Header,
+        denom: &'a str,
+        value: Int,
+        meter: Option<&'a mut Meter>,
+    ) -> Self {
+        Self {
+            store,
+            header,
+            denom,
+            value,
+            writes: Changes::default(),
+            meter,
+        }
+    }
+
+    fn finish(self, result: Checked<()>, writes: &mut Changes) -> Result<Outcome> {
+        match result {
+            Ok(()) => {
+                writes.extend(self.writes);
+                Ok(Outcome::Applied(Vec::new()))
+            }
+            Err(Error::Rejected(code)) => Ok(Outcome::Rejected(code)),
+            Err(Error::Replay(error)) => Err(error),
+        }
+    }
+
     fn get(&mut self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
         let cached = self.writes.overlay(self.store);
         match &mut self.meter {
@@ -221,11 +259,16 @@ impl<S: Store> Factory<'_, S> {
     }
 
     fn pay(&mut self, from: &[u8], to: &[u8]) -> Checked<()> {
-        let before = self.writes.overlay(self.store);
-        if let Some(meter) = &mut self.meter {
-            meter.factory_payment_hooks(&before, self.denom)?;
-        } else {
-            send::check_hook_for(&before, self.denom)?;
+        // The SDK drops zero coins before sending. Account checks and
+        // recipient allocation still run with an empty coin list.
+        let has_coins = self.value.is_positive();
+        if has_coins {
+            let before = self.writes.overlay(self.store);
+            if let Some(meter) = &mut self.meter {
+                meter.factory_payment_hooks(&before, self.denom)?;
+            } else {
+                send::check_hook_for(&before, self.denom)?;
+            }
         }
         let locked = match self.get("acc", &auth::account_key(from))? {
             None => Vec::new(),
@@ -245,7 +288,9 @@ impl<S: Store> Factory<'_, S> {
                 }
             }
         };
-        self.adjust(from, &self.value.neg(), &locked)?;
+        if has_coins {
+            self.adjust(from, &self.value.neg(), &locked)?;
+        }
         let height = self.header.height;
         if restrictions::recovery_locked(height, self.header.time.seconds, from)?
             || restrictions::frozen(height, from)?
@@ -254,7 +299,9 @@ impl<S: Store> Factory<'_, S> {
             // sends to the factory with their module's code 1.
             return Err(Error::Rejected(1));
         }
-        self.adjust(to, &self.value.clone(), &[])?;
+        if has_coins {
+            self.adjust(to, &self.value.clone(), &[])?;
+        }
 
         let mut created = Changes::default();
         let cached = self.writes.overlay(self.store);

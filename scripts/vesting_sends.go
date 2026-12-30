@@ -1,6 +1,6 @@
 // From the Osmosis v33.0.0 checkout, go run /path/to/scripts/vesting_sends.go.
 // Pass stake for delegations, factory or factory-fee for token creation,
-// factory-authority for administrator and metadata updates, or factory-supply for mint/burn.
+// factory-authority for administration, factory-supply for mint/burn, or factory-force for forced transfers.
 // Use an isolated local chain. These test accounts have no external funds.
 package main
 
@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -38,10 +39,14 @@ const fee = 10000
 const at = 1750000005
 
 func registration() bool {
-	return len(os.Args) == 2 && (os.Args[1] == "factory" || os.Args[1] == "factory-fee" || os.Args[1] == "factory-authority" || os.Args[1] == "factory-supply")
+	return len(os.Args) == 2 && (os.Args[1] == "factory" || os.Args[1] == "factory-fee" || os.Args[1] == "factory-authority" || os.Args[1] == "factory-supply" || os.Args[1] == "factory-force")
 }
 
 func factorySupply() bool { return len(os.Args) == 2 && os.Args[1] == "factory-supply" }
+func factoryForce() bool  { return len(os.Args) == 2 && os.Args[1] == "factory-force" }
+
+var moduleAccountCapture []sdk.AccAddress
+var registeredModuleAddresses []string
 
 type records map[string]string
 type receipt struct {
@@ -63,17 +68,21 @@ func must(err error) {
 func native(n int64) sdk.Coins { return sdk.NewCoins(sdk.NewInt64Coin("uosmo", n)) }
 
 func signed(ctx sdk.Context, cfg client.TxConfig, key *secp256k1.PrivKey, account sdk.AccountI, amount int64, mode signing.SignMode, msgs ...sdk.Msg) sdk.Tx {
+	gasLimit := uint64(300000)
+	if registration() {
+		gasLimit = 1_200_000
+	} else if len(msgs) > 2 {
+		gasLimit = 600000
+	}
+	return signedWithGas(ctx, cfg, key, account, amount, mode, gasLimit, msgs...)
+}
+
+func signedWithGas(ctx sdk.Context, cfg client.TxConfig, key *secp256k1.PrivKey, account sdk.AccountI, amount int64, mode signing.SignMode, gasLimit uint64, msgs ...sdk.Msg) sdk.Tx {
 	data := &signing.SingleSignatureData{SignMode: mode}
 	sig := signing.SignatureV2{PubKey: key.PubKey(), Data: data, Sequence: account.GetSequence()}
 	builder := cfg.NewTxBuilder()
 	must(builder.SetMsgs(msgs...))
-	if registration() {
-		builder.SetGasLimit(1_200_000)
-	} else if len(msgs) > 2 {
-		builder.SetGasLimit(600000)
-	} else {
-		builder.SetGasLimit(300000)
-	}
+	builder.SetGasLimit(gasLimit)
 	builder.SetFeeAmount(native(amount))
 	must(builder.SetSignatures(sig))
 	signer := authsigning.SignerData{Address: account.GetAddress().String(), ChainID: chain, AccountNumber: account.GetAccountNumber(), Sequence: sig.Sequence}
@@ -122,6 +131,11 @@ func capture(a *app.OsmosisApp, ctx sdk.Context, owners []sdk.AccAddress, operat
 				include = bytes.Equal(k, []byte{0}) || bytes.Equal(k, []byte{2})
 				for _, addr := range owners {
 					include = include || bytes.Equal(k, append([]byte{1}, addr...)) || bytes.Equal(v, addr)
+				}
+				if factoryForce() {
+					for _, addr := range moduleAccountCapture {
+						include = include || bytes.Equal(k, append([]byte{1}, addr...)) || bytes.Equal(v, addr)
+					}
 				}
 			case "bank":
 				include = len(k) > 0 && (k[0] == 5 || k[0] == 4)
@@ -209,17 +223,38 @@ func main() {
 		names = []string{"admin-a", "admin-b"}
 		owners = append(owners, ak.GetModuleAddress(factory.ModuleName), collector.GetAddress())
 	}
+	if factoryForce() {
+		names = []string{"force-a", "force-b"}
+		addresses := make([]string, 0, len(app.ModuleAccountAddrs()))
+		for address := range app.ModuleAccountAddrs() {
+			addresses = append(addresses, address)
+		}
+		sort.Strings(addresses)
+		registeredModuleAddresses = append(registeredModuleAddresses[:0], addresses...)
+		moduleAccountCapture = moduleAccountCapture[:0]
+		for _, address := range addresses {
+			addr, err := sdk.AccAddressFromBech32(address)
+			must(err)
+			moduleAccountCapture = append(moduleAccountCapture, addr)
+		}
+	}
 	var signers []*secp256k1.PrivKey
 	var freshReceivers []sdk.AccAddress
+	var zeroReceivers []sdk.AccAddress
 	for i, name := range names {
 		key := secp256k1.GenPrivKeyFromSecret([]byte("osmosis-rs local vesting " + name))
 		signers = append(signers, key)
 		owner := sdk.AccAddress(key.PubKey().Address())
 		owners = append(owners, owner)
-		if factorySupply() {
+		if factorySupply() || factoryForce() {
 			fresh := sdk.AccAddress(bytes.Repeat([]byte{byte(0x66 + i)}, 20))
 			freshReceivers = append(freshReceivers, fresh)
 			owners = append(owners, fresh)
+			if factoryForce() {
+				zero := sdk.AccAddress(bytes.Repeat([]byte{byte(0x76 + i)}, 20))
+				zeroReceivers = append(zeroReceivers, zero)
+				owners = append(owners, zero)
+			}
 		}
 		base := auth.NewBaseAccount(owner, nil, ak.NextAccountNumber(ctx), 0)
 		if i%2 != 0 {
@@ -244,7 +279,7 @@ func main() {
 			grant.EndTime = 0
 			ak.SetAccount(ctx, &vest.PermanentLockedAccount{BaseVestingAccount: grant})
 		default:
-			if factorySupply() {
+			if factorySupply() || factoryForce() {
 				ak.SetAccount(ctx, base)
 			}
 		}
@@ -252,35 +287,54 @@ func main() {
 		if registration() {
 			funds = 360000
 		}
-		if factorySupply() {
+		if factorySupply() || factoryForce() {
 			funds = 2_000_000
 		}
 		must(testutil.FundAccount(ctx, bk, owner, sdk.NewCoins(sdk.NewInt64Coin("uatom", 120), sdk.NewInt64Coin("uosmo", funds))))
 	}
-	if factorySupply() {
+	if factoryForce() {
+		if auction := ak.GetAccount(ctx, ak.GetModuleAddress("auction")); auction != nil {
+			ak.RemoveAccount(ctx, auction)
+		}
+	}
+	if factorySupply() || factoryForce() {
 		server := factorykeeper.NewMsgServerImpl(*a.TokenFactoryKeeper)
 		denoms := make([]string, len(signers))
 		for i, key := range signers {
 			owner := sdk.AccAddress(key.PubKey().Address())
-			denom, err := a.TokenFactoryKeeper.CreateDenom(ctx, owner.String(), "supply")
+			subdenom := "supply"
+			initial := int64(10000)
+			if factoryForce() {
+				subdenom = "force"
+				initial = 1000
+			}
+			denom, err := a.TokenFactoryKeeper.CreateDenom(ctx, owner.String(), subdenom)
 			must(err)
 			denoms[i] = denom
-			_, err = server.Mint(ctx, factory.NewMsgMint(owner.String(), sdk.NewInt64Coin(denom, 10000)))
+			_, err = server.Mint(ctx, factory.NewMsgMint(owner.String(), sdk.NewInt64Coin(denom, initial)))
 			must(err)
 		}
-		for i, key := range signers {
-			owner := sdk.AccAddress(key.PubKey().Address())
-			other := sdk.AccAddress(signers[1-i].PubKey().Address())
-			must(bk.SendCoins(ctx, owner, other, sdk.NewCoins(sdk.NewInt64Coin(denoms[i], 200))))
+		if factorySupply() {
+			for i, key := range signers {
+				owner := sdk.AccAddress(key.PubKey().Address())
+				other := sdk.AccAddress(signers[1-i].PubKey().Address())
+				must(bk.SendCoins(ctx, owner, other, sdk.NewCoins(sdk.NewInt64Coin(denoms[i], 200))))
+			}
+		}
+		if factoryForce() {
+			for i := range signers {
+				must(bk.SendCoins(ctx, sdk.AccAddress(signers[i].PubKey().Address()), dest, sdk.NewCoins(sdk.NewInt64Coin(denoms[i], 100))))
+			}
 		}
 	}
 	prev := capture(a, ctx, owners, operator)
 	result := struct {
-		Chain        string
-		Height, Time int64
-		Parent       records
-		Cases        []receipt
-	}{chain, ctx.BlockHeight(), ctx.BlockTime().Unix(), prev, nil}
+		Chain                     string
+		Height, Time              int64
+		Parent                    records
+		RegisteredModuleAddresses []string `json:",omitempty"`
+		Cases                     []receipt
+	}{Chain: chain, Height: ctx.BlockHeight(), Time: ctx.BlockTime().Unix(), Parent: prev, RegisteredModuleAddresses: registeredModuleAddresses, Cases: nil}
 	for i, key := range signers {
 		owner := sdk.AccAddress(key.PubKey().Address())
 		var other sdk.AccAddress
@@ -290,16 +344,26 @@ func main() {
 			denom = "factory/" + owner.String() + "/supply"
 			otherDenom = "factory/" + other.String() + "/supply"
 		}
+		if factoryForce() {
+			other = sdk.AccAddress(signers[1-i].PubKey().Address())
+			denom = "factory/" + owner.String() + "/force"
+			otherDenom = "factory/" + other.String() + "/force"
+		}
 		spendable := func(d string) int64 { return bk.SpendableCoin(ctx, owner, d).Amount.Int64() }
 		deliver := func(label string, mode signing.SignMode, charge int64, msgs ...sdk.Msg) {
 			account := ak.GetAccount(ctx, owner)
-			tx := signed(ctx, cfg, key, account, charge, mode, msgs...)
+			var tx sdk.Tx
+			if factoryForce() && label == "scan-low-gas" {
+				tx = signedWithGas(ctx, cfg, key, account, charge, mode, 90000, msgs...)
+			} else {
+				tx = signed(ctx, cfg, key, account, charge, mode, msgs...)
+			}
 			encoded, err := cfg.TxEncoder()(tx)
 			must(err)
 			gas, txResult, deliverErr := a.SimDeliver(cfg.TxEncoder(), tx)
 			after := capture(a, ctx, owners, operator)
 			row := receipt{Name: names[i] + "/" + label, Tx: hex.EncodeToString(encoded), Gas: gas.GasUsed, Final: changes(prev, after)}
-			if factorySupply() {
+			if factorySupply() || factoryForce() {
 				row.GasWanted = gas.GasWanted
 				if txResult != nil && len(txResult.Data) != 0 {
 					row.Data = hex.EncodeToString(txResult.Data)
@@ -351,6 +415,34 @@ func main() {
 				freshBalance := bk.GetBalance(ctx, freshReceivers[i], denom).Amount.Int64()
 				deliver("burn-zero-supply", direct, 4*fee, burn(denom, ownerBalance, owner.String()), burn(denom, otherBalance, other.String()), burn(denom, freshBalance, freshReceivers[i].String()))
 				deliver("mint-reissue", direct, 4*fee, mint(denom, 1, owner.String()))
+				continue
+			}
+			if factoryForce() {
+				coin := func(d string, n int64) sdk.Coin { return sdk.NewInt64Coin(d, n) }
+				force := func(d, from, to string, n int64) sdk.Msg {
+					return factory.NewMsgForceTransfer(owner.String(), coin(d, n), from, to)
+				}
+				direct := signing.SignMode_SIGN_MODE_DIRECT
+				legacy := signing.SignMode_SIGN_MODE_LEGACY_AMINO_JSON
+				fresh := freshReceivers[i].String()
+				zero := zeroReceivers[i].String()
+				auction := ak.GetModuleAddress("auction").String()
+				tokenfactory := ak.GetModuleAddress(factory.ModuleName).String()
+				deliver("module-source-auction-before-allocation", direct, 4*fee, force(denom, auction, owner.String(), 1))
+				deliver("self", direct, 4*fee, force(denom, owner.String(), owner.String(), 7))
+				deliver("third-party", direct, 4*fee, force(denom, dest.String(), owner.String(), 13))
+				deliver("zero-fresh", legacy, 4*fee, force(denom, owner.String(), zero, 0))
+				deliver("fresh", direct, 4*fee, force(denom, owner.String(), fresh, 17))
+				deliver("insufficient", direct, 4*fee, force(denom, owner.String(), dest.String(), 1_000_000))
+				deliver("unauthorized", direct, 4*fee, force(otherDenom, owner.String(), dest.String(), 1))
+				deliver("bad-source", direct, 4*fee, force(denom, "bad-address", dest.String(), 1))
+				deliver("bad-destination", direct, 4*fee, force(denom, owner.String(), "bad-address", 1))
+				deliver("module-destination-tokenfactory", direct, 4*fee, force(denom, owner.String(), tokenfactory, 1))
+				deliver("invalid-amount", direct, 4*fee, factory.NewMsgForceTransfer(owner.String(), sdk.Coin{Denom: "bad denom", Amount: math.NewInt(1)}, owner.String(), dest.String()))
+				deliver("negative-amount", direct, 4*fee, factory.NewMsgForceTransfer(owner.String(), sdk.Coin{Denom: denom, Amount: math.NewInt(-1)}, owner.String(), dest.String()))
+				deliver("rollback", direct, 4*fee, force(denom, owner.String(), dest.String(), 7), force(denom, owner.String(), dest.String(), 1_000_000))
+				deliver("amino", legacy, 4*fee, force(denom, owner.String(), dest.String(), 19))
+				deliver("scan-low-gas", direct, 4*fee, force(denom, owner.String(), dest.String(), 1))
 				continue
 			}
 			create := func(sub string) sdk.Msg { return factory.NewMsgCreateDenom(owner.String(), sub) }

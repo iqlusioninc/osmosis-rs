@@ -31,7 +31,12 @@ struct Create {
 pub(in crate::replay) fn supports(url: &str) -> bool {
     matches!(
         url,
-        CREATE | authority::CHANGE | authority::SET | supply::MINT | supply::BURN
+        CREATE
+            | authority::CHANGE
+            | authority::SET
+            | supply::MINT
+            | supply::BURN
+            | supply::force::FORCE
     )
 }
 
@@ -39,6 +44,7 @@ pub(in crate::replay) fn supports(url: &str) -> bool {
 pub(in crate::replay) fn validate(message: &Any) -> Result<()> {
     match message.type_url.as_str() {
         supply::MINT | supply::BURN => return supply::validate(message),
+        supply::force::FORCE => return supply::force::validate(message),
         CREATE => {}
         _ => return authority::validate(message),
     }
@@ -73,8 +79,14 @@ pub(in crate::replay) fn apply(
     writes: &mut Changes,
     meter: Option<&mut Meter>,
 ) -> Result<Outcome> {
-    if matches!(message.type_url.as_str(), supply::MINT | supply::BURN) {
-        return supply::apply(store, header, tx, message, writes, meter);
+    match message.type_url.as_str() {
+        supply::MINT | supply::BURN => {
+            return supply::apply(store, header, tx, message, writes, meter);
+        }
+        supply::force::FORCE => {
+            return supply::force::apply(store, header, tx, message, writes, meter);
+        }
+        _ => {}
     }
     let mut keeper = Registration {
         store,

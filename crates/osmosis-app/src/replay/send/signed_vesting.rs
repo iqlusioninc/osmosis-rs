@@ -58,6 +58,11 @@ fn signed_factory_supply_matches_osmosis_v33() -> Result<()> {
 }
 
 #[test]
+fn signed_factory_force_matches_osmosis_v33() -> Result<()> {
+    check(include_str!("signed-factory-force.json"), 30, 22)
+}
+
+#[test]
 fn signed_vesting_delegations_match_osmosis_v33() -> Result<()> {
     check(include_str!("signed-delegations.json"), 24, 24)
 }
@@ -84,6 +89,27 @@ fn check(raw: &str, cases: usize, priced: usize) -> Result<()> {
             #[cfg(feature = "wasm")]
             None,
         );
+        let force_rejection = match case.name.split_once('/') {
+            Some((owner, "bad-source" | "bad-destination")) if owner.starts_with("force-") => {
+                Some((7, "invalid force transfer address"))
+            }
+            Some((owner, "invalid-amount")) if owner.starts_with("force-") => {
+                Some((10, "invalid denom"))
+            }
+            Some((owner, "negative-amount")) if owner.starts_with("force-") => {
+                Some((10, "invalid token amount"))
+            }
+            _ => None,
+        };
+        if let Some((code, message)) = force_rejection {
+            let error = signed.err().context("accepted invalid force transfer")?;
+            assert_eq!(error.to_string(), message, "{}", case.name);
+            assert_eq!(case.code, code, "{}", case.name);
+            assert!(case.final_.is_empty());
+            assert_eq!(writes.iter().count(), 0);
+            block.data.txs.pop();
+            continue;
+        }
         if case.name.ends_with("/mint-zero") || case.name.ends_with("/burn-zero") {
             let error = signed
                 .err()

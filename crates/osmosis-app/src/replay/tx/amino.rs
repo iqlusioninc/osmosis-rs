@@ -111,6 +111,18 @@ pub(super) fn sign_bytes(
             super::grant::CREATE | super::grant::LOCK | super::grant::PERIODIC => {
                 super::grant::legacy(entry)?
             }
+            supply::force::FORCE => {
+                let msg: supply::force::ForceTransfer = decode(&entry.value)?;
+                json!({
+                    "type":"osmosis/tokenfactory/force-transfer",
+                    "value":{
+                        "amount":{"amount":amount(&msg.amount.amount)?.to_string(),"denom":msg.amount.denom},
+                        "sender":msg.sender,
+                        "transferFromAddress":msg.from,
+                        "transferToAddress":msg.to,
+                    }
+                })
+            }
             supply::MINT | supply::BURN => {
                 let msg: supply::SupplyChange = decode(&entry.value)?;
                 let (name, field) = if entry.type_url == supply::MINT {
