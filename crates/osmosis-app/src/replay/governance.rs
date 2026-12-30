@@ -2,6 +2,7 @@
 //! versions. Osmosis configures its own metadata limit in app/keepers.
 
 pub(super) mod deposit;
+pub(super) mod proposal;
 
 use super::{Any, decode, tx};
 use crate::fees::LegacyDec;
@@ -17,7 +18,8 @@ pub(super) const VOTE: &str = "/cosmos.gov.v1.MsgVote";
 pub(super) const WEIGHTED: &str = "/cosmos.gov.v1.MsgVoteWeighted";
 pub(super) const LEGACY: &str = "/cosmos.gov.v1beta1.MsgVote";
 pub(super) const LEGACY_WEIGHTED: &str = "/cosmos.gov.v1beta1.MsgVoteWeighted";
-const MAX_METADATA_BYTES: usize = 10_200;
+const LIMITS: cosmos_sdk_types::governance::Limits =
+    cosmos_sdk_types::governance::Limits::new(crate::SDK_VERSION, 10_200);
 
 fn single(msg: v1::MsgVote) -> v1::Vote {
     v1::Vote {
@@ -98,7 +100,7 @@ pub(super) fn apply(
     if store.get("gov", &index)?.is_none() {
         return Ok(Some(3)); // gov.ErrInactiveProposal
     }
-    if vote.metadata.len() > MAX_METADATA_BYTES {
+    if LIMITS.check_metadata(vote.metadata.len()).is_err() {
         return Ok(Some(15)); // gov.ErrMetadataTooLong
     }
     let key = governance::vote(vote.proposal_id, &length_prefixed(&tx.address)?);

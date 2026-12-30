@@ -31,16 +31,7 @@ pub(in crate::replay) fn legacy(message: &Any) -> Result<Value> {
     } else {
         "cosmos-sdk/MsgDeposit"
     };
-    let coins = msg
-        .amount
-        .iter()
-        .map(|c| {
-            Ok(json!({
-                "denom":c.denom,
-                "amount":crate::codec::amount(c.amount.as_bytes())?.to_string(),
-            }))
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let coins = legacy_coins(&msg.amount)?;
     let amounts = if modern && coins.is_empty() {
         Value::Null
     } else {
@@ -53,11 +44,23 @@ pub(in crate::replay) fn legacy(message: &Any) -> Result<Value> {
     Ok(json!({"type":name,"value":value}))
 }
 
-type Payment<'a> = Vec<(&'a str, Int)>;
+pub(super) fn legacy_coins(input: &[Coin]) -> Result<Vec<Value>> {
+    input
+        .iter()
+        .map(|c| {
+            Ok(json!({
+                "denom":c.denom,
+                "amount":crate::codec::amount(c.amount.as_bytes())?.to_string(),
+            }))
+        })
+        .collect()
+}
+
+pub(super) type Payment<'a> = Vec<(&'a str, Int)>;
 
 // The wire decoder runs before the keeper. Stop on an unsupported wire
 // spelling, leaving the keeper's error code for decoded invalid coins.
-fn decode_payment(coins: &[Coin]) -> Result<Payment<'_>> {
+pub(super) fn decode_payment(coins: &[Coin]) -> Result<Payment<'_>> {
     let mut result = Vec::with_capacity(coins.len());
     for coin in coins {
         let raw = coin.amount.as_bytes();
@@ -106,6 +109,15 @@ fn add(previous: &[Coin], paid: &Payment<'_>) -> Result<Vec<Coin>> {
         .collect())
 }
 
+pub(super) fn deadline(time: Time, seconds: i64, nanos: i32) -> Result<Time> {
+    let span = duration_from_proto(seconds, nanos).context("invalid governance period")?;
+    let (seconds, nanos) =
+        split_unix_nanos(unix_nanos(time.seconds, time.nanos) + i128::from(span));
+    let seconds = i64::try_from(seconds)?;
+    validate_timestamp(seconds, nanos).context("invalid governance deadline")?;
+    Ok(Time::from_unix(seconds, nanos))
+}
+
 fn activate(
     proposal: &mut v1::Proposal,
     params: &v1::Params,
@@ -118,17 +130,13 @@ fn activate(
         params.voting_period
     }
     .context("missing governance voting period")?;
-    let duration = duration_from_proto(period.seconds, period.nanos)
-        .context("invalid governance voting period")?;
+    let until = deadline(time, period.seconds, period.nanos)?;
     let start = proposal.voting_start_time.get_or_insert_default();
     start.seconds = time.seconds;
     start.nanos = time.nanos;
-    let (seconds, nanos) =
-        split_unix_nanos(unix_nanos(start.seconds, start.nanos) + i128::from(duration));
     let end = proposal.voting_end_time.get_or_insert_default();
-    end.seconds = i64::try_from(seconds)?;
-    end.nanos = nanos;
-    validate_timestamp(end.seconds, end.nanos).context("invalid voting deadline")?;
+    end.seconds = until.seconds;
+    end.nanos = until.nanos;
     proposal.status = v1::ProposalStatus::VotingPeriod as i32;
     let old = proposal
         .deposit_end_time
@@ -162,7 +170,7 @@ pub(in crate::replay) fn apply(
     }
     let id = msg.proposal_id;
     let proposal_key = keys::proposal(id);
-    let mut proposal: v1::Proposal = decode(
+    let proposal: v1::Proposal = decode(
         &store
             .get(STORE, &proposal_key)?
             .context("missing governance proposal")?,
@@ -173,28 +181,81 @@ pub(in crate::replay) fn apply(
     if proposal.status != pending && proposal.status != voting {
         return Ok(Some(3));
     }
-    let params: v1::Params = decode(
+    credit(store, time, tx, proposal, &params(store)?, &paid, changes)
+}
+
+pub(super) fn params(store: &impl Store) -> Result<v1::Params> {
+    decode(
         &store
             .get(STORE, &[keys::PARAMS])?
             .context("missing governance parameters")?,
-    )?;
-    let minimum = payment(if proposal.expedited {
+    )
+}
+
+fn minimum(params: &v1::Params, expedited: bool) -> Result<Payment<'_>> {
+    payment(if expedited {
         &params.expedited_min_deposit
     } else {
         &params.min_deposit
-    })?;
-    let ratio = LegacyDec::from_str_go(&params.min_deposit_ratio)?;
-    if !governance::deposit_denoms_allowed(
+    })
+}
+
+fn allowed(params: &v1::Params, paid: &Payment<'_>) -> bool {
+    governance::deposit_denoms_allowed(
         crate::SDK_VERSION,
         params.min_deposit.iter().map(|c| c.denom.as_str()),
         paid.iter().map(|(d, _)| *d),
-    ) {
+    )
+}
+
+// SubmitProposal validates the rounded initial minimum first. The
+// later AddDeposit step also applies the per-payment rule below.
+pub(super) fn validate_initial(
+    params: &v1::Params,
+    expedited: bool,
+    paid: &Payment<'_>,
+) -> Result<Option<u32>> {
+    if !valid(paid) {
+        return Ok(Some(10));
+    }
+    let minimum = minimum(params, expedited)?;
+    let ratio = LegacyDec::from_str_go(&params.min_initial_deposit_ratio)?;
+    if governance::deposit_shortfall(
+        crate::SDK_VERSION,
+        DepositRule::Initial,
+        parts(paid),
+        parts(&minimum),
+        &ratio,
+    )?
+    .is_some()
+    {
+        return Ok(Some(16));
+    }
+    Ok((!allowed(params, paid)).then_some(23))
+}
+
+pub(super) fn credit(
+    store: &impl Store,
+    time: Time,
+    tx: &tx::Authenticated,
+    mut proposal: v1::Proposal,
+    params: &v1::Params,
+    paid: &Payment<'_>,
+    changes: &mut Changes,
+) -> Result<Option<u32>> {
+    let id = proposal.id;
+    let proposal_key = keys::proposal(id);
+    let pending = v1::ProposalStatus::DepositPeriod as i32;
+    let voting = v1::ProposalStatus::VotingPeriod as i32;
+    let minimum = minimum(params, proposal.expedited)?;
+    let ratio = LegacyDec::from_str_go(&params.min_deposit_ratio)?;
+    if !allowed(params, paid) {
         return Ok(Some(23));
     }
     if governance::deposit_shortfall(
         crate::SDK_VERSION,
         DepositRule::Each,
-        parts(&paid),
+        parts(paid),
         parts(&minimum),
         &ratio,
     )?
@@ -204,10 +265,10 @@ pub(in crate::replay) fn apply(
     }
     let mut staged = Changes::default();
     let module = balances::module(STORE);
-    for (denom, _) in &paid {
+    for (denom, _) in paid {
         send::check_hook_for(store, denom)?;
     }
-    for (denom, value) in &paid {
+    for (denom, value) in paid {
         if let Err(error) =
             balances::transfer(store, &mut staged, &tx.address, &module, denom, value)
         {
@@ -217,11 +278,11 @@ pub(in crate::replay) fn apply(
             return Err(error);
         }
     }
-    proposal.total_deposit = add(&proposal.total_deposit, &paid)?;
+    proposal.total_deposit = add(&proposal.total_deposit, paid)?;
     if proposal.status == pending
         && governance::is_all_gte(parts(&payment(&proposal.total_deposit)?), parts(&minimum))
     {
-        activate(&mut proposal, &params, time, &mut staged)?;
+        activate(&mut proposal, params, time, &mut staged)?;
     }
     let index =
         keys::voting_period(crate::SDK_VERSION, id).context("missing voting period index")?;
@@ -244,7 +305,7 @@ pub(in crate::replay) fn apply(
         entry.proposal_id == id && entry.depositor == tx.sender,
         "mismatched governance deposit"
     );
-    entry.amount = add(&entry.amount, &paid)?;
+    entry.amount = add(&entry.amount, paid)?;
     staged.set(STORE, key, entry.encode_to_vec());
     changes.extend(staged);
     Ok(None)

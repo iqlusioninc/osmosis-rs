@@ -26,6 +26,8 @@ mod ibc;
 mod liquidity;
 mod lockup;
 mod meter;
+#[cfg(test)]
+mod proposal_tests;
 mod protocol;
 #[cfg(test)]
 pub(crate) mod recorded;
@@ -544,6 +546,24 @@ fn run_messages_after_epoch(
         let value = {
             let parent = changes.overlay(store);
             match message.type_url.as_str() {
+                governance::proposal::SUBMIT => {
+                    use governance::proposal::Outcome;
+                    match governance::proposal::apply(
+                        &parent,
+                        header.time,
+                        tx,
+                        message,
+                        &mut writes,
+                    )? {
+                        Outcome::Submitted(proposal_id) => {
+                            celestia_proto::cosmos::gov::v1::MsgSubmitProposalResponse {
+                                proposal_id,
+                            }
+                            .encode_to_vec()
+                        }
+                        Outcome::Rejected(code) => return Ok(Delivery::failed(tx, code)),
+                    }
+                }
                 governance::deposit::DEPOSIT | governance::deposit::LEGACY_DEPOSIT => {
                     if let Some(code) =
                         governance::deposit::apply(&parent, header.time, tx, message, &mut writes)?

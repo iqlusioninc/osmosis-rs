@@ -127,6 +127,7 @@ pub(super) fn sign_bytes(
                 delegate::legacy(entry)?
             }
             crate::replay::lockup::LOCK => crate::replay::lockup::legacy(&entry.value)?,
+            governance::proposal::SUBMIT => governance::proposal::legacy(entry)?,
             governance::deposit::DEPOSIT | governance::deposit::LEGACY_DEPOSIT => {
                 governance::deposit::legacy(entry)?
             }
@@ -594,7 +595,7 @@ mod tests {
             );
             count += 1;
         }
-        assert_eq!(count, 33);
+        assert_eq!(count, 36);
         Ok(())
     }
 
