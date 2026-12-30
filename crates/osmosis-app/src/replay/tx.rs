@@ -18,6 +18,7 @@ pub(super) const MAX_MESSAGES: usize = 8;
 const MAX_BANK_SENDS: usize = 32;
 
 use anyhow::{Context as _, Result, ensure};
+use celestia_proto::cosmos::auth::v1beta1::BaseAccount as Account;
 use cosmos_sdk_store::{auth, wasmd};
 use cosmos_sdk_types::tx::{Phase, Rules};
 use ctypes::Header;
@@ -72,7 +73,7 @@ struct Auth {
 #[derive(Clone, Message)]
 struct Signer {
     #[prost(message, optional, tag = "1")]
-    public_key: Option<Any>,
+    public_key: Option<celestia_proto::Any>,
     #[prost(bytes, tag = "2")]
     mode: Vec<u8>,
     #[prost(uint64, tag = "3")]
@@ -156,18 +157,6 @@ impl Fee {
     }
 }
 
-#[derive(Clone, Message)]
-struct Account {
-    #[prost(string, tag = "1")]
-    address: String,
-    #[prost(message, optional, tag = "2")]
-    public_key: Option<Any>,
-    #[prost(uint64, tag = "3")]
-    number: u64,
-    #[prost(uint64, tag = "4")]
-    sequence: u64,
-}
-
 pub(super) struct Authenticated {
     pub sender: String,
     pub address: Vec<u8>,
@@ -212,7 +201,14 @@ fn write_account(
     previous: Option<u64>,
 ) -> Result<()> {
     let wrapper = wrap_account(account);
-    store_account(store, changes, address, account.number, &wrapper, previous)
+    store_account(
+        store,
+        changes,
+        address,
+        account.account_number,
+        &wrapper,
+        previous,
+    )
 }
 
 fn store_account(
@@ -296,7 +292,7 @@ pub(super) fn ensure_recipient(
     ensure!(number != u64::MAX, "account number overflow");
     let account = Account {
         address: bech32::encode("osmo", address.to_base32(), Variant::Bech32)?,
-        number,
+        account_number: number,
         ..Default::default()
     };
     let mut staged = Changes::default();
@@ -314,6 +310,7 @@ pub(super) fn ensure_recipient(
 
 pub(super) struct Admission {
     pub tx: Authenticated,
+    pub locked: cosmos_sdk_coins::vesting::Amounts,
     pub gas: Option<super::meter::Meter>,
     #[cfg(feature = "wasm")]
     pub hooks: Option<smart::Hooks>,
@@ -369,7 +366,7 @@ pub(super) fn authenticate(
 struct Envelope {
     raw: Raw,
     body: Body,
-    public: Any,
+    public: celestia_proto::Any,
     pubkey: PublicKey,
     address: Vec<u8>,
     sequence: u64,
@@ -466,7 +463,11 @@ fn admit(
     })? {
         return Err(err.into());
     }
-    let mut account = base_account(store, &address)?;
+    let vesting::Payer {
+        mut account,
+        locked,
+        grant,
+    } = vesting::Payer::load(store, &address, &body, header.time.seconds)?;
     ensure!(account.sequence == sequence, "account sequence mismatch");
     #[cfg(feature = "wasm")]
     let selected = smart::select(store, &body, &account)?;
@@ -474,18 +475,18 @@ fn admit(
     let pubkey = if let Some(authority) = &selected {
         ensure!(mode == DIRECT, "smart account requires direct signing");
         ensure!(
-            account.public_key.is_some(),
+            account.pub_key.is_some(),
             "smart account requires an existing key"
         );
         authority.key
     } else {
         pubkey
     };
-    let had_key = account.public_key.is_some();
-    if let Some(existing) = &account.public_key {
+    let had_key = account.pub_key.is_some();
+    if let Some(existing) = &account.pub_key {
         ensure!(existing == &public, "account key mismatch");
     } else {
-        account.public_key = Some(public);
+        account.pub_key = Some(public);
     }
     let fee = fee.context("missing fee")?;
     fee.validate(&address, raw.signatures.len())?;
@@ -494,7 +495,7 @@ fn admit(
             cosmos_sdk_signing::Direct {
                 body: &raw.body,
                 chain_id: header.chain_id.as_bytes(),
-                account_number: account.number,
+                account_number: account.account_number,
             }
             .encode(&raw.auth),
             "invalid direct signature",
@@ -502,7 +503,7 @@ fn admit(
         LEGACY_AMINO_JSON => (
             amino::sign_bytes(
                 &header.chain_id,
-                account.number,
+                account.account_number,
                 account.sequence,
                 &body,
                 &fee,
@@ -556,13 +557,14 @@ fn admit(
         )?;
     }
     if let Some(payment) = &payment {
-        balances::transfer(
+        balances::transfer_unlocked(
             store,
             changes,
             &address,
             &balances::module(payment.collector()),
             payment.denom,
             &payment.amount,
+            &locked,
         )?;
     }
     #[cfg(feature = "wasm")]
@@ -584,12 +586,21 @@ fn admit(
     };
     // SetPubKey writes the first key before IncrementSequence overwrites
     // the same account. Only the gas calculation needs the first encoding.
-    let first_key = (metered.is_some() && !had_key).then(|| wrap_account(&account).encode_to_vec());
+    let first_key = (metered.is_some() && !had_key)
+        .then(|| vesting::wrap(grant.clone(), &account).encode_to_vec());
     account.sequence = account
         .sequence
         .checked_add(1)
         .context("sequence overflow")?;
-    write_account(store, changes, &address, &account, Some(account.number))?;
+    let wrapper = vesting::wrap(grant, &account);
+    store_account(
+        store,
+        changes,
+        &address,
+        account.account_number,
+        &wrapper,
+        Some(account.account_number),
+    )?;
     let tx = Authenticated {
         sender: account.address,
         address,
@@ -604,7 +615,7 @@ fn admit(
                 &tx,
                 super::meter::Ante {
                     fee,
-                    number: account.number,
+                    number: account.account_number,
                     size: bytes.len(),
                     memo_params,
                     first_key,
@@ -614,6 +625,7 @@ fn admit(
         .transpose()?;
     Ok(Admission {
         tx,
+        locked,
         gas,
         #[cfg(feature = "wasm")]
         hooks,

@@ -434,8 +434,7 @@ A continuous, delayed, periodic or permanently locked account receives
 staking refunds through the shared SDK vesting tracker. The refund reduces
 delegated free coins before delegated vesting coins. Each payout rewrites
 the account and its number index. The limit is 128 KiB per encoded vesting
-account. Clawback accounts and signing as a vesting account remain
-unsupported.
+account. Clawback accounts remain unsupported.
 
 Running `go run /path/to/osmosis-rs/scripts/record_bank.go spendable`
 from the Osmosis v33.0.0 checkout reproduces the bank query fixture in
@@ -801,8 +800,7 @@ a new recipient. The SDK selects the v33 start time and the order of
 the bank and account checks. A failed transfer discards all message
 writes, including the account number allocation. Pass `vesting` to
 the same Go recorder to compare 16 cases, including the legacy Amino
-signing payloads. Exact gas for creation and signing as a vesting
-account remain unsupported.
+signing payloads. Replay does not yet calculate exact gas for creation.
 
 The same keeper creates permanent locks and periodic grants. Each
 period retains its original coin list. The account stores the sorted
@@ -824,6 +822,20 @@ and permanently locked accounts. The stored address must match the
 recipient. The schedule, account number and delegation fields stay
 unchanged. Pass `receivers` to the Go recorder for nine cases including
 repeated recipients and a transfer to both new and existing accounts.
+
+An ordinary secp256k1 signer with a standard vesting account can use
+`MsgSend` and single-input `MsgMultiSend`. Replay computes locked coins at
+the block time and checks fees and payments against each successive
+balance. Self-sends must cover the full debit. Key and sequence changes
+preserve the original account type, schedule and delegation records.
+A fee shortfall stops admission. Other messages and smart-account
+authenticators remain unsupported for these signers.
+
+Run `go run /path/to/osmosis-rs/scripts/vesting_sends.go` in the v33.0.0
+checkout to reproduce `crates/osmosis-app/src/replay/send/signed-vesting.json`.
+The fixture contains 32 signed transactions on an isolated Go app.
+It compares bank and account changes, result codes and the gas used by
+the 16 single native sends that reached message execution.
 
 A transfer to a new address creates
 a base account using the same counter and index as an incoming voucher.
@@ -1050,8 +1062,8 @@ root=$PWD
   cmp - crates/osmosis-app/tests/fixtures/legacy-swaps.tsv
 ```
 
-Supported messages include bank sends to new or existing base accounts
-and exact-input and exact-output swaps. Replay accepts up to eight paths, eight
+Supported messages include bank sends to new, existing base and standard
+vesting accounts, and exact-input and exact-output swaps. Replay accepts up to eight paths, eight
 hops per path and sixteen hops total. Each visit counts. Exact-input
 execution can revisit a pool in the same path. Each hop reads the
 reserves left by earlier swaps. Native exact-output execution and

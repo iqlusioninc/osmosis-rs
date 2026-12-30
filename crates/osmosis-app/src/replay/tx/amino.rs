@@ -286,8 +286,8 @@ mod tests {
             if name == "acc" && key == [&[1][..], &address].concat() {
                 let account = Account {
                     address: self.sender.into(),
-                    public_key: None,
-                    number: self.number,
+                    pub_key: None,
+                    account_number: self.number,
                     sequence: self.sequence,
                 };
                 let envelope = Any {

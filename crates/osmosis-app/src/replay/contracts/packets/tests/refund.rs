@@ -152,6 +152,7 @@ fn live_callback_spends_the_refunded_voucher() -> Result<()> {
     send::pay(
         &writes.overlay(&policy.overlay(&state)),
         &contract,
+        &[],
         &send,
         &mut sent,
     )

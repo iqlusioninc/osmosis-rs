@@ -46,7 +46,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
     pub(super) fn pay(&mut self, msg: &send::Send, writes: &mut Changes) -> Result<Vec<u8>> {
         let store = self.changes.overlay(self.store);
         let owner = balances::address(&msg.from)?;
-        send::pay_with_hooks(&store, &owner, msg, writes, |step, staged| {
+        send::pay_with_hooks(&store, &owner, &[], msg, writes, |step, staged| {
             notify(self.vm, self.index, &store, staged, msg, step, None)
         })
     }

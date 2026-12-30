@@ -282,7 +282,7 @@ impl Authority {
             },
             tx_data: TxData {
                 chain_id,
-                account_number: account.number,
+                account_number: account.account_number,
                 sequence: account.sequence,
                 timeout_height: body.timeout(),
                 msgs: [&request.msg],
