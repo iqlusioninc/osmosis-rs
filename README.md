@@ -8,8 +8,9 @@ signed header. It cannot validate proposals, sign transactions, participate
 in P2P consensus or operate as a validator.
 
 `osmosis_state::MODULES` selects the Osmosis SDK fork at `v0.50.14-v30-osmo`,
-upstream ibc-go `v8.8.0` and wasmd `v0.54.12`. State import, transfer
-handling and Wasm address calls use this same release selection. Shared
+upstream ibc-go `v8.8.0`, wasmd `v0.54.12` and the token factory bundled
+with Osmosis `v33.0.0`. State import, transfer handling and Wasm address
+calls use this same release selection. Shared
 [cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs) crates
 supply integer and fixed-point arithmetic, delegation exchange rates, reward
 allocation, denomination rules, store keys, bank index updates, commitment
@@ -1614,14 +1615,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,304,001. The 13,070 transactions and block handlers produced
-679,677 writes across 49,000 consecutive blocks. Each commit matched the
+reached 79,305,001. The 13,403 transactions and block handlers produced
+694,182 writes across 50,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,304,001 all 39 reopened store roots matched proofs from a
+through 79,305,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`6429FAD063217CCD1527A85E6EF776ADDC1BF24C0CE093B9AD999486AEF94B71`.
+`BDBD931FCF2ECE98766E54F17E52F004E0B0F66C9CEBF7F9F2920E20321A772C`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -1688,8 +1689,9 @@ nested dispatch. Replay only reports exact gas when every operation
 up to the result has a known charge. A partial trace leaves the result
 and state checks in force. The pool adapter accounts for native trades in
 the transaction's temporary route and single-step concentrated swaps with
-positive spread. Metering stops at tick crossings. Contract balance queries
-charge the bytes in the bank store. A factory self-burn and its following
+positive spread. Metering stops at tick crossings. Contract bank queries
+charge for stored balances and supply. All-balances queries use the same
+metered cursor as contract storage. A factory self-burn and its following
 payout use the intermediate balances while pricing each submessage.
 
 When the only outer message is a delegation-only batch, it can use

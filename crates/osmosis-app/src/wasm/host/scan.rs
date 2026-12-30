@@ -4,22 +4,26 @@
 
 use super::{Host, charge_storage};
 use anyhow::{Context as _, Result, ensure};
-use cosmos_sdk_gas::{GasConfig, TransactionGas};
+use cosmos_sdk_gas::{GasConfig, MeteredCursor, StoreCharge, TransactionGas};
 use cosmos_sdk_store::wasmd::{self, StorageRange};
 use cosmwasm_std::{Order, Record};
-use osmosis_state::{Changes, Leaf, OrderedStore};
+use osmosis_state::{Changes, OrderedStore};
 
 const MAX_CURSORS: usize = 1024;
 
 pub(super) struct Cursor {
+    source: Snapshot,
+    rows: MeteredCursor<Record>,
+}
+
+struct Snapshot {
     range: StorageRange,
     reverse: bool,
     pending: Changes,
-    current: Option<Leaf>,
 }
 
-impl Cursor {
-    fn prefetch(&mut self, base: &dyn OrderedStore) -> Result<Option<usize>> {
+impl Snapshot {
+    fn prefetch(&mut self, base: &dyn OrderedStore) -> Result<Option<Record>> {
         let start = self.range.start();
         let end = self.range.end().context("unbounded store prefix")?;
         if start >= end {
@@ -35,20 +39,15 @@ impl Cursor {
         self.range
             .advance(&row.key, self.reverse)
             .context("contract iterator escaped its bounds")?;
-        let bytes = row.key.len() + row.value.len();
-        self.current = Some(row);
-        Ok(Some(bytes))
+        Ok(Some((row.key, row.value)))
     }
+}
 
-    // GasKV charges the first row on open and the current row before
-    // advancing. An invalid iterator costs the flat seek only at open.
-    fn seek(&self, meter: &mut Option<TransactionGas>) -> Result<()> {
-        if let Some(gas) = meter {
-            let sizes = self.current.as_ref().map(|r| (r.key.len(), r.value.len()));
-            GasConfig::kv().seek(sizes, |op| charge_storage(gas, op))?;
-        }
-        Ok(())
+fn bill(meter: &mut Option<TransactionGas>, op: StoreCharge) -> Result<()> {
+    if let Some(gas) = meter {
+        charge_storage(gas, op)?;
     }
+    Ok(())
 }
 
 impl Host<'_> {
@@ -89,17 +88,19 @@ impl Host<'_> {
             "too many contract iterators"
         );
         let range = StorageRange::new(&self.prefix, start, end);
-        let mut cursor = Cursor {
+        let mut source = Snapshot {
             pending: self.snapshot(&range)?,
             range,
             reverse: order == Order::Descending,
-            current: None,
         };
-        if let Some(bytes) = cursor.prefetch(self.base)? {
-            self.charge(bytes)?;
+        let first = source.prefetch(self.base)?;
+        if let Some((key, value)) = &first {
+            self.charge(key.len() + value.len())?;
         }
-        cursor.seek(&mut self.storage_meter)?;
-        self.cursors.push(cursor);
+        let rows = MeteredCursor::open(GasConfig::kv(), first, |op| {
+            bill(&mut self.storage_meter, op)
+        })?;
+        self.cursors.push(Cursor { source, rows });
         Ok(u32::try_from(self.cursors.len())?)
     }
 
@@ -109,14 +110,14 @@ impl Host<'_> {
             .cursors
             .get_mut(index)
             .context("unknown contract iterator")?;
-        if cursor.current.is_none() {
-            return Ok(None);
-        }
-        cursor.seek(&mut self.storage_meter)?;
-        let row = cursor.current.take().context("missing current row")?;
-        if let Some(bytes) = cursor.prefetch(self.base)? {
+        let row = cursor.rows.advance(
+            |op| bill(&mut self.storage_meter, op),
+            |_| cursor.source.prefetch(self.base),
+        )?;
+        if let Some((key, value)) = cursor.rows.current() {
+            let bytes = key.len() + value.len();
             self.charge(bytes)?;
         }
-        Ok(Some((row.key[self.prefix.len()..].to_vec(), row.value)))
+        Ok(row.map(|(key, value)| (key[self.prefix.len()..].to_vec(), value)))
     }
 }

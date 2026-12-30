@@ -1,6 +1,7 @@
 //! A bounded view of one contract's storage. All VM requests are handled
 //! on the caller's thread, which owns the borrowed block state.
 
+mod bank_query;
 mod scan;
 mod staking;
 
@@ -10,7 +11,6 @@ use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::cosmos::bank::v1beta1::QuerySupplyOfRequest;
 use cosmos_sdk_gas::{ChargeError, GasConfig, StoreCharge, TransactionGas};
 use cosmos_sdk_store::wasmd;
-use cosmos_sdk_wasmd::bank::{AllBalances, single_coin};
 use cosmwasm_std::{
     BankQuery, Binary, ContractResult, Empty, QueryRequest, SystemResult, WasmQuery,
 };
@@ -47,7 +47,6 @@ fn storage_result(result: Result<(), ChargeError>) -> Result<()> {
     }
 }
 
-type BankRead<'a> = dyn FnMut(&[u8]) -> Result<Option<Vec<u8>>> + 'a;
 type SmartQuery<'a> = dyn FnMut(&dyn OrderedStore, &str, &[u8]) -> Result<Vec<u8>> + 'a;
 
 pub(super) struct Host<'a> {
@@ -148,75 +147,6 @@ impl<'a> Host<'a> {
         Ok(())
     }
 
-    // AllBalances has no pagination. Each row costs a host operation
-    // and its key and value bytes. The final query charge covers the
-    // complete encoded response, including nested calls' shared limit.
-    fn all_balances(&mut self, owner: &str) -> Result<Vec<u8>> {
-        let prefix = bank::prefix(&bank::address(owner)?)?;
-        let end = cosmos_sdk_store::prefix_end(&prefix).context("unbounded bank prefix")?;
-        let mut key = prefix.clone();
-        let budget = self
-            .shared_bytes
-            .as_ref()
-            .map_or(self.remaining_bytes, |shared| {
-                shared.get().min(self.remaining_bytes)
-            });
-        let mut balances = AllBalances::new(budget)?;
-        for _ in 0..self.remaining_calls {
-            let Some(row) = self.base.first_in_range("bank", &key, &end, false)? else {
-                return Ok(balances.finish());
-            };
-            self.charge(row.key.len() + row.value.len())?;
-            ensure!(
-                row.key.starts_with(&prefix) && row.key >= key && row.key < end,
-                "invalid bank iterator"
-            );
-            let denom = &row.key[prefix.len()..];
-            ensure!(!denom.is_empty(), "empty bank denomination");
-            let amount = bank::stored_amount(&row.value)?;
-            balances.push(denom, &amount.to_string())?;
-            key = row.key;
-            key.push(0);
-        }
-        bail!("bank query exceeds host operation budget")
-    }
-
-    fn bank_coin(
-        &mut self,
-        denom: &str,
-        vm_limit: u64,
-        lookup: impl FnOnce(&mut BankRead<'_>) -> Result<crate::fees::Int>,
-    ) -> Result<Vec<u8>> {
-        let mut read = |key: &[u8]| self.base.get("bank", key);
-        let value = if let Some(parent) = &mut self.storage_meter {
-            cosmos_sdk_wasmd::runtime::subquery(
-                parent,
-                vm_limit,
-                |_, limit| {
-                    // The VM allowance is a local safeguard. Only the
-                    // parent tracks the SDK transaction's lower bound.
-                    let mut child = TransactionGas::new(limit);
-                    let result = lookup(&mut |key| {
-                        GasConfig::kv().read(
-                            key.len(),
-                            || read(key),
-                            |op| {
-                                child
-                                    .consume_store(op)
-                                    .map_err(|_| anyhow::anyhow!("local VM query budget exhausted"))
-                            },
-                        )
-                    });
-                    (result, child.consumed())
-                },
-                |gas, amount, label| storage_result(gas.consume(amount, label)),
-            )??
-        } else {
-            lookup(&mut read)?
-        };
-        Ok(single_coin(denom.as_bytes(), &value.to_string()))
-    }
-
     #[cfg(test)]
     pub(super) fn query(&mut self, request: &[u8]) -> Result<SystemResult<ContractResult<Binary>>> {
         self.query_with_limit(request, u64::MAX)
@@ -235,7 +165,11 @@ impl<'a> Host<'a> {
         // Keep the lower bound for unpriced queries. Later metered
         // queries must never restore a partial total.
         self.unmetered_query |= match &query {
-            QueryRequest::Bank(BankQuery::Balance { .. }) => false,
+            QueryRequest::Bank(
+                BankQuery::Balance { .. }
+                | BankQuery::Supply { .. }
+                | BankQuery::AllBalances { .. },
+            ) => false,
             QueryRequest::Stargate { path, .. } => path != SUPPLY_OF,
             _ => true,
         };
@@ -257,8 +191,7 @@ impl<'a> Host<'a> {
                 })?
             }
             QueryRequest::Bank(BankQuery::Supply { denom }) => {
-                let value = bank::supply(self.base, &denom)?;
-                single_coin(denom.as_bytes(), &value.to_string())
+                self.bank_coin(&denom, vm_limit, |read| bank::native_supply(&denom, read))?
             }
             QueryRequest::Stargate { path, data }
                 if path == "/osmosis.poolmanager.v1beta1.Query/TotalPoolLiquidity"
@@ -317,7 +250,7 @@ impl<'a> Host<'a> {
                 self.all_delegations(&delegator)?
             }
             QueryRequest::Bank(BankQuery::AllBalances { address: owner }) => {
-                self.all_balances(&owner)?
+                self.all_balances(&owner, vm_limit)?
             }
             _ => bail!(
                 "unsupported contract query {}",
@@ -349,6 +282,107 @@ mod tests {
                 right: None,
             })
         }
+    }
+
+    #[test]
+    fn native_supply_charges_only_the_total_in_the_current_overlay() -> Result<()> {
+        let query = br#"{"bank":{"supply":{"denom":"utest"}}}"#;
+        for (raw, total, gas) in [(None, "0", 1018), (Some("103"), "103", 1027)] {
+            let mut pending = Changes::default();
+            pending.set("bank", b"\x58utest".to_vec(), b"-3".to_vec());
+            if let Some(value) = raw {
+                pending.set("bank", b"\x00utest".to_vec(), value.as_bytes().to_vec());
+            }
+            let state = pending.overlay(&EmptyBank);
+            let mut host = Host::new(&state, &[5; 32], true);
+            host.storage_meter = Some(TransactionGas::new(gas));
+            let SystemResult::Ok(ContractResult::Ok(reply)) = host.query(query)? else {
+                bail!("expected native supply")
+            };
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&reply)?["amount"]["amount"],
+                total
+            );
+            assert_eq!(
+                host.storage_meter.as_ref().context("meter")?.consumed(),
+                gas
+            );
+            assert!(!host.unmetered_query);
+            assert!(host.query(query).is_err_and(|e| e.is::<TransferOutOfGas>()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn all_balances_charges_for_a_legacy_first_row_and_a_final_advance() -> Result<()> {
+        use bech32::{ToBase32 as _, Variant};
+        // Compare the two address sizes with the native Go bank keeper.
+        for (size, gas) in [(20, 519), (32, 663)] {
+            let owner = vec![7; size];
+            let address = bech32::encode("osmo", owner.to_base32(), Variant::Bech32)?;
+            let request = serde_json::to_vec(
+                &serde_json::json!({"bank":{"all_balances":{"address":address}}}),
+            )?;
+            let mut rows = Changes::default();
+            let prefix = bank::prefix(&owner)?;
+            for (denom, value) in [
+                (&b"utest"[..], &b"7"[..]),
+                (b"uabc", b"\x0a\x04uabc\x12\x0241"),
+                (b"uzzzz", b"100000"),
+            ] {
+                rows.set("bank", [prefix.as_slice(), denom].concat(), value.to_vec());
+            }
+            let state = rows.overlay(&EmptyBank);
+            let mut host = Host::new(&state, &[5; 32], true);
+            host.storage_meter = Some(TransactionGas::new(gas));
+            let SystemResult::Ok(ContractResult::Ok(reply)) = host.query(&request)? else {
+                bail!("missing balances")
+            };
+            let result: serde_json::Value = serde_json::from_slice(&reply)?;
+            assert_eq!(result["amount"][0]["amount"], "41");
+            assert_eq!(
+                host.storage_meter.as_ref().context("meter")?.consumed(),
+                gas
+            );
+            assert!(!host.unmetered_query);
+
+            host.storage_meter = Some(TransactionGas::new(gas - 1));
+            assert!(
+                host.query(&request)
+                    .is_err_and(|e| e.is::<TransferOutOfGas>())
+            );
+            assert_eq!(
+                host.storage_meter.as_ref().context("meter")?.consumed(),
+                gas
+            );
+
+            let mut empty = Host::new(&EmptyBank, &[5; 32], true);
+            empty.storage_meter = Some(TransactionGas::new(30));
+            empty.query(&request)?;
+            assert_eq!(
+                empty.storage_meter.as_ref().context("meter")?.consumed(),
+                30
+            );
+            assert!(!empty.unmetered_query);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn all_balances_local_gas_failure_keeps_the_parent_meter() -> Result<()> {
+        let state = Changes::default();
+        let store = state.overlay(&EmptyBank);
+        let mut host = Host::new(&store, &[4; 32], true);
+        host.storage_meter = Some(TransactionGas::new(100));
+        let request=br#"{"bank":{"all_balances":{"address":"osmo1terperqs85x46axyye3k533894m8ute577tnju"}}}"#;
+        let err = host
+            .query_with_limit(request, 29 * cosmos_sdk_wasmd::GAS_MULTIPLIER)
+            .err()
+            .context("child gas")?;
+        assert!(!err.is::<TransferOutOfGas>());
+        assert!(err.to_string().contains("local VM query budget"));
+        assert_eq!(host.storage_meter.as_ref().context("meter")?.consumed(), 30);
+        Ok(())
     }
 
     #[test]

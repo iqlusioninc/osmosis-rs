@@ -50,11 +50,13 @@ pub(crate) fn balance_of(
     denom: &str,
     read: impl FnOnce(&[u8]) -> Result<Option<Vec<u8>>>,
 ) -> Result<Int> {
-    let key = key(owner, denom)?;
-    match read(&key)? {
-        Some(raw) => stored_amount(&raw),
-        None => Ok(Int::zero()),
-    }
+    validate_denom(denom)?;
+    cosmos_sdk_coins::bank::get_balance(
+        &length_prefixed(owner)?,
+        denom.as_bytes(),
+        read,
+        stored_amount,
+    )
 }
 
 /// Total and spendable amounts in the same denomination at the same height.
@@ -107,19 +109,18 @@ fn locked_balance(store: &(impl Store + ?Sized), owner: &[u8], denom: &str) -> R
     Ok(Int::zero())
 }
 
-fn supply_key(denom: &str) -> Result<Vec<u8>> {
+pub(crate) fn native_supply(
+    denom: &str,
+    read: impl FnOnce(&[u8]) -> Result<Option<Vec<u8>>>,
+) -> Result<Int> {
     validate_denom(denom)?;
-    Ok(layout::denom_key(layout::SUPPLY, denom.as_bytes()))
+    cosmos_sdk_coins::bank::get_supply(denom.as_bytes(), read, amount)
 }
 
 /// Total bank supply for a base denomination. An absent supply key
 /// represents zero, including after the last voucher is burned.
 pub fn supply(store: &(impl Store + ?Sized), denom: &str) -> Result<Int> {
-    let key = supply_key(denom)?;
-    match store.get("bank", &key)? {
-        Some(raw) => amount(&raw),
-        None => Ok(Int::zero()),
-    }
+    native_supply(denom, |key| store.get("bank", key))
 }
 
 /// Stargate follows the release's bank query. Mint, burn and native
@@ -446,7 +447,7 @@ mod tests {
     fn last_burn_removes_supply_and_checks_funds_before_writing() -> Result<()> {
         let owner = module("transfer");
         let balance = key(&owner, "ucoin")?;
-        let supply = supply_key("ucoin")?;
+        let supply = layout::denom_key(layout::SUPPLY, b"ucoin");
         let mut changes = Changes::default();
         changes.set("bank", balance.clone(), b"5".to_vec());
         changes.set("bank", supply.clone(), b"4".to_vec());
