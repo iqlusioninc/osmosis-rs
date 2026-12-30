@@ -801,7 +801,14 @@ existing accounts. Pass `schedules` to the Go recorder for 30 cases
 covering those checks, time boundaries and rollback. All three grant
 messages use the shared SDK coin validation order.
 
-`MsgMultiSend` accepts one uosmo input. A transfer to a new address creates
+`MsgMultiSend` accepts one input with multiple denominations. Each
+output can have its own sorted coin list. Replay checks the totals of
+every denomination, send flags and blocked addresses before the debit.
+A configured tokenfactory hook still stops replay. Pass `multidenom` to
+the Go recorder for 16 comparisons of Amino JSON, result codes and
+account and bank changes, including repeated recipients and self-sends.
+
+A transfer to a new address creates
 a base account using the same counter and index as an incoming voucher.
 Repeated outputs reuse the account. A proven absent collections counter
 starts at zero on Osmosis. Missing proofs, malformed records, counter
@@ -1536,14 +1543,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,300,001. The 11,869 transactions and block handlers produced
-627,190 writes across 45,000 consecutive blocks. Each commit matched the
+reached 79,301,001. The 12,006 transactions and block handlers produced
+636,683 writes across 46,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,300,001 all 39 reopened store roots matched proofs from a
+through 79,301,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`C4FC70BEDC628C4CD84A06F82BCF0162DAD2293F5E6196C89A6C131FA2A4993F`.
+`3268696F7A74B9FC49FCC7E02C36FCE9DFCC7DF78183D3B5657DD873E3C034BD`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

@@ -8,7 +8,7 @@ mod recipients;
 #[cfg(test)]
 mod reference;
 
-pub(super) use recipients::{BlockedRecipient, blocked, module_recipient};
+pub(super) use recipients::{blocked, module_recipient};
 
 use anyhow::{Result, ensure};
 use celestia_proto::cosmos::bank::v1beta1::Params;
@@ -21,14 +21,46 @@ use super::{Coin, amount, balances, decode, read, tx};
 
 pub(super) const MSG_SEND: &str = "/cosmos.bank.v1beta1.MsgSend";
 
+#[cfg(test)]
 const DENOM: &str = "uosmo";
+
+#[derive(Debug)]
+enum Rejection {
+    Blocked,
+    SendDisabled,
+    InvalidCoins,
+}
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Blocked => "module account does not accept bank transfers",
+            Self::SendDisabled => "bank sends disabled",
+            Self::InvalidCoins => "invalid coins",
+        })
+    }
+}
+
+impl std::error::Error for Rejection {}
+
+// Recognize keeper rejections by type. A missing proof, unsupported
+// contract hook or signer mismatch must still stop replay.
+pub(super) fn rejection_code(error: &anyhow::Error) -> Option<u32> {
+    if let Some(bank) = error.downcast_ref::<cosmos_sdk_coins::bank::MultiSendError>() {
+        return bank.code();
+    }
+    if error.is::<balances::InsufficientBalance>() {
+        return Some(5);
+    }
+    match error.downcast_ref::<Rejection>()? {
+        Rejection::Blocked => Some(4),
+        Rejection::SendDisabled => Some(5),
+        Rejection::InvalidCoins => Some(10),
+    }
+}
 
 // Use the same bank policy for both send messages. A present false
 // BoolValue has an empty encoding and must override a true default.
-fn enabled(store: &impl Store) -> Result<bool> {
-    enabled_for(store, [DENOM])
-}
-
 pub(super) fn enabled_for<'a>(
     mut store: &impl Store,
     denoms: impl IntoIterator<Item = &'a str>,
@@ -52,10 +84,6 @@ pub(super) fn enabled_for<'a>(
         },
     )?;
     Ok(disabled.is_none())
-}
-
-fn check_hook(store: &impl Store) -> Result<()> {
-    check_hook_for(store, DENOM)
 }
 
 pub(super) fn check_hook_for(store: &impl Store, denom: &str) -> Result<()> {
@@ -143,9 +171,9 @@ pub(super) fn pay_with_hooks(
     let payment = msg.payment()?;
     ensure!(
         enabled_for(store, payment.iter().map(|(denom, _)| *denom))?,
-        "bank sends disabled"
+        Rejection::SendDisabled
     );
-    ensure!(!blocked(&recipient), BlockedRecipient);
+    ensure!(!blocked(&recipient), Rejection::Blocked);
     // The account check follows both balance writes. Publish the
     // payment only after every step succeeds, including self-sends.
     let mut writes = Changes::default();

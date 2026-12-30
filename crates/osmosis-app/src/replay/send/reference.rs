@@ -48,7 +48,11 @@ fn compare(raw: &str, n: usize) -> Result<()> {
             value: hex::decode(&case.request)?,
         };
         if let Some(amino) = case.amino {
-            assert_eq!(tx::grant::legacy(&message)?, amino, "{}", case.name);
+            let actual = match message.type_url.as_str() {
+                super::multi::MULTI_SEND => super::multi::legacy(&message.value)?,
+                _ => tx::grant::legacy(&message)?,
+            };
+            assert_eq!(actual, amino, "{}", case.name);
         }
         let signer = tx::Authenticated {
             sender: fixture.sender.clone(),
@@ -90,4 +94,9 @@ fn grants_match_the_v33_vesting_keeper() -> Result<()> {
 #[test]
 fn schedules_match_the_v33_vesting_keeper() -> Result<()> {
     compare(include_str!("schedules.json"), 30)
+}
+
+#[test]
+fn multi_denom_matches_the_v33_bank_keeper() -> Result<()> {
+    compare(include_str!("multidenom.json"), 16)
 }

@@ -850,13 +850,10 @@ fn run_messages_after_epoch(
                     // account and hook behavior must still stop replay.
                     match outcome {
                         Ok(value) => value,
-                        Err(error) if error.is::<send::BlockedRecipient>() => {
-                            return Ok(Delivery::failed(tx, 4));
-                        }
-                        Err(error) if error.is::<balances::InsufficientBalance>() => {
-                            return Ok(Delivery::failed(tx, 5));
-                        }
-                        Err(error) => return Err(error),
+                        Err(error) => match send::rejection_code(&error) {
+                            Some(code) => return Ok(Delivery::failed(tx, code)),
+                            None => return Err(error),
+                        },
                     }
                 }
                 swaps::EXACT_IN
