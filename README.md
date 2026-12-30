@@ -880,14 +880,24 @@ Replay supports `MsgLockTokens` when the owner adds a single denomination
 to an existing non-unlocking period lock. It verifies the owner and duration
 index, transfers funds into escrow, and updates the selected path in each
 accumulation tree. The v33 keeper also updates the empty-denomination,
-zero-duration entry when the synthetic lock lookup is empty. Creating new
-locks, inserting duration leaves, synthetic locks and superfluid delegations
-remain outside this path.
+zero-duration entry when the synthetic lock lookup is empty. Creating
+new locks with this message, inserting duration leaves, synthetic locks
+and superfluid delegations remain outside this path.
 
 The signed transaction at height 79,270,278 checks the legacy Amino
 signature, returned lock ID, both bank balances and all five lockup writes.
 Record the fixture with
 `python3 scripts/record_period_lock.py HTTPS_RPC_URL`.
+
+`MsgBeginUnlocking` starts the timer on a period lock. A partial request
+leaves the balance under its original ID and assigns a new ID to the
+unlocking amount. The keeper moves duration indexes and adds timestamp
+indexes, leaving the escrow and accumulation tree unchanged. The signed
+transaction at 79,297,075 checks the receipt and the old and new index
+proofs. Regenerate it with `scripts/record_begin_unlock.py`. Run
+`go run /path/to/osmosis-rs/scripts/record_begin_unlock.go` in the v33
+checkout for the whole-lock, partial, multi-denomination and rejected
+cases. Automatic payouts at maturity are outside this handler.
 
 Osmosis pays validator rewards every 50 blocks. The shared
 `cosmos-sdk-coins` crate handles power shares, commissions and changes
@@ -1484,14 +1494,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,296,001. The 10,755 transactions and block handlers produced
-575,170 writes across 41,000 consecutive blocks. Each commit matched the
+reached 79,297,001. The 11,033 transactions and block handlers produced
+588,527 writes across 42,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,296,001 all 39 reopened store roots matched proofs from a
+through 79,297,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`4B7978078AD9EEEB71A8158B99D6F954364B2D36FEBC92E5D44C00A560CDE84F`.
+`8EDED1B02F224A5B5192438FE2DA5E3FAC3EA776D43DD2FA1F566C1BE604F51F`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

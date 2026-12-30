@@ -680,6 +680,18 @@ fn run_messages_after_epoch(
                     &mut writes,
                 )?,
                 lockup::LOCK => lockup::apply(&parent, tx, &message.value, &mut writes)?,
+                lockup::unlock::BEGIN => match lockup::unlock::begin(
+                    &parent,
+                    header.time,
+                    tx,
+                    &message.value,
+                    &mut writes,
+                )? {
+                    lockup::unlock::Outcome::Started(bytes) => bytes,
+                    lockup::unlock::Outcome::Rejected(code) => {
+                        return Ok(Delivery::failed(tx, code));
+                    }
+                },
                 gamm::JOIN | gamm::EXIT | gamm::EXIT_SWAP | gamm::JOIN_EXACT_IN => {
                     gamm::apply(&parent, tx, message, &mut writes, &mut touched)?
                 }
