@@ -819,6 +819,12 @@ A configured tokenfactory hook still stops replay. Pass `multidenom` to
 the Go recorder for 16 comparisons of Amino JSON, result codes and
 account and bank changes, including repeated recipients and self-sends.
 
+Both bank messages can credit existing continuous, delayed, periodic
+and permanently locked accounts. The stored address must match the
+recipient. The schedule, account number and delegation fields stay
+unchanged. Pass `receivers` to the Go recorder for nine cases including
+repeated recipients and a transfer to both new and existing accounts.
+
 A transfer to a new address creates
 a base account using the same counter and index as an incoming voucher.
 Repeated outputs reuse the account. A proven absent collections counter
