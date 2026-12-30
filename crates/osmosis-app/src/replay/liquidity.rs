@@ -18,7 +18,7 @@ use super::{decode, read, swaps};
 use crate::concentrated::{Quote, tick_key};
 use crate::fees::{self, Int, LegacyDec};
 use crate::pools::Concentrated;
-use incentives::UPTIMES;
+pub(super) use incentives::UPTIMES;
 
 const STORE: &str = "concentratedliquidity";
 const MAX_DENOMS: usize = 128;
@@ -124,6 +124,10 @@ impl Growth {
 
 type Uptimes = [Vec<DecCoin>; UPTIMES];
 
+pub(super) fn uptime_key(pool: u64, index: usize) -> Vec<u8> {
+    format!("accum||acc||\x0c/{pool}/{index}").into_bytes()
+}
+
 fn advance_uptimes(
     store: &impl OrderedStore,
     changes: &mut Changes,
@@ -144,7 +148,7 @@ fn advance_uptimes(
 
     let mut current = Uptimes::default();
     for (i, value) in current.iter_mut().enumerate() {
-        let key = format!("accum||acc||\x0c/{}/{i}", pool.id).into_bytes();
+        let key = uptime_key(pool.id, i);
         let mut record: Accumulator = decode(&read(store, STORE, &key)?)?;
         *value = coins::add(&parse(&record.value)?, &emitted[i])?;
         // AddToAccumulator writes even when no incentives were emitted.

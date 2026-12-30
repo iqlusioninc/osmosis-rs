@@ -11,7 +11,7 @@ use super::{
     time,
 };
 
-pub(super) const UPTIMES: usize = 6;
+pub(in crate::replay) const UPTIMES: usize = 6;
 const MAX_RECORDS: usize = 64;
 
 const SECOND: i64 = 1_000_000_000;

@@ -1,6 +1,6 @@
-//! Charge a single concentrated swap step in v33 keeper order.
-//! A tick crossing also updates uptime records. Stop before those steps
-//! until all of their reads and writes can be priced.
+//! Charge exact-input concentrated swaps in v33 keeper order.
+
+mod ticks;
 
 use super::{Input, KV, Meter, TransientRoute, balances, pools, read};
 use crate::concentrated::Quote;
@@ -10,11 +10,6 @@ use osmosis_state::{Changes, Store};
 const CL: &str = "concentratedliquidity";
 
 impl Meter {
-    pub(super) fn tick_seek(&mut self, value_bytes: usize) -> Result<()> {
-        // The iterator sees the entire key including the pool prefix.
-        KV.seek(Some((18, value_bytes)), |cost| self.charge(cost))
-    }
-
     pub(in crate::replay) fn concentrated_step(
         &mut self,
         store: &impl Store,
@@ -38,10 +33,7 @@ impl Meter {
         quote: &Quote,
         route: &mut TransientRoute,
     ) -> Result<bool> {
-        let [step] = quote.charges.as_slice() else {
-            return Ok(false);
-        };
-        if step.crossed.is_some() || quote.spread.is_zero() {
+        if quote.spread.is_zero() {
             return Ok(false);
         }
         let id = input.hop.pool_id;
@@ -51,18 +43,20 @@ impl Meter {
             return Ok(false);
         }
         let key = pools::concentrated_key(id);
-        self.read(store, CL, &key)?;
+        let original = self.read(store, CL, &key)?;
         let rewards = format!("accum||acc||\x0b/{id}");
         self.read(store, CL, rewards.as_bytes())?;
         self.read(store, CL, &[0x16])?;
-        self.tick_seek(step.tick_bytes)?;
+        let pool = pools::concentrated(store, id)?;
+        let interim = self.concentrated_ticks(store, delta, &pool, &quote.charges)?;
         let after = delta.overlay(store);
         self.set(rewards.as_bytes(), &read(&after, CL, rewards.as_bytes())?)?;
         self.0
             .consume(10_000, "cl pool swap computation")
             .map_err(|e| anyhow::anyhow!("concentrated swap gas: {e:?}"))?;
-        self.read(store, CL, &key)?;
-        let pool = pools::concentrated(store, id)?;
+        // updatePoolForSwap reloads the last pool written by the keeper.
+        // A changed timestamp can alter the serialized length.
+        self.cached(&key, interim.as_deref().unwrap_or(&original))?;
         let address = balances::address(&pool.address)?;
         let rewards = balances::address(&pool.spread_rewards_address)?;
         // The two input sends see different balances. Reconstruct the
