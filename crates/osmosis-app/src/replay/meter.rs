@@ -100,6 +100,11 @@ pub(super) fn covers(
 pub(super) struct Meter(TransactionGas);
 
 impl Meter {
+    #[cfg(all(test, feature = "wasm"))]
+    pub(in crate::replay) fn test_consumed(&self) -> u64 {
+        self.0.consumed()
+    }
+
     pub(super) fn new(limit: u64) -> Self {
         Self(TransactionGas::new(limit))
     }

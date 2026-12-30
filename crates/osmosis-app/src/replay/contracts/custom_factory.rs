@@ -1,11 +1,20 @@
 //! Osmosis v33's custom token factory messenger.
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail};
 use cosmos_sdk_json::decode::{Kind, ascii_field_index, parse};
 use cosmos_sdk_math::Int;
+use cosmos_sdk_types::address::bech32::{Codec, Error as AddressError};
 use osmosis_state::OrderedStore;
 
-use crate::replay::registration::Create;
+use super::factory::Rejected;
+use crate::replay::{
+    Coin,
+    registration::{
+        Create,
+        authority::Update,
+        supply::{Action, SupplyChange},
+    },
+};
 
 const BINDINGS: [(&str, &[&str]); 4] = [
     ("create_denom", &["subdenom"]),
@@ -22,9 +31,13 @@ struct Fields {
 }
 
 fn binding(raw: &[u8]) -> Result<(usize, Fields)> {
-    let value = parse(raw).map_err(anyhow::Error::msg)?;
-    let Kind::Object(members) = &value.kind else {
-        bail!("expected an Osmosis custom message object");
+    let value = parse(raw)
+        .map_err(anyhow::Error::msg)
+        .context(Rejected::custom(1))?;
+    let members = match &value.kind {
+        Kind::Object(members) => members,
+        Kind::Null => bail!("unsupported custom contract message"),
+        _ => return Err(Rejected::custom(1)).context("expected an Osmosis custom message object"),
     };
     let mut branches: [Option<Fields>; 4] = Default::default();
     for (name, value) in members {
@@ -37,18 +50,28 @@ fn binding(raw: &[u8]) -> Result<(usize, Fields)> {
                 continue;
             }
             Kind::Object(fields) => fields,
-            _ => bail!("expected a custom token factory message object"),
+            _ => {
+                return Err(Rejected::custom(1))
+                    .context("expected a custom token factory message object");
+            }
         };
         // Decoding a second non-null object merges into the Go pointer.
         let branch = branches[index].get_or_insert_with(Fields::default);
         for (key, value) in fields {
             match ascii_field_index(key, BINDINGS[index].1.iter().copied()) {
-                Some(2) => branch.amount = Some(Int::from_json(&raw[value.span.clone()])?),
+                Some(2) => {
+                    branch.amount = Some(
+                        Int::from_json(&raw[value.span.clone()]).context(Rejected::custom(1))?,
+                    );
+                }
                 Some(field) => match &value.kind {
                     Kind::Null => {}
                     Kind::String(text) if field == 0 => branch.denom.clone_from(text),
                     Kind::String(text) => branch.address.clone_from(text),
-                    _ => bail!("expected a string in a custom token factory message"),
+                    _ => {
+                        return Err(Rejected::custom(1))
+                            .context("expected a string in a custom token factory message");
+                    }
                 },
                 None => {}
             }
@@ -63,19 +86,100 @@ fn binding(raw: &[u8]) -> Result<(usize, Fields)> {
         .ok_or_else(|| anyhow::anyhow!("unsupported custom contract message"))
 }
 
+fn account(text: &str) -> Result<Vec<u8>> {
+    let address = Codec::Sdk("osmo")
+        .decode(text.as_bytes())
+        .map_err(|error| {
+            let code = match error {
+                AddressError::Empty | AddressError::TooLong(_) => 9,
+                AddressError::Undefined(_) | AddressError::Logic(_) => 1,
+            };
+            anyhow::Error::new(error).context(Rejected::custom(code))
+        })?;
+    if !matches!(address.len(), 20 | 32) {
+        return Err(Rejected::custom(9)).context("invalid Osmosis address length");
+    }
+    Ok(address)
+}
+
 impl<S: OrderedStore> super::Dispatch<'_, '_, S> {
     pub(super) fn factory_custom(&mut self, contract: &str, raw: &[u8]) -> Result<()> {
         let (branch, fields) = binding(raw)?;
-        ensure!(
-            branch == 0,
-            "unsupported custom contract message {}",
-            BINDINGS[branch].0
-        );
-        let message = Create::new(contract, fields.denom);
-        message.validate()?;
         // The custom messenger calls the keeper directly. The contract
         // supplies the sender and no SDK response is returned.
-        self.create_denom(&message)?;
+        match branch {
+            0 => {
+                let message = Create::new(contract, fields.denom);
+                message.validate().context(Rejected::custom(4))?;
+                self.create_denom(&message)?;
+                Ok(())
+            }
+            1 => self.custom_supply(contract, fields, Action::Mint),
+            2 => self.custom_admin(contract, fields),
+            3 => self.custom_supply(contract, fields, Action::Burn),
+            _ => bail!("unsupported custom contract message"),
+        }
+    }
+
+    fn custom_admin(&mut self, contract: &str, fields: Fields) -> Result<()> {
+        // The binding re-encodes the supplied address before building MsgChangeAdmin.
+        let new_admin = Codec::Sdk("osmo").encode(&account(&fields.address)?)?;
+        crate::fees::validate_denom(&fields.denom).context(Rejected::custom(1))?;
+        let message = Update::change(contract, fields.denom, new_admin);
+        message.validate().context(Rejected::custom(4))?;
+        self.apply_factory(
+            "custom admin change",
+            |state, changes, meter| message.run(state, changes, meter),
+            |events, _, _| events.factory_authority(&message),
+        )?;
+        Ok(())
+    }
+
+    fn custom_supply(&mut self, contract: &str, fields: Fields, action: Action) -> Result<()> {
+        // BurnFromAddress is ignored by PerformBurn. PerformMint decodes
+        // the final recipient before validating its self-mint.
+        let mint_recipient = if action == Action::Mint {
+            Some(account(&fields.address)?)
+        } else {
+            None
+        };
+        let value = fields
+            .amount
+            .filter(Int::is_positive)
+            .context(Rejected::custom(10))?;
+        crate::fees::validate_denom(&fields.denom).context(Rejected::custom(10))?;
+        let message = SupplyChange {
+            sender: contract.to_owned(),
+            amount: Coin {
+                denom: fields.denom,
+                amount: value.marshal(),
+            },
+            account: String::new(),
+        };
+        let header = self.header;
+        self.apply_factory(
+            "custom supply change",
+            |state, changes, meter| {
+                message.run(
+                    state,
+                    header,
+                    action,
+                    mint_recipient.as_deref(),
+                    changes,
+                    meter,
+                )
+            },
+            |events, _, _| {
+                let coin = format!("{value}{}", message.amount.denom);
+                if let Some(recipient) = mint_recipient.as_deref() {
+                    let recipient = Codec::Sdk("osmo").encode(recipient)?;
+                    events.mint(contract, &coin)?;
+                    events.transfer(contract, &recipient, &coin)
+                } else {
+                    events.factory_burn(contract, &coin)
+                }
+            },
+        )?;
         Ok(())
     }
 }
@@ -83,7 +187,6 @@ impl<S: OrderedStore> super::Dispatch<'_, '_, S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anyhow::Context as _;
 
     #[test]
     fn custom_json_merges_pointer_fields_and_null_clears_the_pointer() -> Result<()> {

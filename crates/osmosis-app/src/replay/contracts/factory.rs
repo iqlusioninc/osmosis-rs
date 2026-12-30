@@ -262,6 +262,15 @@ pub(super) struct Rejected {
     pub(super) code: u32,
 }
 
+impl Rejected {
+    pub(super) const fn custom(code: u32) -> Self {
+        Self {
+            operation: "custom factory message",
+            code,
+        }
+    }
+}
+
 impl std::fmt::Display for Rejected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} rejected with code {}", self.operation, self.code)

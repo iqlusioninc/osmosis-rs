@@ -90,6 +90,15 @@ pub(in crate::replay) enum Update {
 }
 
 impl Update {
+    #[cfg(feature = "wasm")]
+    pub(in crate::replay) fn change(sender: &str, denom: String, new_admin: String) -> Self {
+        Self::Change(Change {
+            sender: sender.to_owned(),
+            denom,
+            new_admin,
+        })
+    }
+
     pub(in crate::replay) fn decode(url: &str, bytes: &[u8]) -> Result<Self> {
         match url {
             CHANGE => Ok(Self::Change(decode(bytes)?)),
