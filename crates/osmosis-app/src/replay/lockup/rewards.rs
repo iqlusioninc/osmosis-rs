@@ -56,10 +56,7 @@ pub(in crate::replay) fn eligible(
                 lock.id > 0 && lock.id.to_be_bytes() == suffix[9..],
                 "wrong lock ID"
             );
-            let coin = lock
-                .coins
-                .iter()
-                .find(|c| c.denom == denom)
+            let coin = cosmos_sdk_types::coins::find(&lock.coins, denom, |c| &c.denom)
                 .context("missing locked denomination")?;
             let value = amount(&coin.amount)?;
             ensure!(value.is_positive(), "invalid incentive lock balance");

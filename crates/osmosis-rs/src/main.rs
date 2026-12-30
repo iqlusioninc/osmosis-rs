@@ -83,6 +83,9 @@ enum Command {
         /// Base denomination, for example uosmo.
         #[arg(long)]
         denom: String,
+        /// Include the amount available after vesting restrictions.
+        #[arg(long)]
+        spendable: bool,
     },
     /// Total bank supply of a base denomination at the verified height.
     Supply {
@@ -385,8 +388,18 @@ fn query(state: &impl View, command: Command, mut result: Value) -> Result<()> {
             }
             result["stores"] = stores;
         }
-        Command::Balance { address, denom } => {
-            let amount = bank::balance(state, &address, &denom)?;
+        Command::Balance {
+            address,
+            denom,
+            spendable,
+        } => {
+            let amount = if spendable {
+                let funds = bank::spendable_balance(state, &address, &denom)?;
+                result["spendable"] = json!({"denom":denom, "amount":funds.spendable.to_string()});
+                funds.total
+            } else {
+                bank::balance(state, &address, &denom)?
+            };
             result["address"] = json!(address);
             result["balance"] = json!({"denom":denom, "amount":amount.to_string()});
         }
@@ -487,6 +500,28 @@ fn estimate(id: u64, token_in: &str, token_out: &str, quote: &pools::Estimate) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spendable_is_an_opt_in_for_local_and_verified_balances() -> Result<()> {
+        let address = "osmo1ykzdxdwpudgy4lew7mpae9cfayk4m9lrzz3kqc";
+        for args in [
+            vec!["osmo", "--state", "db"],
+            vec!["osmo", "--trust-height", "1", "--trust-hash", "test"],
+        ] {
+            for enabled in [false, true] {
+                let mut cmd = args.clone();
+                cmd.extend(["balance", "--address", address, "--denom", "uosmo"]);
+                if enabled {
+                    cmd.push("--spendable");
+                }
+                let Command::Balance { spendable, .. } = Cli::try_parse_from(cmd)?.command else {
+                    anyhow::bail!("expected balance query");
+                };
+                assert_eq!(spendable, enabled);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn hop_parser_keeps_the_full_denom() -> Result<()> {

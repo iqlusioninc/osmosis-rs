@@ -890,10 +890,7 @@ pub(super) fn osmo_volume(store: &impl Store, id: u64) -> Result<Int> {
         return Ok(Int::zero());
     };
     let volume: Volume = decode(&raw)?;
-    volume
-        .coins
-        .iter()
-        .find(|coin| coin.denom == "uosmo")
+    cosmos_sdk_types::coins::find(&volume.coins, "uosmo", |coin| &coin.denom)
         .map(|coin| amount(&coin.amount))
         .transpose()
         .map(|n| n.unwrap_or_else(Int::zero))

@@ -124,6 +124,12 @@ steps including the checkpoint, down from eleven.
 - `supply` reads the total bank supply of one denomination.
 - `balance` returns a decimal string in base units for an account or
   contract. The RPC path requires a proof even for a missing balance.
+  Add `--spendable` to include a `spendable` coin alongside `balance`.
+  This reads the account record at the same height. For continuous,
+  delayed, periodic and permanent vesting it uses the committed
+  `downtimedetector/last_block_timestamp` and subtracts the remaining
+  locked amount after delegated vesting. Missing time data, an unknown
+  account type or an invalid proof stops the query.
 - `pool` returns the number of allocated IDs and selected fields from Balancer,
   Stableswap, or concentrated liquidity pools. Weights reflect stored state
   before any time adjustment. CosmWasm pools expose only their route and ID.
@@ -430,6 +436,11 @@ delegated free coins before delegated vesting coins. Each payout rewrites
 the account and its number index. The limit is 128 KiB per encoded vesting
 account. Clawback accounts and signing as a vesting account remain
 unsupported.
+
+Running `go run /path/to/osmosis-rs/scripts/record_bank.go spendable`
+from the Osmosis v33.0.0 checkout reproduces the bank query fixture in
+`crates/osmosis-app/src/bank/spendable.json`. It covers seven account
+cases, four denominations and nine block times.
 
 To compare all 20 account encodings with Osmosis v33.0.0, run
 
