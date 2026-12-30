@@ -37,6 +37,81 @@ fn key() -> Result<Vec<u8>> {
     ))
 }
 
+// The first transaction is a delegated swap. Authenticate the signed
+// request and check the exact point at which the keeper returns code 5.
+#[test]
+fn recorded_pool_payment_rejects_only_the_authorized_swap() -> Result<()> {
+    use crate::fees::{self, Int};
+    use crate::pools::CosmWasmPool;
+    use crate::replay::{Delivery, contracts, recorded::Recording, tx};
+    use osmosis_verify::chain::{Config, Follower};
+    use osmosis_verify::state::State;
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../../../osmosis-verify/tests/fixtures/authz-pool-79301860.json"
+    ))?);
+    let anchor = hex::decode("10DE2581749235E84983334396FAF29B3B1676527895F8D0D205613A38F5E1AD")?;
+    let mut follower = Follower::new(&rpc, 79_301_860, &anchor, Config::default())?;
+    let now = Time::from_unix(1_798_420_269, 0);
+    let block = follower.advance(&rpc, now)?;
+    let next = follower.advance(&rpc, now)?;
+    let before = State::new(&rpc, &block);
+    let after = State::new(&rpc, &next);
+    let header = &block.block().header;
+    let raw = &block.block().data.txs[0].0;
+    let mut ante = Changes::default();
+    let tx = tx::authenticate(&before, header, raw, 1, &mut ante)?;
+    assert_eq!(tx.sender, DELEGATE);
+    let [message] = tx.messages.as_slice() else {
+        anyhow::bail!("expected one message")
+    };
+    assert_eq!(message.type_url, EXEC);
+    let store = ante.overlay(&before);
+    let batch = authorize(&store, header.time, &tx.sender, &message.value)?;
+    let [Authorized::Swap(trade)] = batch.actions.as_slice() else {
+        anyhow::bail!("expected one swap")
+    };
+    assert_eq!(trade.sender(), OWNER);
+    let path = trade
+        .contract_input(&store)?
+        .context("expected contract pool")?;
+    let error = path
+        .settle(|denom, leg, value, _, last| {
+            assert!(last);
+            assert!(leg.contract);
+            assert_eq!(leg.hop.pool_id, 3497);
+            let pool = CosmWasmPool::load(&store, leg.hop.pool_id)?;
+            let owner = balances::address(OWNER)?;
+            let address = balances::address(&pool.address)?;
+            let fee = fees::trading_pair_fee(&store, denom, &leg.hop.token_out)?;
+            let quote = fees::exact_in(value, &fee)?;
+            assert_eq!(quote.net, Int::from_u64(32_810_382));
+            for view in [&before, &after] {
+                let funds = balances::spendable_balance(view, OWNER, denom)?;
+                assert_eq!(funds.spendable, Int::from_u64(10_000_000));
+            }
+            contracts::exact_in::pay_input(&store, &owner, &address, denom, &quote, 0)?;
+            anyhow::bail!("expected bank rejection")
+        })
+        .err()
+        .context("expected failed payment")?;
+    assert!(error.is::<contracts::UnpaidPoolInput>(), "{error:#}");
+    let failed = Delivery::failed_execution(&tx, error)?;
+    let result = &next.previous_results()[0];
+    assert_eq!(result.code, 5);
+    assert_eq!(failed.receipt.code, result.code);
+    assert_eq!(failed.receipt.gas_wanted, result.gas_wanted);
+    assert!(failed.changes.iter().next().is_none());
+    assert_eq!(before.get("authz", &key()?)?, after.get("authz", &key()?)?);
+    // Only the grantee's fee and incremented sequence survive.
+    let account = cosmos_sdk_store::auth::account_key(&tx.address);
+    assert_eq!(store.get("acc", &account)?, after.get("acc", &account)?);
+    assert_eq!(
+        balances::balance(&store, DELEGATE, "uosmo")?,
+        balances::balance(&after, DELEGATE, "uosmo")?
+    );
+    Ok(())
+}
+
 #[test]
 fn recorded_delegated_swap_preserves_sender_and_result() -> Result<()> {
     let (fx, request) = fixture()?;

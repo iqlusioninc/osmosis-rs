@@ -52,6 +52,30 @@ fn quoted_output(reply: &[u8], denom: &str) -> Result<fees::Int> {
     Ok(value)
 }
 
+/// Poolmanager takes its fee before the CosmWasm keeper sends the net
+/// input. Neither transfer may survive a failed payment.
+pub(super) fn pay_input(
+    store: &impl Store,
+    owner: &[u8],
+    pool: &[u8],
+    denom: &str,
+    quote: &fees::Quote,
+    depth: usize,
+) -> Result<Changes> {
+    let mut payment = Changes::default();
+    let collector = balances::module("taker_fee_collector");
+    for (recipient, value) in [(collector.as_slice(), &quote.fee), (pool, &quote.net)] {
+        if let Err(error) = balances::transfer(store, &mut payment, owner, recipient, denom, value)
+        {
+            if depth == 0 && error.is::<balances::InsufficientBalance>() {
+                return Err(error).context(super::UnpaidPoolInput);
+            }
+            return Err(error);
+        }
+    }
+    Ok(payment)
+}
+
 impl<S: OrderedStore> Dispatch<'_, '_, S> {
     pub(super) fn swap_input(
         &mut self,
@@ -78,26 +102,10 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         })?;
         // The VM must see the transferred funds. Keep that debit
         // separate so a rejected call can be priced on its input state.
-        let mut payment = Changes::default();
-        let (start, writes, response) = {
+        let (payment, start, writes, response) = {
             let state = self.changes.overlay(self.store);
             let owner = balances::address(sender)?;
-            balances::transfer(
-                &state,
-                &mut payment,
-                &owner,
-                &balances::module("taker_fee_collector"),
-                &input.denom,
-                &quote.fee,
-            )?;
-            balances::transfer(
-                &state,
-                &mut payment,
-                &owner,
-                &address,
-                &input.denom,
-                &quote.net,
-            )?;
+            let payment = pay_input(&state, &owner, &address, &input.denom, &quote, depth)?;
             self.events.taker_fee(sender, &quote.fee, &input.denom)?;
             self.events
                 .transfer(sender, &pool.address, &token.to_string())?;
@@ -151,7 +159,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                     bail!("contract swap failed: {error}");
                 }
             };
-            (start, writes, response)
+            (payment, start, writes, response)
         };
         self.changes.extend(payment);
         self.events.call("sudo", &pool.address, &response)?;

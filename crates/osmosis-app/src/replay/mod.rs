@@ -361,6 +361,16 @@ impl Delivery {
         {
             return Ok(Self::failed(tx, 1));
         }
+        #[cfg(feature = "wasm")]
+        if let [message] = tx.messages.as_slice()
+            && matches!(
+                message.type_url.as_str(),
+                swaps::EXACT_IN | swaps::GAMM_EXACT_IN | swaps::SPLIT_IN
+            )
+            && error.is::<contracts::UnpaidPoolInput>()
+        {
+            return Ok(Self::failed(tx, 5));
+        }
         // Exact output settles the hop before charging its fee. Go
         // returns the bank error unchanged. The current hop is absent
         // from writes, so no failed cache is available for confirmation.
@@ -428,6 +438,14 @@ impl Delivery {
         if let [message] = tx.messages.as_slice()
             && message.type_url == tx::amino::EXECUTE
             && error.is::<contracts::UnpaidAttachedFunds>()
+        {
+            return Ok(Self::failed(tx, 5));
+        }
+        // MsgExec preserves the original bank code from the authorized
+        // swap. Its partial message cache cannot be used for confirmation.
+        if let [message] = tx.messages.as_slice()
+            && message.type_url == contracts::EXEC
+            && error.is::<contracts::UnpaidPoolInput>()
         {
             return Ok(Self::failed(tx, 5));
         }

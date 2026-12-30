@@ -177,6 +177,100 @@ fn pool(dir: &std::path::Path) -> Result<Changes> {
     Ok(state)
 }
 
+// A contract pool debits both the fee and the net input before sudo.
+// With twenty spendable units, the fee fits but the entire payment does not.
+#[test]
+fn insufficient_contract_input_rolls_back_direct_and_delegated_payments() -> Result<()> {
+    use crate::replay::{Any, run_messages, tx};
+    use celestia_proto::cosmos::authz::v1beta1::MsgExec;
+
+    let dir = tempfile::tempdir()?;
+    let mut fixture = pool(dir.path())?;
+    fixture.set(
+        "params",
+        b"poolmanager/ReducedTakerFeeByWhitelist".to_vec(),
+        b"[]".to_vec(),
+    );
+    let header = Header {
+        chain_id: "osmosis-1".into(),
+        height: 1,
+        time: ctypes::Time::from_unix(1_798_380_000, 0),
+        ..Default::default()
+    };
+    let mut vm = Runtime::new(dir.path(), &header)?;
+    let action = swaps::ExactIn {
+        sender: TRADER.into(),
+        routes: vec![swaps::Route {
+            pool_id: 9,
+            denom: "uout".into(),
+        }],
+        token_in: Coin {
+            denom: "ucash".into(),
+            amount: b"21".to_vec(),
+        },
+        minimum_output: b"1".to_vec(),
+    };
+    let direct = Any {
+        type_url: swaps::EXACT_IN.into(),
+        value: action.encode_to_vec(),
+    };
+    let exec = MsgExec {
+        grantee: TRADER.into(),
+        msgs: vec![celestia_proto::Any {
+            type_url: direct.type_url.clone(),
+            value: direct.value.clone(),
+        }],
+    };
+    for message in [
+        Any {
+            type_url: crate::replay::contracts::EXEC.into(),
+            value: exec.encode_to_vec(),
+        },
+        direct,
+    ] {
+        let tx = tx::Authenticated {
+            sender: TRADER.into(),
+            address: balances::address(TRADER)?,
+            messages: vec![message],
+            gas_wanted: 500_000,
+        };
+        let failed = run_messages(&fixture.overlay(&Empty), &header, &tx, Some(&mut vm), 0)?;
+        assert_eq!(failed.receipt.code, 5);
+        assert!(failed.changes.iter().next().is_none());
+        assert!(failed.failed_cache.is_none());
+        assert!(failed.touched.swaps.is_empty());
+    }
+    Ok(())
+}
+
+// Submessages can have their own reply handler. Only a confirmed shortfall
+// in the outer transfer should become the transaction's SDK result.
+#[test]
+fn pool_payment_keeps_nested_and_missing_proof_errors_distinct() -> Result<()> {
+    struct Missing;
+    impl Store for Missing {
+        fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+            anyhow::bail!("missing bank proof")
+        }
+    }
+    let sender = balances::address(TRADER)?;
+    let pool = balances::address(ADAPTER)?;
+    let quote = fees::exact_in(&Int::from_u64(20), &fees::LegacyDec::from_str_go("0.1")?)?;
+    assert_eq!(quote.fee, Int::from_u64(2));
+    let pay = |depth| exact_in::pay_input(&Empty, &sender, &pool, "ucash", &quote, depth);
+    let outer = pay(0).err().context("expected fee shortfall")?;
+    assert!(outer.is::<UnpaidPoolInput>());
+    let child = pay(1).err().context("expected nested debit failure")?;
+    assert!(child.is::<balances::InsufficientBalance>());
+    assert!(!child.is::<UnpaidPoolInput>());
+    let proof = exact_in::pay_input(&Missing, &sender, &pool, "ucash", &quote, 0)
+        .err()
+        .context("expected missing bank proof")?;
+    assert_eq!(proof.to_string(), "missing bank proof");
+    assert!(!proof.is::<UnpaidPoolInput>());
+    Ok(())
+}
+
 // The contract consumes the last seven units of input. Its swap
 // succeeds, then poolmanager cannot collect the additional one-unit fee.
 #[test]
