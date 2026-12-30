@@ -272,6 +272,21 @@ fn channel_owned(store: &impl Store, path: &str, index: u64) -> Result<bool> {
     Ok(owns(PORT) && owns(STORE))
 }
 
+/// Acknowledging an earlier receipt requires the original channel and its
+/// capability. No new packet is sent or proved against its counterparty.
+pub(in crate::replay) fn verify_ack_channel(store: &impl Store, channel: &str) -> Result<()> {
+    check_owners(store, channel)?;
+    let ch: Channel = decode(&read(store, STORE, &host::channel_key(PORT, channel))?)?;
+    ensure!(
+        matches!(
+            State::try_from(ch.state),
+            Ok(State::Open | State::Flushing | State::Flushcomplete)
+        ),
+        "original channel cannot accept acknowledgements"
+    );
+    Ok(())
+}
+
 fn check_owners(store: &impl Store, channel: &str) -> Result<u64> {
     let path = host::channel_capability_path(PORT, channel);
     let end = u64_at(store, capability::STORE_KEY, capability::KEY_INDEX)?;

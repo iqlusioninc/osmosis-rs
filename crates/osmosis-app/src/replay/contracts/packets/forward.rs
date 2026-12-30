@@ -1,10 +1,11 @@
-//! Same-channel voucher forwards through packet-forward middleware v8.2.0.
+//! Packet-forward middleware v8.2.0. New forwards use the incoming channel.
+//! Stored packets can also refund a different local transfer channel.
 //! An incoming receipt and its outgoing acknowledgement are
 //! separate transitions. Only the latter completes the original packet.
 
 use std::collections::BTreeSet;
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::{
     cosmos::base::v1beta1::Coin,
     ibc::{applications::transfer::v1::MsgTransfer, core::channel::v1::Packet},
@@ -220,11 +221,21 @@ pub(super) fn settle(
     ensure!(!callback, "forward with a local callback unsupported");
     let pending: InFlightPacket = decode(&raw)?;
     ensure!(
-        packet.source_port == PORT_ID
-            && pending.refund_port_id == PORT_ID
-            && pending.refund_channel_id == packet.source_channel
-            && !pending.nonrefundable,
-        "unsupported forward refund path"
+        packet.source_port == PORT_ID && pending.refund_port_id == PORT_ID,
+        "unsupported forward refund port"
+    );
+    // relay::acknowledge already proved the outgoing endpoint. For a
+    // different refund channel we need both the module lookup and the
+    // channel state accepted by WriteAcknowledgement.
+    if pending.refund_channel_id != packet.source_channel {
+        outgoing::verify_ack_channel(&changes.overlay(store), &pending.refund_channel_id)?;
+    }
+    let disposition = MIDDLEWARE
+        .acknowledgement_disposition(ack.error.is_none(), pending.nonrefundable)
+        .map_err(anyhow::Error::msg)?;
+    ensure!(
+        disposition != pfm::AcknowledgementDisposition::RecoverNonrefundable,
+        "nonrefundable forward recovery unsupported"
     );
     let channel = &pending.refund_channel_id;
     let sequence = pending.refund_sequence;
@@ -239,7 +250,11 @@ pub(super) fn settle(
         "forward already acknowledged"
     );
     let error_ack;
-    let wire = if let Some(error) = &ack.error {
+    let wire = if disposition == pfm::AcknowledgementDisposition::Refund {
+        let error = ack
+            .error
+            .as_ref()
+            .context("refund requires an error acknowledgement")?;
         // Commit bank writes together. An absent proof or failed debit
         // cannot consume the pending record.
         let refund = refund(&changes.overlay(store), packet, &pending, data)?;
@@ -269,7 +284,7 @@ fn refund(
     pending: &InFlightPacket,
     data: &Transfer,
 ) -> Result<Changes> {
-    use pfm::RefundAction;
+    use pfm::RefundOperation;
 
     let value = amount(data.amount.as_bytes())?;
     ensure!(value.is_positive(), "empty forward refund");
@@ -292,23 +307,37 @@ fn refund(
         super::proven_voucher(store, plan.trace)?
     };
     let destination = transfer::escrow_address(original.0, original.1);
+    let module = bank::module(PORT_ID);
     let mut changes = Changes::default();
-    match plan.action {
-        RefundAction::MintToEscrow => {
-            let module = bank::module(PORT_ID);
-            bank::mint(store, &mut changes, &module, &denom, &value)?;
-            bank::transfer(store, &mut changes, &module, &destination, &denom, &value)?;
-            tx::ensure_recipient(store, &mut changes, &destination)?;
-            outgoing::adjust_escrow(store, &mut changes, &denom, &value)?;
+    plan.action.apply(|operation| -> Result<()> {
+        match operation {
+            RefundOperation::MoveEscrow => {
+                let source = transfer::escrow_address(sent.0, sent.1);
+                bank::transfer(store, &mut changes, &source, &destination, &denom, &value)?;
+                tx::ensure_recipient(store, &mut changes, &destination)?;
+            }
+            RefundOperation::SendToModule => {
+                let source = transfer::escrow_address(sent.0, sent.1);
+                bank::transfer(store, &mut changes, &source, &module, &denom, &value)?;
+            }
+            RefundOperation::Burn => {
+                bank::burn(store, &mut changes, &module, &denom, &value)?;
+            }
+            RefundOperation::DecreaseEscrow => {
+                outgoing::adjust_escrow(store, &mut changes, &denom, &value.neg())?;
+            }
+            RefundOperation::Mint => {
+                bank::mint(store, &mut changes, &module, &denom, &value)?;
+            }
+            RefundOperation::PayEscrow => {
+                bank::transfer(store, &mut changes, &module, &destination, &denom, &value)?;
+                tx::ensure_recipient(store, &mut changes, &destination)?;
+            }
+            RefundOperation::IncreaseEscrow => {
+                outgoing::adjust_escrow(store, &mut changes, &denom, &value)?;
+            }
         }
-        RefundAction::MoveEscrow => {
-            let source = transfer::escrow_address(sent.0, sent.1);
-            bank::transfer(store, &mut changes, &source, &destination, &denom, &value)?;
-            tx::ensure_recipient(store, &mut changes, &destination)?;
-        }
-        // With the same source and refund channel the first hop always
-        // matches both legs or neither. Cross-channel returns need more proofs.
-        RefundAction::BurnEscrow => bail!("cross-channel forward burn unsupported"),
-    }
+        Ok(())
+    })?;
     Ok(changes)
 }
