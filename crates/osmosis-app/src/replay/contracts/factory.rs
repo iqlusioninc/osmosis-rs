@@ -6,9 +6,9 @@ use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::bank::v1beta1::Metadata;
 use cosmos_sdk_store::{auth, bank, tokenfactory as keys};
 use osmosis_state::{Changes, OrderedStore, Overlay, Store};
-use prost::Message;
 
 use super::super::{Any, amount, balances, decode, read, tx};
+use crate::codec::DenomAuthorityMetadata;
 use crate::fees;
 use crate::replay::{
     meter::{Meter, registration::Outcome},
@@ -19,12 +19,6 @@ pub(super) use cosmos_sdk_types::tokenfactory::supply::Action;
 use cosmos_sdk_types::tokenfactory::supply::{self, BurnCheck};
 
 pub(super) use crate::replay::registration::supply::{BURN, MINT, force::FORCE};
-
-#[derive(Clone, Message)]
-struct Authority {
-    #[prost(string, tag = "1")]
-    admin: String,
-}
 
 fn module(store: &impl Store, permission: &str) -> Result<[u8; 20]> {
     let address = balances::module(keys::STORE);
@@ -137,9 +131,9 @@ impl<S: Store> supply::Keeper for Factory<'_, S> {
             Some(meter) => meter.read(self.store, keys::STORE, &key)?,
             None => read(self.store, keys::STORE, &key)?,
         };
-        let authority: Authority = decode(&raw)?;
+        let authority: DenomAuthorityMetadata = decode(&raw)?;
         ensure!(
-            authority.admin == sender,
+            authority.admin == sender.as_bytes(),
             "unauthorized token factory operation"
         );
         Ok(())

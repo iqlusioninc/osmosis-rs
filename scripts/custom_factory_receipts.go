@@ -16,6 +16,7 @@ import (
 	"cosmossdk.io/log"
 	storetypes "cosmossdk.io/store/types"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
+	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
 	wasmvmtypes "github.com/CosmWasm/wasmvm/v2/types"
 	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	"github.com/cosmos/cosmos-sdk/codec"
@@ -261,7 +262,12 @@ func main() {
 	caps := flag.Bool("caps", false, "run the capped submessage cases")
 	postHome := flag.String("post-home", "", "append post-handler receipts using this app home (requires --caps)")
 	fees := flag.Bool("fees", false, "record multi-denomination creation fees")
+	queries := flag.Bool("queries", false, "record token factory query results at the VM boundary")
 	flag.Parse()
+	if *queries {
+		runQueries()
+		return
+	}
 	if *fees {
 		runFees()
 		return
@@ -546,4 +552,71 @@ func feeHookLimits(trace []feeCharge) (uint64, uint64) {
 		prefix += charge.Units
 	}
 	panic("configured fee trace did not contain the expected hook reads")
+}
+
+// Record exactly what RustQuery hands the contract, including the distinction
+// between a contract error and a system error. Read the setup bytes before
+// resetting the meter so the fixture contains only the query's gas.
+func runQueries() {
+	fmt.Println("case\tauthority_hex\tgas\trequest\tresult")
+	creator := sdk.AccAddress(strings.Repeat("\x11", 32))
+	denom := fullDenom(creator, "querycoin")
+	full := func(addr, sub string) string {
+		return `{"full_denom":{"creator_addr":` + compactJSON(addr) + `,"subdenom":` + compactJSON(sub) + `}}`
+	}
+	admin := `{"denom_admin":{"subdenom":"` + denom + `"}}`
+	create := func(e *env) { e.create("querycoin") }
+	cases := []struct {
+		name, raw string
+		pre       func(*env)
+	}{
+		{"full-denom", full(creator.String(), "querycoin"), nil},
+		{"full-denom-short", full(sdk.AccAddress(creator[:20]).String(), "uasset/test"), nil},
+		{"full-denom-uppercase", full(strings.ToUpper(creator.String()), "Coin"), nil},
+		{"full-denom-invalid-address", full("invalid", "querycoin"), nil},
+		{"full-denom-address-length", full(sdk.AccAddress(creator[:11]).String(), "querycoin"), nil},
+		{"full-denom-invalid-subdenom", full(creator.String(), "a b"), nil},
+		{"full-denom-long", full(creator.String(), strings.Repeat("a", 45)), nil},
+		{"full-denom-type", `{"full_denom":{"creator_addr":true}}`, nil},
+		{"admin-present", admin, create},
+		{"admin-uppercase", admin, func(e *env) {
+			d := e.create("querycoin")
+			_, err := tfkeeper.NewMsgServerImpl(*e.tf).ChangeAdmin(e.ctx, tftypes.NewMsgChangeAdmin(e.contract.String(), d, strings.ToUpper(e.other.String())))
+			if err != nil {
+				panic(err)
+			}
+		}},
+		{"admin-missing", `{"denom_admin":{"subdenom":"factory/osmo1missing/querycoin"}}`, nil},
+		{"admin-wrong-key", `{"denom_admin":{"denom":"` + denom + `"}}`, create},
+		{"empty", `{}`, nil},
+		{"null", `null`, nil},
+		{"scalar", `5`, nil},
+		{"admin-null", `{"denom_admin":null}`, nil},
+		{"standalone-admin", `{"admin":{"denom":"` + denom + `"}}`, create},
+		{"full-denom-null", `{"full_denom":null}`, nil},
+		{"duplicate-merge", `{"full_denom":{"creator_addr":"` + creator.String() + `"},"full_denom":{"subdenom":"querycoin"}}`, nil},
+		{"duplicate-fold", `{"full_denom":{"creator_addr":"` + creator.String() + `"},"FULL_DENOM":{"subdenom":"querycoin"}}`, nil},
+		{"duplicate-reset", `{"full_denom":{"creator_addr":"` + creator.String() + `","subdenom":"querycoin"},"full_denom":null}`, nil},
+		{"duplicate-admin", `{"denom_admin":{"subdenom":"` + denom + `"},"DENOM_ADMIN":{}}`, create},
+		{"full-denom-first", `{"denom_admin":{},"full_denom":{"creator_addr":"` + creator.String() + `","subdenom":"coin"}}`, create},
+		{"admin-arbitrary-bytes", admin, func(e *env) {
+			e.tf.GetDenomPrefixStore(e.ctx, denom).Set([]byte(tftypes.DenomAuthorityMetadataKey), []byte{0x0a, 4, 0xff, 0xfe, '<', '&'})
+		}},
+		{"admin-malformed", admin, func(e *env) {
+			e.tf.GetDenomPrefixStore(e.ctx, denom).Set([]byte(tftypes.DenomAuthorityMetadataKey), []byte{0x0a, 1})
+		}},
+	}
+	for _, c := range cases {
+		e := setup(32)
+		if c.pre != nil {
+			c.pre(e)
+		}
+		state := e.tf.GetDenomPrefixStore(e.ctx, denom).Get([]byte(tftypes.DenomAuthorityMetadataKey))
+		ctx := e.ctx.WithGasMeter(storetypes.NewInfiniteGasMeter()).WithEventManager(sdk.NewEventManager())
+		plugin := wasmbinding.CustomQuerier(wasmbinding.NewQueryPlugin(e.tf))
+		handler := wasmkeeper.NewQueryHandler(ctx, wasmkeeper.QueryPlugins{Custom: plugin}, e.contract, wasmtypes.NewDefaultWasmGasRegister())
+		input := `{"custom":` + c.raw + "}"
+		response := wasmvmtypes.RustQuery(handler, []byte(input), 1_000_000_000)
+		fmt.Printf("%s\t%x\t%d\t%s\t%s\n", c.name, state, ctx.GasMeter().GasConsumed(), input, compactJSON(response))
+	}
 }

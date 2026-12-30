@@ -1,3 +1,4 @@
+mod custom;
 mod liquidity;
 mod scan;
 mod supply;
@@ -98,7 +99,11 @@ fn query_cannot_write_or_escape_its_prefix() -> Result<()> {
     assert!(host.next(0).is_err());
     let id = host.scan(Some(b"x"), Some(b"x"), Order::Ascending)?;
     assert_eq!(host.next(id)?, None);
-    assert!(host.query(br#"{"custom":{}}"#).is_err());
+    assert!(matches!(
+        host.query(br#"{"custom":{}}"#)?,
+        cosmwasm_std::SystemResult::Err(cosmwasm_std::SystemError::UnsupportedRequest { kind })
+            if kind == "unknown osmosis query variant"
+    ));
     assert!(host.charge(usize::MAX).is_err());
     assert_eq!(host.changes.iter().count(), 0);
     Ok(())
@@ -273,6 +278,24 @@ fn nested_queries_use_the_target_code_and_stop_at_the_depth_limit() -> Result<()
     let data = vm.query(&state, Some(4), outer, b"{}")?;
     assert_eq!(data, br#"{"value":7}"#);
     let mut writes = osmosis_state::Changes::default();
+    // The same Wasm proxy forwards both kinds of contract reply.
+    // A host error here would prevent the proxy from returning a result.
+    writes.set(
+        "wasm",
+        key(outer)?,
+        br#"{"custom":{"denom_admin":{"subdenom":"missing"}}}"#.to_vec(),
+    );
+    let response = vm.query(&writes.overlay(&state), Some(4), outer, b"{}")?;
+    assert_eq!(response, br#"{"admin":""}"#);
+    writes.set(
+        "wasm",
+        key(outer)?,
+        br#"{"custom":{"full_denom":{"creator_addr":"invalid"}}}"#.to_vec(),
+    );
+    assert_eq!(
+        vm.query_result(&writes.overlay(&state), 4, outer, b"{}")?,
+        cosmwasm_std::ContractResult::Err("codespace: undefined, code: 1".into())
+    );
     writes.set("wasm", key(outer)?, nested(outer)?);
     let recursive = vm
         .query(&writes.overlay(&state), Some(4), outer, b"{}")

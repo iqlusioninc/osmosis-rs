@@ -26,3 +26,11 @@ pub(crate) struct Coin {
     #[prost(bytes, tag = "2")]
     pub(crate) amount: Vec<u8>,
 }
+
+#[cfg(feature = "wasm")]
+#[derive(Clone, Message)]
+pub(crate) struct DenomAuthorityMetadata {
+    // gogoproto treats this string as bytes. Query JSON escapes each invalid byte.
+    #[prost(bytes, tag = "1")]
+    pub(crate) admin: Vec<u8>,
+}

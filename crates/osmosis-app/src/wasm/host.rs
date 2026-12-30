@@ -2,6 +2,7 @@
 //! on the caller's thread, which owns the borrowed block state.
 
 mod bank_query;
+mod custom_query;
 mod scan;
 mod staking;
 
@@ -11,9 +12,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use celestia_proto::cosmos::bank::v1beta1::QuerySupplyOfRequest;
 use cosmos_sdk_gas::{ChargeError, GasConfig, StoreCharge, TransactionGas};
 use cosmos_sdk_store::wasmd;
-use cosmwasm_std::{
-    BankQuery, Binary, ContractResult, Empty, QueryRequest, SystemResult, WasmQuery,
-};
+use cosmwasm_std::{BankQuery, Binary, ContractResult, QueryRequest, SystemResult, WasmQuery};
 use osmosis_state::{Changes, OrderedStore};
 
 use crate::{bank, codec};
@@ -161,7 +160,8 @@ impl<'a> Host<'a> {
         request: &[u8],
         vm_limit: u64,
     ) -> Result<SystemResult<ContractResult<Binary>>> {
-        let query: QueryRequest<Empty> = serde_json::from_slice(request)?;
+        // Keep the original custom object, including repeated fields.
+        let query: QueryRequest<&serde_json::value::RawValue> = serde_json::from_slice(request)?;
         // Keep the lower bound for unpriced queries. Later metered
         // queries must never restore a partial total.
         self.unmetered_query |= match &query {
@@ -171,9 +171,11 @@ impl<'a> Host<'a> {
                 | BankQuery::AllBalances { .. },
             ) => false,
             QueryRequest::Stargate { path, .. } => path != SUPPLY_OF,
+            QueryRequest::Custom(_) => false,
             _ => true,
         };
         let data = match query {
+            QueryRequest::Custom(raw) => return self.custom_query(raw.get().as_bytes(), vm_limit),
             QueryRequest::Wasm(WasmQuery::Smart { contract_addr, msg }) => {
                 let query = self.smart.as_mut().context("smart query outside runtime")?;
                 // The target sees writes made by the caller before this
