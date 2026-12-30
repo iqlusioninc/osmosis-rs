@@ -1,0 +1,808 @@
+{
+  "Time": 1749999999,
+  "Sender": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+  "Parent": {
+    "acc/010101010101010101010101010101010101010101": "0a202f636f736d6f732e617574682e763162657461312e426173654163636f756e74122f0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d771802",
+    "acc/010202020202020202020202020202020202020202": "0a202f636f736d6f732e617574682e763162657461312e426173654163636f756e74122f0a2b6f736d6f31716770717971737a716770717971737a716770717971737a716770717971737a7476357473631803",
+    "acc/017b5fe22b5446f7c62ea27b8bd71cef94e03f3df2": "0a222f636f736d6f732e617574682e763162657461312e4d6f64756c654163636f756e74123c0a2d0a2b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a65713471701203676f761a066275726e6572",
+    "acc/01f01bb9379b754dd77775457485b85fcd06da89c4": "0a222f636f736d6f732e617574682e763162657461312e4d6f64756c654163636f756e74124b0a2f0a2b6f736d6f313771646d6a64756d7734786177616d346734366774777a6c65357264347a7779667176767a611801120870726f746f7265761a066d696e7465721a066275726e6572",
+    "acc/02": "0000000000000004",
+    "acc/6163636f756e744e756d6265720000000000000000": "7b5fe22b5446f7c62ea27b8bd71cef94e03f3df2",
+    "acc/6163636f756e744e756d6265720000000000000001": "f01bb9379b754dd77775457485b85fcd06da89c4",
+    "acc/6163636f756e744e756d6265720000000000000002": "0101010101010101010101010101010101010101",
+    "acc/6163636f756e744e756d6265720000000000000003": "0202020202020202020202020202020202020202",
+    "bank/00756f736d6f": "313030",
+    "bank/02140101010101010101010101010101010101010101756f736d6f": "313030",
+    "bank/03756f736d6f00140101010101010101010101010101010101010101": "",
+    "bank/047564697361626c6564": "",
+    "bank/05": "1001"
+  },
+  "Cases": [
+    {
+      "Name": "lock-ok",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651a0b0a05756f736d6f12023130",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePermLockedAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "10"
+            }
+          ]
+        }
+      },
+      "Code": 0,
+      "Final": {
+        "acc/010303030303030303030303030303030303030303": "0a2e2f636f736d6f732e76657374696e672e763162657461312e5065726d616e656e744c6f636b65644163636f756e7412400a3e0a2f0a2b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651804120b0a05756f736d6f12023130",
+        "acc/02": "0000000000000005",
+        "acc/6163636f756e744e756d6265720000000000000004": "0303030303030303030303030303030303030303",
+        "bank/02140101010101010101010101010101010101010101756f736d6f": "3930",
+        "bank/02140303030303030303030303030303030303030303756f736d6f": "3130",
+        "bank/03756f736d6f00140303030303030303030303030303030303030303": ""
+      }
+    },
+    {
+      "Name": "periodic-ok",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f31717670737871637271767073787163727176707378716372717670737871637232753432366518ffc2bbc206220f081e120b0a05756f736d6f12023130",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "start_time": "1749999999",
+          "vesting_periods": [
+            {
+              "length": "30",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "10"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 0,
+      "Final": {
+        "acc/010303030303030303030303030303030303030303": "0a2e2f636f736d6f732e76657374696e672e763162657461312e506572696f64696356657374696e674163636f756e74125d0a440a2f0a2b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651804120b0a05756f736d6f12023130289dc3bbc20610ffc2bbc2061a0f081e120b0a05756f736d6f12023130",
+        "acc/02": "0000000000000005",
+        "acc/6163636f756e744e756d6265720000000000000004": "0303030303030303030303030303030303030303",
+        "bank/02140101010101010101010101010101010101010101756f736d6f": "3930",
+        "bank/02140303030303030303030303030303030303030303756f736d6f": "3130",
+        "bank/03756f736d6f00140303030303030303030303030303030303030303": ""
+      }
+    },
+    {
+      "Name": "lock-blocked",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a65713471701a0b0a05756f736d6f12023130",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePermLockedAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo10d07y265gmmuvt4z0w9aw880jnsr700jjeq4qp",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "10"
+            }
+          ]
+        }
+      },
+      "Code": 4,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-blocked",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a657134717018ffc2bbc206220f081e120b0a05756f736d6f12023130",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo10d07y265gmmuvt4z0w9aw880jnsr700jjeq4qp",
+          "start_time": "1749999999",
+          "vesting_periods": [
+            {
+              "length": "30",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "10"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 4,
+      "Final": {}
+    },
+    {
+      "Name": "lock-exists",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f31716770717971737a716770717971737a716770717971737a716770717971737a7476357473631a0b0a05756f736d6f12023130",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePermLockedAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qgpqyqszqgpqyqszqgpqyqszqgpqyqsztv5tsc",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "10"
+            }
+          ]
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-exists",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f31716770717971737a716770717971737a716770717971737a716770717971737a74763574736318ffc2bbc206220f081e120b0a05756f736d6f12023130",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qgpqyqszqgpqyqszqgpqyqszqgpqyqsztv5tsc",
+          "start_time": "1749999999",
+          "vesting_periods": [
+            {
+              "length": "30",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "10"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "lock-module",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f313771646d6a64756d7734786177616d346734366774777a6c65357264347a7779667176767a611a0b0a05756f736d6f12023130",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePermLockedAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo17qdmjdumw4xawam4g46gtwzle5rd4zwyfqvvza",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "10"
+            }
+          ]
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-module",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f313771646d6a64756d7734786177616d346734366774777a6c65357264347a7779667176767a6118ffc2bbc206220f081e120b0a05756f736d6f12023130",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo17qdmjdumw4xawam4g46gtwzle5rd4zwyfqvvza",
+          "start_time": "1749999999",
+          "vesting_periods": [
+            {
+              "length": "30",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "10"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "lock-unfunded",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651a0c0a05756f736d6f1203313031",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePermLockedAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "101"
+            }
+          ]
+        }
+      },
+      "Code": 5,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-unfunded",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f31717670737871637271767073787163727176707378716372717670737871637232753432366518ffc2bbc2062210081e120c0a05756f736d6f1203313031",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "start_time": "1749999999",
+          "vesting_periods": [
+            {
+              "length": "30",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "101"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 5,
+      "Final": {}
+    },
+    {
+      "Name": "lock-empty",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f317176707378716372717670737871637271767073787163727176707378716372327534323665",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePermLockedAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": []
+        }
+      },
+      "Code": 10,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-empty",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f31717670737871637271767073787163727176707378716372717670737871637232753432366518ffc2bbc2062202081e",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "start_time": "1749999999",
+          "vesting_periods": [
+            {
+              "length": "30",
+              "amount": []
+            }
+          ]
+        }
+      },
+      "Code": 10,
+      "Final": {}
+    },
+    {
+      "Name": "lock-invalid",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a65713471701a0b0a06756f746865721201311a0a0a05756f736d6f120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePermLockedAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo10d07y265gmmuvt4z0w9aw880jnsr700jjeq4qp",
+          "amount": [
+            {
+              "denom": "uother",
+              "amount": "1"
+            },
+            {
+              "denom": "uosmo",
+              "amount": "1"
+            }
+          ]
+        }
+      },
+      "Code": 10,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-invalid",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a657134717018ffc2bbc206221b081e120b0a06756f74686572120131120a0a05756f736d6f120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo10d07y265gmmuvt4z0w9aw880jnsr700jjeq4qp",
+          "start_time": "1749999999",
+          "vesting_periods": [
+            {
+              "length": "30",
+              "amount": [
+                {
+                  "denom": "uother",
+                  "amount": "1"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 10,
+      "Final": {}
+    },
+    {
+      "Name": "lock-disabled",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651a0e0a097564697361626c6564120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePermLockedAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": [
+            {
+              "denom": "udisabled",
+              "amount": "1"
+            }
+          ]
+        }
+      },
+      "Code": 5,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-disabled",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f31717670737871637271767073787163727176707378716372717670737871637232753432366518ffc2bbc2062212081e120e0a097564697361626c6564120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "start_time": "1749999999",
+          "vesting_periods": [
+            {
+              "length": "30",
+              "amount": [
+                {
+                  "denom": "udisabled",
+                  "amount": "1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 5,
+      "Final": {}
+    },
+    {
+      "Name": "lock-disabled-blocked",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a65713471701a0e0a097564697361626c6564120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePermLockedAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo10d07y265gmmuvt4z0w9aw880jnsr700jjeq4qp",
+          "amount": [
+            {
+              "denom": "udisabled",
+              "amount": "1"
+            }
+          ]
+        }
+      },
+      "Code": 5,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-disabled-blocked",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a657134717018ffc2bbc2062212081e120e0a097564697361626c6564120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo10d07y265gmmuvt4z0w9aw880jnsr700jjeq4qp",
+          "start_time": "1749999999",
+          "vesting_periods": [
+            {
+              "length": "30",
+              "amount": [
+                {
+                  "denom": "udisabled",
+                  "amount": "1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 4,
+      "Final": {}
+    },
+    {
+      "Name": "lock-disabled-existing",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePermanentLockedAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f31716770717971737a716770717971737a716770717971737a716770717971737a7476357473631a0e0a097564697361626c6564120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePermLockedAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qgpqyqszqgpqyqszqgpqyqszqgpqyqsztv5tsc",
+          "amount": [
+            {
+              "denom": "udisabled",
+              "amount": "1"
+            }
+          ]
+        }
+      },
+      "Code": 5,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-disabled-existing",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f31716770717971737a716770717971737a716770717971737a716770717971737a74763574736318ffc2bbc2062212081e120e0a097564697361626c6564120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qgpqyqszqgpqyqszqgpqyqszqgpqyqsztv5tsc",
+          "start_time": "1749999999",
+          "vesting_periods": [
+            {
+              "length": "30",
+              "amount": [
+                {
+                  "denom": "udisabled",
+                  "amount": "1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-future",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f31717670737871637271767073787163727176707378716372717670737871637232753432366518e3c3bbc206220f081e120b0a05756f736d6f12023130220f081e120b0a05756f736d6f12023235220f083c120b0a05756f736d6f12023130",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "start_time": "1750000099",
+          "vesting_periods": [
+            {
+              "length": "30",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "10"
+                }
+              ]
+            },
+            {
+              "length": "30",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "25"
+                }
+              ]
+            },
+            {
+              "length": "60",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "10"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 0,
+      "Final": {
+        "acc/010303030303030303030303030303030303030303": "0a2e2f636f736d6f732e76657374696e672e763162657461312e506572696f64696356657374696e674163636f756e74127f0a440a2f0a2b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651804120b0a05756f736d6f1202343528dbc4bbc20610e3c3bbc2061a0f081e120b0a05756f736d6f120231301a0f081e120b0a05756f736d6f120232351a0f083c120b0a05756f736d6f12023130",
+        "acc/02": "0000000000000005",
+        "acc/6163636f756e744e756d6265720000000000000004": "0303030303030303030303030303030303030303",
+        "bank/02140101010101010101010101010101010101010101756f736d6f": "3535",
+        "bank/02140303030303030303030303030303030303030303756f736d6f": "3435",
+        "bank/03756f736d6f00140303030303030303030303030303030303030303": ""
+      }
+    },
+    {
+      "Name": "periodic-past",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651801220f0801120b0a05756f736d6f12023130220f0801120b0a05756f736d6f12023135",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "start_time": "1",
+          "vesting_periods": [
+            {
+              "length": "1",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "10"
+                }
+              ]
+            },
+            {
+              "length": "1",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "15"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 0,
+      "Final": {
+        "acc/010303030303030303030303030303030303030303": "0a2e2f636f736d6f732e76657374696e672e763162657461312e506572696f64696356657374696e674163636f756e7412660a400a2f0a2b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651804120b0a05756f736d6f12023235280310011a0f0801120b0a05756f736d6f120231301a0f0801120b0a05756f736d6f12023135",
+        "acc/02": "0000000000000005",
+        "acc/6163636f756e744e756d6265720000000000000004": "0303030303030303030303030303030303030303",
+        "bank/02140101010101010101010101010101010101010101756f736d6f": "3735",
+        "bank/02140303030303030303030303030303030303030303756f736d6f": "3235",
+        "bank/03756f736d6f00140303030303030303030303030303030303030303": ""
+      }
+    },
+    {
+      "Name": "periodic-overdrawn",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651801220f0801120b0a05756f736d6f12023430220f0802120b0a05756f736d6f12023631",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "start_time": "1",
+          "vesting_periods": [
+            {
+              "length": "1",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "40"
+                }
+              ]
+            },
+            {
+              "length": "2",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "61"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 5,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-start-before-amount",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f317176707378716372717670737871637271767073787163727176707378716372327534323665221b0801120b0a06756f74686572120131120a0a05756f736d6f120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "vesting_periods": [
+            {
+              "length": "1",
+              "amount": [
+                {
+                  "denom": "uother",
+                  "amount": "1"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-length-before-amount",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f31717670737871637271767073787163727176707378716372717670737871637232753432366518012219120b0a06756f74686572120131120a0a05756f736d6f120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "start_time": "1",
+          "vesting_periods": [
+            {
+              "amount": [
+                {
+                  "denom": "uother",
+                  "amount": "1"
+                },
+                {
+                  "denom": "uosmo",
+                  "amount": "1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-bad-second-period",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651801220f0802120b0a05756f736d6f12023235221708ffffffffffffffffff01120a0a05756f736d6f120134",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "start_time": "1",
+          "vesting_periods": [
+            {
+              "length": "2",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "25"
+                }
+              ]
+            },
+            {
+              "length": "-1",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "4"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-no-periods",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651801",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "start_time": "1",
+          "vesting_periods": null
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-no-periods-blocked",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a65713471701801",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo10d07y265gmmuvt4z0w9aw880jnsr700jjeq4qp",
+          "start_time": "1",
+          "vesting_periods": null
+        }
+      },
+      "Code": 4,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-end-overflow",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651801221608ffffffffffffffff7f120a0a05756f736d6f120135",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "start_time": "1",
+          "vesting_periods": [
+            {
+              "length": "9223372036854775807",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "5"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "periodic-second-debit",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreatePeriodicVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651801220e0801120a0a05756f736d6f120131220f0801120b0a06756f74686572120131",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreatePeriodVestAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "start_time": "1",
+          "vesting_periods": [
+            {
+              "length": "1",
+              "amount": [
+                {
+                  "denom": "uosmo",
+                  "amount": "1"
+                }
+              ]
+            },
+            {
+              "length": "1",
+              "amount": [
+                {
+                  "denom": "uother",
+                  "amount": "1"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "Code": 5,
+      "Final": {}
+    }
+  ]
+}
