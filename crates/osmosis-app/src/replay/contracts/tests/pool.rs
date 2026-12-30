@@ -1081,3 +1081,88 @@ fn pool_meter_prices_the_first_bank_payout_with_the_selected_allowance() -> Resu
     assert_eq!(crate::bank::balance(&store, TRADER, "uout")?, Int::zero());
     Ok(())
 }
+
+#[test]
+fn pool_meter_prices_a_factory_burn_before_the_payout() -> Result<()> {
+    use crate::wasm::SudoGas;
+    use bech32::{ToBase32 as _, Variant};
+    use cosmos_sdk_gas::TransactionGas;
+    use cosmos_sdk_store::{auth, bank, tokenfactory};
+    use cosmwasm_std::{AnyMsg, BankMsg, Response, SubMsg};
+
+    let dir = tempfile::tempdir()?;
+    let mut fixture = pool(dir.path())?;
+    let factory = balances::module(tokenfactory::STORE);
+    let account = ModuleAccount {
+        base_account: Some(BaseAccount {
+            address: bech32::encode("osmo", factory.to_base32(), Variant::Bech32)?,
+            ..Default::default()
+        }),
+        name: tokenfactory::STORE.into(),
+        permissions: vec!["burner".into()],
+    };
+    fixture.set(
+        "acc",
+        auth::account_key(&factory),
+        celestia_proto::Any::pack(&account).encode_to_vec(),
+    );
+    let denom = format!("factory/{ADAPTER}/ucredit");
+    fixture.set(
+        tokenfactory::STORE,
+        tokenfactory::authority_key(&denom),
+        ADAPTER.to_owned().encode_to_vec(),
+    );
+    fixture.set(
+        "bank",
+        bank::denom_key(bank::SUPPLY, denom.as_bytes()),
+        b"35".to_vec(),
+    );
+    let credit = [
+        balances::prefix(&balances::address(ADAPTER)?)?,
+        denom.as_bytes().to_vec(),
+    ]
+    .concat();
+    fixture.set("bank", credit.clone(), b"8".to_vec());
+    let store = fixture.overlay(&Empty);
+    let mut burn = ADAPTER.to_owned().encode_to_vec();
+    prost::encoding::message::encode(
+        2,
+        &Coin {
+            denom,
+            amount: b"8".to_vec(),
+        },
+        &mut burn,
+    );
+    let burn = SubMsg::new(CosmosMsg::Any(AnyMsg {
+        type_url: factory::BURN.into(),
+        value: burn.into(),
+    }));
+    let payout = BankMsg::Send {
+        to_address: TRADER.to_owned(),
+        amount: vec![Funds::new(3u128, "uout")],
+    };
+    let mut response = Response::new()
+        .add_submessage(burn.clone())
+        .add_message(payout.clone());
+    let mut gas = SudoGas::new(TransactionGas::new(500_000));
+    assert!(exact_in::price_payout(
+        &mut gas,
+        &store,
+        ADAPTER,
+        &mut response
+    )?);
+    let full = gas.meter.consumed();
+    assert_eq!(store.get("bank", &credit)?, Some(b"8".to_vec()));
+    let mut gas = SudoGas::new(TransactionGas::new(full - 1));
+    assert!(exact_in::price_payout(&mut gas, &store, ADAPTER, &mut response).is_err());
+    assert_eq!(gas.meter.consumed(), full);
+
+    let mut capped = burn;
+    capped.gas_limit = Some(1);
+    let mut response = Response::new().add_submessage(capped).add_message(payout);
+    let mut gas = SudoGas::new(TransactionGas::new(full + 1));
+    assert!(exact_in::price_payout(&mut gas, &store, ADAPTER, &mut response).is_err());
+    assert_eq!(gas.meter.consumed(), 1);
+    assert_eq!(response.messages[0].gas_limit, Some(1));
+    Ok(())
+}

@@ -217,16 +217,7 @@ impl Meter {
         self.denom_balance(store, after, owner, denom)?;
         self.denom_balance(store, &middle, &module, denom)?;
         self.charge(KV.has())?;
-        self.account(store, &module)?;
-        self.account(store, &module)?;
-        self.denom_balance(&middle, after, &module, denom)?;
-        let supply = bank::denom_key(bank::SUPPLY, denom.as_bytes());
-        self.read(store, "bank", &supply)?;
-        match after.get("bank", &supply)? {
-            Some(raw) => self.set(&supply, &raw)?,
-            None => self.charge(KV.delete())?,
-        }
-        Ok(())
+        self.module_burn(&middle, after, &module, denom)
     }
 
     fn limiter_setup(&mut self, store: &impl Store, limiter: &str) -> Result<()> {

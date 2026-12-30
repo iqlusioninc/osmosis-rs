@@ -1606,14 +1606,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,303,001. The 12,648 transactions and block handlers produced
-663,529 writes across 48,000 consecutive blocks. Each commit matched the
+reached 79,304,001. The 13,070 transactions and block handlers produced
+679,677 writes across 49,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,303,001 all 39 reopened store roots matched proofs from a
+through 79,304,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`BA3A33441CF803C3287A37A3E0A27C49AF40574831732740AFFA75ED7C14161B`.
+`6429FAD063217CCD1527A85E6EF776ADDC1BF24C0CE093B9AD999486AEF94B71`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -1678,7 +1678,11 @@ grantee still paid the transaction fee and advanced its sequence.
 An authorized contract call can carry its SDK meter into the first
 nested dispatch. Replay only reports exact gas when every operation
 up to the result has a known charge. A partial trace leaves the result
-and state checks in force.
+and state checks in force. The pool adapter accounts for native trades in
+the transaction's temporary route and single-step concentrated swaps with
+positive spread. Metering stops at tick crossings. Contract balance queries
+charge the bytes in the bank store. A factory self-burn and its following
+payout use the intermediate balances while pricing each submessage.
 
 When the only outer message is a delegation-only batch, it can use
 all 64 actions otherwise split across eight batches of eight. Blocks

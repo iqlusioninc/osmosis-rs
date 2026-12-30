@@ -833,3 +833,39 @@ fn contract_output_query_prices_each_visit_in_reverse_order() -> Result<()> {
     assert_eq!(calls, 4);
     Ok(())
 }
+
+#[test]
+fn metered_balance_bills_the_raw_bank_leaf_even_for_legacy_coins() -> Result<()> {
+    use cosmos_sdk_gas::TransactionGas;
+    let owner = "osmo1terperqs85x46axyye3k533894m8ute577tnju";
+    let key = [&[2, 20][..], &address(owner)?, b"uosmo"].concat();
+    let request = serde_json::to_vec(
+        &serde_json::json!({"bank":{"balance":{"address":owner,"denom":"uosmo"}}}),
+    )?;
+    for raw in [
+        None,
+        Some(&b"1000"[..]),
+        Some(&b"\x0a\x04coin\x12\x041000"[..]),
+    ] {
+        let mut state = State::default();
+        if let Some(value) = raw {
+            state.0.insert(("bank".into(), key.clone()), value.to_vec());
+        }
+        let price = 1000 + 3 * u64::try_from(key.len() + raw.unwrap_or_default().len())?;
+        let mut host = Host::new(&state, &[7; 32], true);
+        host.storage_meter = Some(TransactionGas::new(price));
+        let response = host.query(&request)?;
+        assert!(matches!(
+            response,
+            cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(_))
+        ));
+        assert!(!host.unmetered_query);
+        assert_eq!(
+            host.storage_meter.as_ref().context("meter")?.consumed(),
+            price
+        );
+        let error = host.query(&request).err().context("parent limit")?;
+        assert!(error.is::<TransferOutOfGas>());
+    }
+    Ok(())
+}

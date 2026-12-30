@@ -47,6 +47,7 @@ fn storage_result(result: Result<(), ChargeError>) -> Result<()> {
     }
 }
 
+type BankRead<'a> = dyn FnMut(&[u8]) -> Result<Option<Vec<u8>>> + 'a;
 type SmartQuery<'a> = dyn FnMut(&dyn OrderedStore, &str, &[u8]) -> Result<Vec<u8>> + 'a;
 
 pub(super) struct Host<'a> {
@@ -180,8 +181,13 @@ impl<'a> Host<'a> {
         bail!("bank query exceeds host operation budget")
     }
 
-    fn stargate_supply(&mut self, denom: &str, vm_limit: u64) -> Result<Vec<u8>> {
-        let read = |key: &[u8]| self.base.get("bank", key);
+    fn bank_coin(
+        &mut self,
+        denom: &str,
+        vm_limit: u64,
+        lookup: impl FnOnce(&mut BankRead<'_>) -> Result<crate::fees::Int>,
+    ) -> Result<Vec<u8>> {
+        let mut read = |key: &[u8]| self.base.get("bank", key);
         let value = if let Some(parent) = &mut self.storage_meter {
             cosmos_sdk_wasmd::runtime::subquery(
                 parent,
@@ -190,7 +196,7 @@ impl<'a> Host<'a> {
                     // The VM allowance is a local safeguard. Only the
                     // parent tracks the SDK transaction's lower bound.
                     let mut child = TransactionGas::new(limit);
-                    let result = bank::supply_of(denom, |key| {
+                    let result = lookup(&mut |key| {
                         GasConfig::kv().read(
                             key.len(),
                             || read(key),
@@ -206,7 +212,7 @@ impl<'a> Host<'a> {
                 |gas, amount, label| storage_result(gas.consume(amount, label)),
             )??
         } else {
-            bank::supply_of(denom, read)?
+            lookup(&mut read)?
         };
         Ok(single_coin(denom.as_bytes(), &value.to_string()))
     }
@@ -226,12 +232,13 @@ impl<'a> Host<'a> {
         vm_limit: u64,
     ) -> Result<SystemResult<ContractResult<Binary>>> {
         let query: QueryRequest<Empty> = serde_json::from_slice(request)?;
-        // SupplyOf is the one query charged by this adapter. Keep the
-        // lower bound for other paths, but do not certify their total.
-        self.unmetered_query |= !matches!(
-            &query,
-            QueryRequest::Stargate { path, .. } if path == SUPPLY_OF
-        );
+        // Keep the lower bound for unpriced queries. Later metered
+        // queries must never restore a partial total.
+        self.unmetered_query |= match &query {
+            QueryRequest::Bank(BankQuery::Balance { .. }) => false,
+            QueryRequest::Stargate { path, .. } => path != SUPPLY_OF,
+            _ => true,
+        };
         let data = match query {
             QueryRequest::Wasm(WasmQuery::Smart { contract_addr, msg }) => {
                 let query = self.smart.as_mut().context("smart query outside runtime")?;
@@ -244,8 +251,10 @@ impl<'a> Host<'a> {
                 address: owner,
                 denom,
             }) => {
-                let value = bank::balance(self.base, &owner, &denom)?;
-                single_coin(denom.as_bytes(), &value.to_string())
+                let address = bank::address(&owner)?;
+                self.bank_coin(&denom, vm_limit, |read| {
+                    bank::balance_of(&address, &denom, read)
+                })?
             }
             QueryRequest::Bank(BankQuery::Supply { denom }) => {
                 let value = bank::supply(self.base, &denom)?;
@@ -296,7 +305,9 @@ impl<'a> Host<'a> {
             QueryRequest::Stargate { path, data } if path == SUPPLY_OF => {
                 ensure!(data.len() <= 131, "oversized SupplyOf request");
                 let request: QuerySupplyOfRequest = codec::decode(&data)?;
-                self.stargate_supply(&request.denom, vm_limit)?
+                self.bank_coin(&request.denom, vm_limit, |read| {
+                    bank::supply_of(&request.denom, read)
+                })?
             }
             QueryRequest::Staking(cosmwasm_std::StakingQuery::Delegation {
                 delegator,

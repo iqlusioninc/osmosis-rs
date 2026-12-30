@@ -266,6 +266,28 @@ impl Meter {
         self.denom_balance(before, after, owner, DENOM)
     }
 
+    // After the transfer, both IBC and the token factory check the
+    // burner module twice, debit it, then reduce the total supply.
+    #[cfg(feature = "wasm")]
+    fn module_burn(
+        &mut self,
+        credited: &impl Store,
+        after: &impl Store,
+        module: &[u8],
+        denom: &str,
+    ) -> Result<()> {
+        self.account(credited, module)?;
+        self.account(credited, module)?;
+        self.denom_balance(credited, after, module, denom)?;
+        let supply = bank::denom_key(bank::SUPPLY, denom.as_bytes());
+        self.read(credited, "bank", &supply)?;
+        match after.get("bank", &supply)? {
+            Some(raw) => self.set(&supply, &raw)?,
+            None => self.charge(KV.delete())?,
+        }
+        Ok(())
+    }
+
     fn denom_balance(
         &mut self,
         before: &impl Store,

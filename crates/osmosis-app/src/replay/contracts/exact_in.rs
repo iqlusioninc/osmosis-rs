@@ -97,19 +97,38 @@ pub(super) fn pay_input(
     Ok(payment)
 }
 
-// Price just the first plain bank send. Dispatch still owns the writes,
-// events and reply. Continue pricing only when this covers the entire response.
+// Price a plain payout, optionally preceded by a factory self-burn.
+// Continue pricing only when this covers the entire response. Dispatch
+// still owns the writes, events and reply.
 pub(super) fn price_payout(
     gas: &mut crate::wasm::SudoGas,
     store: &impl Store,
     contract: &str,
     response: &mut cosmwasm_std::Response,
 ) -> Result<bool> {
-    use cosmwasm_std::{BankMsg, CosmosMsg};
+    use cosmwasm_std::ReplyOn;
+    if let [burn, payout] = response.messages.as_mut_slice()
+        && let Some((super::factory::BURN, bytes)) = super::sdk_envelope(&burn.msg)
+        && matches!(burn.reply_on, ReplyOn::Never | ReplyOn::Error)
+    {
+        let staged = super::factory::price_burn(gas, store, contract, bytes, burn.gas_limit)?;
+        burn.gas_limit = None;
+        return price_send(gas, &staged.overlay(store), contract, payout);
+    }
     let single = response.messages.len() == 1;
     let Some(sub) = response.messages.first_mut() else {
         return Ok(true);
     };
+    Ok(price_send(gas, store, contract, sub)? && single)
+}
+
+fn price_send(
+    gas: &mut crate::wasm::SudoGas,
+    store: &impl Store,
+    contract: &str,
+    sub: &mut cosmwasm_std::SubMsg,
+) -> Result<bool> {
+    use cosmwasm_std::{BankMsg, CosmosMsg};
     let msg = match &sub.msg {
         CosmosMsg::Bank(BankMsg::Send { to_address, amount }) => {
             let [coin] = amount.as_slice() else {
@@ -137,11 +156,10 @@ pub(super) fn price_payout(
         // Only this fully charged message may proceed through normal
         // dispatch. A capped but unpriced message must still stop replay.
         sub.gas_limit = None;
-        return Ok(single
-            && matches!(
-                sub.reply_on,
-                cosmwasm_std::ReplyOn::Never | cosmwasm_std::ReplyOn::Error
-            ));
+        return Ok(matches!(
+            sub.reply_on,
+            cosmwasm_std::ReplyOn::Never | cosmwasm_std::ReplyOn::Error
+        ));
     }
     Ok(false)
 }

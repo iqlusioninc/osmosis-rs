@@ -54,6 +54,8 @@ pub(crate) struct Charge {
     pub liquidity: LegacyDec,
     pub spread: LegacyDec,
     pub crossed: Option<i64>,
+    #[cfg(feature = "wasm")]
+    pub tick_bytes: usize,
 }
 
 /// Amounts and final pool state for a single-pool swap.
@@ -211,6 +213,8 @@ impl Swap {
                 liquidity: decimal(&self.liquidity)?,
                 spread: decimal(&step.spread)?,
                 crossed: (step.price == boundary).then_some(next.index),
+                #[cfg(feature = "wasm")]
+                tick_bytes: next.value_bytes,
             });
             self.spread += step.spread;
             self.remaining -= spent;

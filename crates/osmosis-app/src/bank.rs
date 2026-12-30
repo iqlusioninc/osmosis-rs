@@ -42,8 +42,16 @@ pub fn balance(store: &(impl Store + ?Sized), owner: &str, denom: &str) -> Resul
 }
 
 fn balance_for(store: &(impl Store + ?Sized), owner: &[u8], denom: &str) -> Result<Int> {
+    balance_of(owner, denom, |key| store.get("bank", key))
+}
+
+pub(crate) fn balance_of(
+    owner: &[u8],
+    denom: &str,
+    read: impl FnOnce(&[u8]) -> Result<Option<Vec<u8>>>,
+) -> Result<Int> {
     let key = key(owner, denom)?;
-    match store.get("bank", &key)? {
+    match read(&key)? {
         Some(raw) => stored_amount(&raw),
         None => Ok(Int::zero()),
     }

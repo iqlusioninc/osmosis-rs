@@ -83,7 +83,39 @@ pub(super) fn apply(
     bytes: &[u8],
     action: Action,
 ) -> Result<Movement> {
+    movement(store, sender, &decode(bytes)?, action)
+}
+
+// Validate and stage a self-burn in a private overlay. Only regular
+// submessage dispatch publishes the writes and events.
+pub(super) fn price_burn(
+    gas: &mut crate::wasm::SudoGas,
+    store: &impl Store,
+    sender: &str,
+    bytes: &[u8],
+    requested: Option<u64>,
+) -> Result<Changes> {
+    use crate::replay::meter::Meter;
     let msg: SupplyChange = decode(bytes)?;
+    let staged = movement(store, sender, &msg, Action::Burn)?.changes;
+    Meter::pool_submessage(gas, requested, |meter| {
+        meter.factory_burn(
+            store,
+            &staged.overlay(store),
+            sender,
+            &msg.amount.denom,
+            &amount(&msg.amount.amount)?,
+        )
+    })?;
+    Ok(staged)
+}
+
+fn movement(
+    store: &impl Store,
+    sender: &str,
+    msg: &SupplyChange,
+    action: Action,
+) -> Result<Movement> {
     ensure!(msg.sender == sender, "factory signer mismatch");
     balances::address(sender)?;
     let denom = &msg.amount.denom;
