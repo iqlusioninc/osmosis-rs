@@ -28,6 +28,17 @@ impl OrderedStore for Empty {
     }
 }
 
+// Keep the keeper's field order in the WAT fixture. Constructing these
+// keys through a JSON map would also accept the old sorted payload.
+fn input_key(addr: &[u8], denom: &str, minimum: &str) -> Vec<u8> {
+    let message = format!(
+        r#"{{"swap_exact_amount_in":{{"sender":"{TRADER}","token_in":{{"denom":"{denom}","amount":"7"}},"token_out_denom":"uout","token_out_min_amount":"{minimum}","swap_fee":"0.012300000000000000"}}}}"#
+    );
+    let mut key = cosmos_sdk_store::wasmd::storage_prefix(addr);
+    key.extend_from_slice(message.as_bytes());
+    key
+}
+
 fn pool(dir: &std::path::Path) -> Result<Changes> {
     let wat = include_str!("../../../../tests/fixtures/abi.wat").replace(
         "(call $read (i32.const 16))",
@@ -146,14 +157,12 @@ fn pool(dir: &std::path::Path) -> Result<Changes> {
         }}),
         ok(json!({"token_out":output})),
     )?;
-    let sudo_input = |minimum: &str| {
-        json!({"swap_exact_amount_in":{
-            "sender":TRADER,"token_in":input,"token_out_denom":"uout",
-            "token_out_min_amount":minimum,"swap_fee":"0.012300000000000000"
-        }})
-    };
     for limit in ["3", "4"] {
-        reply(sudo_input(limit), json!({"error":"swap rejected"}))?;
+        state.set(
+            "wasm",
+            input_key(&addr, "ucash", limit),
+            serde_json::to_vec(&json!({"error":"swap rejected"}))?,
+        );
     }
     let received: cosmwasm_std::Response = cosmwasm_std::Response::new()
         .add_message(BankMsg::Send {
@@ -161,9 +170,11 @@ fn pool(dir: &std::path::Path) -> Result<Changes> {
             amount: vec![Funds::new(3u128, "uout")],
         })
         .set_data(br#"{"token_out_amount":"3"}"#.as_slice());
-    let mut accepted = sudo_input("2");
-    accepted["swap_exact_amount_in"]["token_in"]["denom"] = json!("uosmo");
-    reply(accepted, json!({"ok":received}))?;
+    state.set(
+        "wasm",
+        input_key(&addr, "uosmo", "2"),
+        serde_json::to_vec(&json!({"ok":received}))?,
+    );
     state.set(
         "bank",
         [balances::prefix(&user)?, b"uosmo".to_vec()].concat(),
@@ -528,7 +539,8 @@ fn the_v33_pool_model_only_queries_the_spread_factor() -> Result<()> {
         let mut writes = Changes::default();
         let store = state.overlay(&Empty);
         let mut dispatch = Dispatch::new(&store, &mut writes, &mut vm, 0, &header, &mut activity);
-        dispatch.check_pool(9).map(drop)
+        let (pool, _) = dispatch.check_pool(9)?;
+        dispatch.pool_spread(&pool.address).map(drop)
     };
     check(&state)?;
     let address = balances::address(ADAPTER)?;
@@ -929,10 +941,7 @@ fn orderbook_liquidity_requires_matching_sudo_and_query_rejections() -> Result<(
     let key = |request| -> Result<Vec<u8>> {
         Ok([prefix.as_slice(), &serde_json::to_vec(&request)?].concat())
     };
-    let sudo = key(json!({"swap_exact_amount_in":{
-        "sender":TRADER,"token_in":token,"token_out_denom":"uout",
-        "token_out_min_amount":"4","swap_fee":spread,
-    }}))?;
+    let sudo = input_key(&balances::address(ADAPTER)?, "ucash", "4");
     let query = |name: &str| {
         key(json!({(name):{
             "token_in":token,"token_out_denom":"uout","swap_fee":spread,

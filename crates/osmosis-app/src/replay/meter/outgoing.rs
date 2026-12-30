@@ -257,6 +257,15 @@ impl Meter {
     }
 
     fn sudo_setup(&mut self, store: &impl Store, contract: &str) -> Result<()> {
+        self.wasm_setup(store, contract, "Loading CosmWasm module: sudo")
+    }
+
+    pub(super) fn wasm_setup(
+        &mut self,
+        store: &impl Store,
+        contract: &str,
+        descriptor: &'static str,
+    ) -> Result<()> {
         let addr = balances::address(contract)?;
         self.read(store, wasmd::STORE, &wasmd::contract_key(&addr))?;
         let id = crate::wasm::contract_code_id(store, &addr)?;
@@ -266,10 +275,7 @@ impl Meter {
         // The keeper's pin index alone determines the setup discount.
         let pinned = store.get(wasmd::STORE, &wasmd::pin_key(id))?.is_some();
         self.0
-            .consume(
-                cosmos_sdk_wasmd::events::setup_cost(pinned),
-                "Loading CosmWasm module: sudo",
-            )
+            .consume(cosmos_sdk_wasmd::events::setup_cost(pinned), descriptor)
             .map_err(|e| anyhow::anyhow!("contract setup gas: {e:?}"))?;
         Ok(())
     }

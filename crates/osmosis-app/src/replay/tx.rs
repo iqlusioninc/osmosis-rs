@@ -570,7 +570,8 @@ fn admit(
     #[cfg(feature = "wasm")]
     if let Some(hooks) = &hooks {
         let tracked = hooks.track(
-            vm.context("smart account requires a Wasm runtime")?,
+            vm.as_deref_mut()
+                .context("smart account requires a Wasm runtime")?,
             &changes.overlay(store),
             index,
         )?;
@@ -581,6 +582,14 @@ fn admit(
     let metered = match payment.as_ref() {
         #[cfg(feature = "wasm")]
         _ if hooks.is_some() => None,
+        // Authentication without a Wasm runtime cannot execute pool
+        // contracts and should not require their route proofs.
+        #[cfg(feature = "wasm")]
+        _ if vm.is_none()
+            && matches!(body.messages.as_slice(),[msg] if msg.type_url==super::swaps::EXACT_IN) =>
+        {
+            None
+        }
         Some(fee) if super::meter::covers(store, fee, &body.messages, had_key)? => Some(fee),
         _ => None,
     };
@@ -706,6 +715,76 @@ mod tests {
         assert!(!meter::covers(&Unused, &fee, &messages, true)?);
         messages.swap(0, 1);
         assert!(!meter::covers(&Unused, &fee, &messages, true)?);
+        Ok(())
+    }
+
+    #[cfg(feature = "wasm")]
+    #[test]
+    fn pool_meter_only_starts_on_a_supported_direct_input_route() -> Result<()> {
+        use crate::replay::{meter, swaps};
+        struct Routes;
+        impl Store for Routes {
+            fn get(&self, store: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+                if store == "gamm" {
+                    if key == crate::pools::gamm_key(1) {
+                        return Ok(Some(hex::decode(
+                            include_str!("../../tests/fixtures/pool-1.hex").trim(),
+                        )?));
+                    }
+                    return Ok(None);
+                }
+                assert_eq!(store, "poolmanager");
+                match key {
+                    b"\x021" => Ok(Some(Vec::new())),
+                    b"\x022" => Ok(Some(vec![8, 2])),
+                    b"\x023" => Ok(Some(vec![8, 3])),
+                    _ => anyhow::bail!("missing route"),
+                }
+            }
+        }
+        let fee = FeePayment {
+            pool: None,
+            denom: "uosmo",
+            amount: cosmos_sdk_math::Int::one(),
+        };
+        let swap = |ids: &[u64], input: &str| Any {
+            type_url: swaps::EXACT_IN.into(),
+            value: swaps::ExactIn {
+                routes: ids
+                    .iter()
+                    .map(|id| swaps::Route {
+                        pool_id: *id,
+                        denom: format!("out{id}"),
+                    })
+                    .collect(),
+                token_in: crate::replay::Coin {
+                    denom: input.to_owned(),
+                    amount: b"10".to_vec(),
+                },
+                ..Default::default()
+            }
+            .encode_to_vec(),
+        };
+        for ids in [&[3][..], &[1, 3, 2]] {
+            let msg = swap(ids, "uosmo");
+            assert!(meter::covers(
+                &Routes,
+                &fee,
+                std::slice::from_ref(&msg),
+                true
+            )?);
+            assert!(!meter::covers(&Routes, &fee, &[msg.clone(), msg], true)?);
+        }
+        for ids in [&[1][..], &[2, 3], &[1, 1, 3]] {
+            assert!(!meter::covers(&Routes, &fee, &[swap(ids, "uosmo")], true)?);
+        }
+        assert!(!meter::covers(
+            &Routes,
+            &fee,
+            &[swap(&[1, 3], "ucash")],
+            true
+        )?);
+        assert!(meter::covers(&Routes, &fee, &[swap(&[4], "uosmo")], true).is_err());
         Ok(())
     }
 

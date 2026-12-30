@@ -8,7 +8,28 @@ use cosmwasm_std::ContractResult;
 use osmosis_state::{Changes, OrderedStore, Store};
 use serde_json::json;
 
-use super::{Coin, Dispatch, MAX_DEPTH, amount, balances, fees, funds, swaps};
+use super::{Coin, Dispatch, MAX_DEPTH, amount, balances, fees, funds, send, swaps};
+use crate::replay::meter::{
+    Meter,
+    pool::{Call, Input},
+};
+
+// Field order is visible to the VM. The v33 Go encoder visits the
+// fields of SwapExactAmountIn in declaration order. A JSON map sorts
+// both the outer fields and the coin fields, changing parsing gas.
+#[derive(serde::Serialize)]
+struct SwapExactAmountIn<'a> {
+    sender: &'a str,
+    token_in: &'a cosmwasm_std::Coin,
+    token_out_denom: &'a str,
+    token_out_min_amount: String,
+    swap_fee: String,
+}
+
+#[derive(serde::Serialize)]
+struct Sudo<'a> {
+    swap_exact_amount_in: SwapExactAmountIn<'a>,
+}
 
 const SUMTREE_V2_QUERY: &str = "calc_out_amount_given_in";
 const LIQUIDITY_ERROR: &str = "Orderbook ran out of liquidity during market order";
@@ -76,6 +97,42 @@ pub(super) fn pay_input(
     Ok(payment)
 }
 
+// Price only the first ordinary, uncapped bank send. Its payout uses
+// the same meter as sudo. Other submessages still run through dispatch.
+fn payout(contract: &str, response: &cosmwasm_std::Response) -> Result<Option<(String, String)>> {
+    use cosmwasm_std::{BankMsg, CosmosMsg};
+    let Some(sub) = response.messages.first() else {
+        return Ok(None);
+    };
+    if sub.gas_limit.is_some() {
+        return Ok(None);
+    }
+    match &sub.msg {
+        CosmosMsg::Bank(BankMsg::Send { to_address, amount }) => {
+            let [coin] = amount.as_slice() else {
+                return Ok(None);
+            };
+            if coin.amount.is_zero() {
+                return Ok(None);
+            }
+            fees::validate_denom(&coin.denom)?;
+            Ok(Some((to_address.clone(), coin.denom.clone())))
+        }
+        msg => {
+            let Some((send::MSG_SEND, bytes)) = super::sdk_envelope(msg) else {
+                return Ok(None);
+            };
+            let msg: send::Send = super::decode(bytes)?;
+            ensure!(msg.from == contract, "contract bank signer mismatch");
+            let [coin] = msg.coins.as_slice() else {
+                return Ok(None);
+            };
+            msg.payment()?;
+            Ok(Some((msg.to, coin.denom.clone())))
+        }
+    }
+}
+
 impl<S: OrderedStore> Dispatch<'_, '_, S> {
     pub(super) fn swap_input(
         &mut self,
@@ -89,9 +146,13 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         let output = &hop.token_out;
         fees::validate_denom(output)?;
         ensure!(&input.denom != output, "same denomination swap");
-        let (pool, address, spread) = self.check_pool(id)?;
+        // Take the meter once. No gas total is claimed for a later hop
+        // after unpriced contract responses or pool volume updates.
+        let mut meter = self.pool_meter.take();
+        let (pool, address) = self.check_pool(id)?;
+        let state = self.changes.overlay(self.store);
         fees::validate_denom(&input.denom)?;
-        let rate = fees::trading_pair_fee(&self.changes.overlay(self.store), &input.denom, output)?;
+        let rate = fees::trading_pair_fee(&state, &input.denom, output)?;
         let quote = fees::exact_in(&amount(&input.amount)?, &rate)?;
         ensure!(quote.net.is_positive(), "zero transfer after taker fee");
         // The contract and its fallback query both receive the same net
@@ -103,30 +164,78 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
         // The VM must see the transferred funds. Keep that debit
         // separate so a rejected call can be priced on its input state.
         let (payment, start, writes, response) = {
-            let state = self.changes.overlay(self.store);
             let owner = balances::address(sender)?;
             let payment = pay_input(&state, &owner, &address, &input.denom, &quote, depth)?;
+            let request = br#"{"get_swap_fee":{}}"#;
+            let fee = if let Some(parent) = &mut meter {
+                let trade = Input {
+                    sender: &owner,
+                    denom: &input.denom,
+                    hop,
+                    quote: &quote,
+                };
+                parent.pool_step(|m| {
+                    let paid = m.pool_fee(&state, &trade)?;
+                    let before = paid.overlay(&state);
+                    let fee = m.pool_call(&before, &pool.address, Call::Query, |gas| {
+                        self.vm
+                            .metered_query(&before, self.index, &pool.address, request, gas)
+                    })?;
+                    m.pool_payment(
+                        &before,
+                        &payment.overlay(&state),
+                        &owner,
+                        &address,
+                        &input.denom,
+                    )?;
+                    Ok(fee)
+                })?
+            } else {
+                self.vm
+                    .query(&state, Some(self.index), &pool.address, request)?
+            };
+            let spread = crate::pools::output::spread(&fee)?;
             self.events.taker_fee(sender, &quote.fee, &input.denom)?;
             self.events
                 .transfer(sender, &pool.address, &token.to_string())?;
             let start = balances::balance(&state, sender, output)?;
-            let payload = serde_json::to_vec(&json!({
-                "swap_exact_amount_in":{
-                    "sender":sender,"token_in":token,"token_out_denom":output,
-                    "token_out_min_amount":minimum.to_string(),"swap_fee":spread.to_string()
-                }
-            }))?;
+            let payload = serde_json::to_vec(&Sudo {
+                swap_exact_amount_in: SwapExactAmountIn {
+                    sender,
+                    token_in: &token,
+                    token_out_denom: output,
+                    token_out_min_amount: minimum.to_string(),
+                    swap_fee: spread.to_string(),
+                },
+            })?;
             ensure!(
                 depth <= MAX_DEPTH,
                 "contract call depth exceeds replay limit"
             );
-            let (writes, result) = self.vm.dispatch_result(
-                &payment.overlay(&state),
-                self.index,
-                &pool.address,
-                None,
-                &payload,
-            )?;
+            let funded = payment.overlay(&state);
+            let (writes, result) = if let Some(parent) = &mut meter {
+                parent.pool_step(|m| {
+                    m.pool_call(&funded, &pool.address, Call::Sudo, |gas| {
+                        let (writes, result) = self.vm.metered_sudo(
+                            &funded,
+                            self.index,
+                            &pool.address,
+                            &payload,
+                            gas,
+                        )?;
+                        if let ContractResult::Ok(response) = &result
+                            && let Some((recipient, denom)) = payout(&pool.address, response)?
+                            && !send::blocked(&balances::address(&recipient)?)
+                        {
+                            Meter::payout_prefix(gas, &writes.overlay(&funded), &address, &denom)?;
+                        }
+                        Ok((writes, result))
+                    })
+                })?
+            } else {
+                self.vm
+                    .dispatch_result(&funded, self.index, &pool.address, None, &payload)?
+            };
             let response = match result {
                 ContractResult::Ok(response) => response,
                 ContractResult::Err(error) => {

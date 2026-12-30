@@ -200,7 +200,7 @@ impl SudoGas {
 }
 
 enum Access<'a> {
-    Query(usize),
+    Query(usize, Option<&'a mut SudoGas>),
     Write(Option<&'a mut SudoGas>),
 }
 
@@ -276,7 +276,7 @@ impl<'a> Runtime<'a> {
             .get_or_load(digest, || self.budget.compile(self.dir, digest))?
             .context("all compiled modules are in use")?;
         let (writable, depth, meter) = match access {
-            Access::Query(depth) => (false, depth, None),
+            Access::Query(depth, meter) => (false, depth, meter),
             Access::Write(meter) => (true, 0, meter),
         };
         let mut host = Host::new(store, &addr, writable);
@@ -417,13 +417,54 @@ impl<'a> Runtime<'a> {
             "invalid contract query size"
         );
         let env = self.env(contract, index);
-        let (_, response) =
-            self.invoke(store, contract, Access::Query(depth), index, |instance| {
+        let (_, response) = self.invoke(
+            store,
+            contract,
+            Access::Query(depth, None),
+            index,
+            |instance| {
                 let result =
                     call_query(instance, &env, msg).map_err(|e| anyhow!("VM query: {e}"))?;
                 Ok((result, 0))
-            })?;
+            },
+        )?;
         Ok(response)
+    }
+
+    /// Keep the read-only VM boundary and the same decode limit as
+    /// call_query. The SDK charges the original JSON envelope, including
+    /// base64 overhead, before the pool module decodes the result.
+    pub(crate) fn metered_query(
+        &mut self,
+        store: &impl OrderedStore,
+        index: u32,
+        contract: &str,
+        msg: &[u8],
+        gas: &mut SudoGas,
+    ) -> Result<Vec<u8>> {
+        ensure!(
+            (1..=MAX_QUERY_BYTES).contains(&msg.len()),
+            "invalid contract query size"
+        );
+        let env = cosmwasm_vm::to_vec(&self.env(contract, Some(index)))?;
+        let (_, result) = self.invoke(
+            store,
+            contract,
+            Access::Query(0, Some(gas)),
+            Some(index),
+            |instance| {
+                let raw = cosmwasm_vm::call_query_raw(instance, &env, msg)?;
+                let result: ContractResult<Binary> = cosmwasm_vm::from_slice(&raw, 256 * 1024)?;
+                Ok((result, u64::try_from(raw.len())?))
+            },
+        )?;
+        match result {
+            ContractResult::Ok(data) => {
+                serde_json::from_slice::<serde_json::Value>(&data)?;
+                Ok(data.to_vec())
+            }
+            ContractResult::Err(reason) => bail!("contract query failed: {reason}"),
+        }
     }
 
     /// The pool module uses sudo after transferring the swap input.
