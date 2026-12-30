@@ -242,7 +242,8 @@ fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Re
         limit["recv_packet"]["packet"]["data"]["receiver"],
         data.receiver
     );
-    tx::receive_account(&state, &mut changes, &data.receiver)?;
+    let recipient = bank::address(&data.receiver)?;
+    tx::ensure_recipient(&state, &mut changes, &recipient)?;
     relay::write_ack(&mut changes, &packet, &empty_contract_ack()?);
     state.check(&changes)?;
     let after = changes.overlay(&state);
@@ -251,7 +252,7 @@ fn receive_binds_the_original_packet_and_writes_the_intermediary_and_ack() -> Re
     let mut bad = msg.clone();
     bad.proof_commitment.clear();
     assert!(relay::receive(&after, &header, &msg.signer, bad, &mut repeated).is_err());
-    tx::receive_account(&after, &mut repeated, &data.receiver)?;
+    tx::ensure_recipient(&after, &mut repeated, &recipient)?;
     assert_eq!(repeated.iter().count(), 0);
     Ok(())
 }

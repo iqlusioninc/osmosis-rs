@@ -1560,6 +1560,10 @@ When a receipt mints a voucher, the v8 transfer keeper checks the trace
 and bank metadata independently. It creates missing records in the same
 cache as the mint and transfer, preserving any existing custom metadata.
 A missing proof or a trace inconsistent with the local path stops replay.
+The shared v8 keeper selects the bank calls for both receipts and
+refunds. Incoming escrow releases and payouts of minted vouchers check
+the bank's blocked addresses even when no recipient account is stored.
+The bank allows transfers to `protorev`.
 
 A return removes the source hop and transfers from the destination
 channel's escrow account. The module-wide total decreases without

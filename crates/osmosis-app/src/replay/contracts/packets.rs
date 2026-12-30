@@ -15,7 +15,10 @@ use celestia_proto::ibc::{
 };
 use cosmos_sdk_ibc::{
     acknowledgement,
-    transfer::{self, ReceiveAction},
+    transfer::{
+        self, ReceiveAction,
+        credit::{Credit, Flow, Operation},
+    },
 };
 use cosmos_sdk_store::wasmd;
 use cosmwasm_std::{Binary, Coin, ContractResult, Response};
@@ -180,7 +183,15 @@ impl Transfer {
             packet.destination_port.as_str(),
             packet.destination_channel.as_str(),
         );
-        Self::credit(store, destination, token, &self.receiver, value, changes)
+        Self::credit(
+            store,
+            Flow::Receipt,
+            destination,
+            token,
+            &self.receiver,
+            value,
+            changes,
+        )
     }
 
     fn refund_tokens(&self, store: &impl Store, source: (&str, &str)) -> Result<(String, Changes)> {
@@ -190,6 +201,7 @@ impl Transfer {
         ensure!(value.is_positive(), "empty voucher transfer");
         Self::credit(
             store,
+            Flow::Refund,
             source,
             token,
             &self.sender,
@@ -200,30 +212,56 @@ impl Transfer {
 
     fn credit(
         store: &impl Store,
+        flow: Flow,
         channel: (&str, &str),
         (action, denom): (ReceiveAction, String),
         recipient: &str,
         value: cosmos_sdk_math::Int,
         mut changes: Changes,
     ) -> Result<(String, Changes)> {
-        let owner = tx::receive_account(store, &mut changes, recipient)?;
-        match action {
-            ReceiveAction::Mint => {
-                let module = bank::module(transfer::PORT_ID);
-                bank::mint(store, &mut changes, &module, &denom, &value)?;
-                bank::transfer(store, &mut changes, &module, &owner, &denom, &value)?;
-            }
-            ReceiveAction::Unescrow => {
-                let escrow = transfer::escrow_address(channel.0, channel.1);
-                bank::transfer(store, &mut changes, &escrow, &owner, &denom, &value)?;
-                crate::replay::ibc::transfer::adjust_escrow(
-                    store,
-                    &mut changes,
-                    &denom,
-                    &value.neg(),
-                )?;
-            }
-        }
+        let owner = bank::address(recipient)?;
+        let module = bank::module(transfer::PORT_ID);
+        let credit = Credit {
+            host: crate::IBC_HOST,
+            flow,
+            action,
+        };
+        ensure!(
+            !credit.blocked(&owner, &module, crate::replay::send::blocked),
+            "blocked transfer recipient"
+        );
+        credit
+            .execute(channel, |op| {
+                let from = match op {
+                    Operation::Mint => {
+                        return bank::mint(store, &mut changes, &module, &denom, &value);
+                    }
+                    Operation::SendFromModule => {
+                        // The v8 bank checks its block list independently of
+                        // the transfer keeper, even for a fresh recipient.
+                        ensure!(
+                            !crate::replay::send::blocked(&owner),
+                            "blocked transfer recipient"
+                        );
+                        module
+                    }
+                    Operation::SendFromAddress => {
+                        bail!("unsupported direct module payout for Osmosis v33")
+                    }
+                    Operation::Unescrow(from) => from,
+                    Operation::ReduceEscrow => {
+                        return crate::replay::ibc::transfer::adjust_escrow(
+                            store,
+                            &mut changes,
+                            &denom,
+                            &value.neg(),
+                        );
+                    }
+                };
+                bank::transfer(store, &mut changes, &from, &owner, &denom, &value)?;
+                tx::ensure_recipient(store, &mut changes, &owner)
+            })
+            .map_err(transfer::credit::Error::into_inner)?;
         Ok((denom, changes))
     }
 }

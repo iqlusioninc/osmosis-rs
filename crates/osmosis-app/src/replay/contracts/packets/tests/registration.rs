@@ -111,3 +111,30 @@ fn existing_conflicting_trace_still_stops_replay() -> Result<()> {
     );
     Ok(())
 }
+
+// The bank checks the registered address even when there is no account
+// record. A missing module account must not cause a normal user allocation.
+#[test]
+fn credit_honors_module_policy_before_recipient_creation() -> Result<()> {
+    let (mut data, packet) = receipt()?;
+    let module = |name| bech32::encode("osmo", bank::module(name).to_base32(), Variant::Bech32);
+    data.receiver = module("transfer")?;
+    let blocked = data.receive_tokens(&Empty, &packet);
+    assert!(blocked.is_err_and(|e| e.to_string().contains("blocked transfer recipient")));
+
+    // This module is explicitly allowed by the v33 bank. The transfer
+    // keeper must not use the stricter token factory module list here.
+    data.receiver = module("protorev")?;
+    let (denom, changes) = data.receive_tokens(&Empty, &packet)?;
+    let updated = changes.overlay(&Empty);
+    assert_eq!(
+        bank::balance(&updated, &data.receiver, &denom)?.to_string(),
+        "7"
+    );
+
+    data.receiver = module("mint")?;
+    data.denom = "transfer/channel-2/uosmo".into();
+    let returning = data.receive_tokens(&Empty, &packet);
+    assert!(returning.is_err_and(|e| e.to_string().contains("blocked transfer recipient")));
+    Ok(())
+}
