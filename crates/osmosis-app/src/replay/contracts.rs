@@ -503,18 +503,13 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
     // CosmWasm pools are active in v33. GetSpreadFactor reads a
     // LegacyDec, which the router encodes with 18 fractional digits.
     fn pool_spread(&mut self, contract: &str) -> Result<fees::LegacyDec> {
-        #[derive(serde::Deserialize)]
-        struct Response {
-            swap_fee: String,
-        }
         let fee = self.vm.query(
             &self.changes.overlay(self.store),
             Some(self.index),
             contract,
             br#"{"get_swap_fee":{}}"#,
         )?;
-        let response: Response = serde_json::from_slice(&fee)?;
-        Ok(fees::LegacyDec::from_str_go(&response.swap_fee)?)
+        crate::pools::output::spread(&fee)
     }
 
     fn native(&mut self, sender: &str, trade: &swaps::Trade) -> Result<Vec<u8>> {

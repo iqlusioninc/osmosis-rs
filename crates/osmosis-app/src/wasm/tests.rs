@@ -774,3 +774,62 @@ fn contract_storage_counts_prefixed_keys_and_stops_at_the_first_overrun() -> Res
     assert_eq!(host.changes.iter().count(), 0);
     Ok(())
 }
+
+// Two legs of the route at 79,292,500 use the same contract in opposite
+// directions. Pool registration and directional fees come from proofs.
+// The read-only v33 EstimateSwapExactAmountOut returns 926103 on this pair.
+#[test]
+fn contract_output_query_prices_each_visit_in_reverse_order() -> Result<()> {
+    use crate::replay::recorded::Recording;
+    use osmosis_verify::chain::{Config, Follower};
+    use serde_json::{Value, json};
+
+    const A: &str = "ibc/498A0751C798A0D9A389AA3691123DADA57DAA4FE165D5C75894505B876BA6E4";
+    const B: &str = "ibc/D189335C6E4A68B513C10AB227BF1C1D38C746766278BA3EEB4FB14124F1D858";
+    let rpc = Recording(serde_json::from_str(include_str!(
+        "../../../osmosis-verify/tests/fixtures/pool-1212-79292499.json"
+    ))?);
+    let hash = hex::decode("47447EB27F3A06831B84D31BD26C9D27B71973DD3C65DF0AF26C312914837D08")?;
+    let mut follower = Follower::new(&rpc, 79_292_499, &hash, Config::default())?;
+    let verified = follower.advance(&rpc, ctypes::Time::from_unix(1_798_412_250, 0))?;
+    let state = osmosis_verify::state::State::new(&rpc, &verified);
+    let query = br#"{"stargate":{"path":"/osmosis.poolmanager.v1beta1.Query/EstimateSwapExactAmountOut","data":"GkkIvAkSRGliYy80OThBMDc1MUM3OThBMEQ5QTM4OUFBMzY5MTEyM0RBREE1N0RBQTRGRTE2NUQ1Qzc1ODk0NTA1Qjg3NkJBNkU0GkkIvAkSRGliYy9EMTg5MzM1QzZFNEE2OEI1MTNDMTBBQjIyN0JGMUMxRDM4Qzc0Njc2NjI3OEJBM0VFQjRGQjE0MTI0RjFEODU4Iko5MjYxMDNpYmMvNDk4QTA3NTFDNzk4QTBEOUEzODlBQTM2OTExMjNEQURBNTdEQUE0RkUxNjVENUM3NTg5NDUwNUI4NzZCQTZFNA=="}}"#;
+
+    // Supply the transmuter's responses without shipping its Wasm code.
+    let mut calls = 0;
+    let mut smart = |_: &dyn OrderedStore, address: &str, msg: &[u8]| -> Result<Vec<u8>> {
+        assert_eq!(
+            address,
+            "osmo10c8y69yylnlwrhu32ralf08ekladhfknfqrjsy9yqc9ml8mlxpqq2sttzk"
+        );
+        let index = calls;
+        calls += 1;
+        let request: Value = serde_json::from_slice(msg)?;
+        if index == 0 || index == 2 {
+            assert_eq!(request, json!({"get_swap_fee":{}}));
+            return Ok(br#"{"swap_fee":"0"}"#.to_vec());
+        }
+        let (input, output) = if index == 1 { (B, A) } else { (A, B) };
+        assert_eq!(
+            request,
+            json!({"calc_in_amt_given_out":{
+                "token_in_denom":input,"token_out":{"denom":output,"amount":"926103"},
+                "swap_fee":"0.000000000000000000"
+            }})
+        );
+        Ok(serde_json::to_vec(
+            &json!({"token_in":{"denom":input,"amount":"926103"}}),
+        )?)
+    };
+    let mut host = Host::new(&state, &[1; 32], false);
+    assert!(host.query(query).is_err());
+    host.smart = Some(&mut smart);
+    let cosmwasm_std::SystemResult::Ok(cosmwasm_std::ContractResult::Ok(value)) =
+        host.query(query)?
+    else {
+        bail!("missing estimate")
+    };
+    assert_eq!(value.as_slice(), br#"{"token_in_amount":"926103"}"#);
+    assert_eq!(calls, 4);
+    Ok(())
+}
