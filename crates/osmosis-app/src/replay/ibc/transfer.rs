@@ -19,7 +19,7 @@ use celestia_proto::{
 };
 use cosmos_sdk_capability as capability;
 use cosmos_sdk_coins::escrow;
-use cosmos_sdk_ibc::transfer::SendAction;
+use cosmos_sdk_ibc::transfer::{SendAction, debit::Operation as DebitOperation};
 use cosmos_sdk_ibc::{host, packet, transfer};
 use cosmos_sdk_json::decode::{Kind, Value};
 use cosmos_sdk_math::Int;
@@ -203,23 +203,47 @@ fn debit(
     action: SendAction,
     before: impl FnOnce() -> Result<Changes>,
 ) -> Result<Changes> {
-    ensure!(
-        crate::replay::send::enabled_for(store, [denom])?,
-        "bank sends disabled"
-    );
+    // v8 applies both bank policies before the token factory hook.
+    crate::IBC_HOST.check_send(
+        &mut (),
+        |_| {
+            ensure!(
+                crate::replay::send::enabled_for(store, [denom])?,
+                "bank sends disabled"
+            );
+            Ok(())
+        },
+        |_| {
+            ensure!(
+                !crate::replay::send::blocked(owner),
+                "blocked IBC transfer sender"
+            );
+            Ok(())
+        },
+    )?;
     let mut delta = before()?;
-    match action {
-        SendAction::Burn => {
-            let module = bank::module(PORT);
-            bank::transfer(store, &mut delta, owner, &module, denom, value)?;
-            bank::burn(store, &mut delta, &module, denom, value)?;
-        }
-        SendAction::Escrow(address) => {
-            bank::transfer(store, &mut delta, owner, &address, denom, value)?;
-            crate::replay::tx::ensure_recipient(store, &mut delta, &address)?;
-            adjust_escrow(store, &mut delta, denom, value)?;
-        }
-    }
+    action
+        .debit(|operation| -> Result<()> {
+            match operation {
+                DebitOperation::Escrow(address) => {
+                    bank::transfer(store, &mut delta, owner, &address, denom, value)?;
+                    crate::replay::tx::ensure_recipient(store, &mut delta, &address)?;
+                }
+                DebitOperation::IncreaseEscrow => {
+                    adjust_escrow(store, &mut delta, denom, value)?;
+                }
+                DebitOperation::SendToModule => {
+                    let module = bank::module(PORT);
+                    bank::transfer(store, &mut delta, owner, &module, denom, value)?;
+                }
+                DebitOperation::Burn => {
+                    let module = bank::module(PORT);
+                    bank::burn(store, &mut delta, &module, denom, value)?;
+                }
+            }
+            Ok(())
+        })
+        .map_err(transfer::debit::Error::into_inner)?;
     Ok(delta)
 }
 
