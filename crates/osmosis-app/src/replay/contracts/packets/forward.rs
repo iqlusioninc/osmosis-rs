@@ -18,8 +18,11 @@ use prost::Message;
 
 use super::{Transfer, amount, decode, relay};
 
-const RULES: pfm::MemoRules =
-    pfm::MemoRules::for_release(pfm::PacketForwardVersion::UpstreamV8_2_0);
+const MIDDLEWARE: pfm::Middleware = pfm::Middleware::for_releases(
+    pfm::PacketForwardVersion::UpstreamV8_2_0,
+    crate::MODULES.ibc,
+)
+.expect("Osmosis v33 packet-forward and IBC host releases");
 
 fn route(memo: &str) -> Result<Option<pfm::ForwardMetadata>> {
     let source = memo.as_bytes();
@@ -60,7 +63,8 @@ fn route(memo: &str) -> Result<Option<pfm::ForwardMetadata>> {
             );
         }
     }
-    RULES
+    MIDDLEWARE
+        .rules()
         .decode_metadata(&root, source)
         .map_err(anyhow::Error::msg)
 }
@@ -75,19 +79,38 @@ pub(super) struct Request {
     retries: u8,
 }
 
-impl Request {
-    pub(super) fn parse(packet: &Packet, data: &Transfer) -> Result<Option<Self>> {
+/// Only the middleware can reject a route on chain. Unsupported replay
+/// inputs still stop the local transition before any receipt is committed.
+pub(super) enum Decision {
+    Deliver,
+    Reject(Vec<u8>),
+    Forward(Request),
+}
+
+impl Decision {
+    pub(super) fn parse(packet: &Packet, data: &Transfer) -> Result<Self> {
         if data.memo.is_empty() {
-            return Ok(None);
+            return Ok(Self::Deliver);
         }
         let Some(route) = route(&data.memo)? else {
-            return Ok(None);
+            return Ok(Self::Deliver);
         };
+        let next = route.next.as_ref().and_then(|value| value.as_deref().ok());
+        if let Err(reason) = MIDDLEWARE.validate_route(
+            route.receiver.as_bytes(),
+            route.port.as_bytes(),
+            route.channel.as_bytes(),
+            next,
+        ) {
+            let cause = MIDDLEWARE.validation_message(reason, &route.port, &route.channel);
+            return Ok(Self::Reject(
+                MIDDLEWARE.error_acknowledgement(cause.as_bytes()),
+            ));
+        }
         ensure!(
             route.port == PORT_ID && route.channel == packet.destination_channel,
             "unsupported forwarding path"
         );
-        ensure!(!route.receiver.is_empty(), "missing forward receiver");
         let next = route
             .next
             .transpose()
@@ -106,7 +129,7 @@ impl Request {
             data.sender.as_bytes(),
         );
         let account = Codec::Auth("osmo").encode(&bytes)?;
-        Ok(Some(Self {
+        Ok(Self::Forward(Request {
             port: route.port,
             channel: route.channel,
             receiver: route.receiver,
@@ -116,7 +139,9 @@ impl Request {
             retries,
         }))
     }
+}
 
+impl Request {
     pub(super) fn transfer(
         &self,
         data: &Transfer,

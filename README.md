@@ -1347,9 +1347,13 @@ acknowledgement at 79,257,963 removes that record and completes the
 incoming packet. Replay uses the shared packet-forward v8.2.0 decoder for
 duration strings and numeric timeouts within the exact integer range of
 float64. It preserves the order of keys in a next-hop object and compacts
-embedded JSON strings. Replay requires one unambiguous route and a
-successful acknowledgement. Other channels, timeout retries and refunds
-of forwarded packets stop replay.
+embedded JSON strings. Replay requires one unambiguous route. When
+the middleware rejects a receiver, port or channel, the shared SDK
+encodes the error for Osmosis's ibc-go v8.8.0 host. The rate limiter
+rejects a receiver of at least 4,096 bytes first. Both failures keep the
+receipt and discard application writes. Successfully forwarded packets
+still require a successful acknowledgement. Other destination channels,
+timeout retries and refunds of forwarded packets stop replay.
 
 A Wasm hook credits the sender's local intermediary before calling the
 contract. A new recipient gets a base account. A successful hook must
@@ -1398,14 +1402,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,290,001. The 8,064 transactions and block handlers produced
-477,241 writes across 35,000 consecutive blocks. Each commit matched the
+reached 79,291,001. The 8,549 transactions and block handlers produced
+496,189 writes across 36,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,290,001 all 39 reopened store roots matched proofs from a
+through 79,291,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`634608E445E40838E22020D5363F56B85CBB7B29F9F9B02E165D26092ECE3833`.
+`4D95D419138E65B8043E1CD0977E2C8F11DE41A3DA127137662158B660381D9B`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

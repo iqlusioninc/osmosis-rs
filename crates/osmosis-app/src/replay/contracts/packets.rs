@@ -315,8 +315,7 @@ struct ReceiveCache {
 enum ReceiveAck {
     Success(Vec<u8>),
     Forwarded,
-    Rejected,
-    ForwardDisabled,
+    Error(Vec<u8>),
 }
 
 impl ReceiveAck {
@@ -329,7 +328,10 @@ impl ReceiveAck {
                 );
                 Ok(Self::Success(empty_contract_ack()?))
             }
-            Err(error) if super::rejection_code(&error).is_some() => Ok(Self::Rejected),
+            // ibc-hooks ErrWasmError
+            Err(error) if super::rejection_code(&error).is_some() => {
+                Ok(Self::Error(acknowledgement::error(6)))
+            }
             Err(error) => Err(error),
         }
     }
@@ -343,13 +345,8 @@ impl ReceiveCache {
         changes: &mut Changes,
         touched: &mut swaps::Activity,
     ) {
-        let error = match &ack {
-            ReceiveAck::Rejected => Some(6),        // ibc-hooks ErrWasmError
-            ReceiveAck::ForwardDisabled => Some(2), // denom alias ErrForwardDisabled
-            ReceiveAck::Forwarded | ReceiveAck::Success(_) => None,
-        };
-        if let Some(code) = error {
-            relay::write_ack(changes, packet, &acknowledgement::error(code));
+        if let ReceiveAck::Error(bytes) = &ack {
+            relay::write_ack(changes, packet, bytes);
             return;
         }
         changes.extend(self.changes);
@@ -516,24 +513,34 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
 
     fn receive_transfer(&mut self, packet: &Packet) -> Result<ReceiveAck> {
         let Some(mut data) = Transfer::incoming(self.store, &self.header.chain_id, packet)? else {
-            return Ok(ReceiveAck::ForwardDisabled);
+            // Denom alias ErrForwardDisabled, before the rate limiter.
+            return Ok(ReceiveAck::Error(acknowledgement::error(2)));
         };
-        let params: Params = decode(&read(self.store, transfer::PORT_ID, transfer::PARAMS_KEY)?)?;
-        ensure!(params.receive_enabled, "IBC receives disabled");
-        ensure!(!data.sender.trim().is_empty(), "empty transfer sender");
         let channel = &packet.destination_channel;
-        let forward = forward::Request::parse(packet, &data)?;
-        let call = if forward.is_none() {
+        let route = forward::Decision::parse(packet, &data)?;
+        let call = if matches!(route, forward::Decision::Deliver) {
             data.prepare(channel)?
         } else {
             None
         };
-        self.update_limit(Limit::Receive, packet, &data)?;
-        // The rate limiter wraps packet-forward middleware, so it sees
-        // the original receiver and memo. Only the transfer sees the override.
-        if let Some(request) = &forward {
-            data.receiver.clone_from(&request.account);
+        // The rate limiter wraps packet forwarding. Even a rejected
+        // route must pass it before the inner middleware can reply.
+        if data.receiver.len() >= 4096 {
+            // x/ibc-rate-limit ValidateReceiverAddress returns ErrBadMessage.
+            return Ok(ReceiveAck::Error(acknowledgement::error(3)));
         }
+        self.update_limit(Limit::Receive, packet, &data)?;
+        let forward = match route {
+            forward::Decision::Reject(bytes) => return Ok(ReceiveAck::Error(bytes)),
+            forward::Decision::Deliver => None,
+            forward::Decision::Forward(request) => {
+                data.receiver.clone_from(&request.account);
+                Some(request)
+            }
+        };
+        let params: Params = decode(&read(self.store, transfer::PORT_ID, transfer::PARAMS_KEY)?)?;
+        ensure!(params.receive_enabled, "IBC receives disabled");
+        ensure!(!data.sender.trim().is_empty(), "empty transfer sender");
         let (denom, received) = data.receive_tokens(&self.changes.overlay(self.store), packet)?;
         self.changes.extend(received);
         if let Some(request) = forward {
