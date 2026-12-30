@@ -26,7 +26,7 @@ pub(in crate::replay) struct Create {
     #[prost(string, tag = "1")]
     pub(in crate::replay) sender: String,
     #[prost(string, tag = "2")]
-    subdenom: String,
+    pub(in crate::replay) subdenom: String,
 }
 
 pub(in crate::replay) fn supports(url: &str) -> bool {

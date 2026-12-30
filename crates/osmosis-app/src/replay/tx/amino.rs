@@ -11,8 +11,12 @@ use serde_json::{Value, json};
 
 use super::{Body, Fee};
 use crate::replay::{
-    Coin, amount, decode, governance, registration::supply, rewards::withdraw::WITHDRAW, send,
-    staking::delegate, swaps,
+    Coin, amount, decode, governance,
+    registration::{self, supply},
+    rewards::withdraw::WITHDRAW,
+    send,
+    staking::delegate,
+    swaps,
 };
 
 #[cfg(feature = "wasm")]
@@ -110,6 +114,16 @@ pub(super) fn sign_bytes(
             }
             super::grant::CREATE | super::grant::LOCK | super::grant::PERIODIC => {
                 super::grant::legacy(entry)?
+            }
+            registration::CREATE => {
+                let msg: registration::Create = decode(&entry.value)?;
+                let mut value = serde_json::Map::new();
+                for (name, text) in [("sender", msg.sender), ("subdenom", msg.subdenom)] {
+                    if !text.is_empty() {
+                        value.insert(name.into(), Value::String(text));
+                    }
+                }
+                json!({"type":"osmosis/tokenfactory/create-denom","value":value})
             }
             supply::force::FORCE => {
                 let msg: supply::force::ForceTransfer = decode(&entry.value)?;

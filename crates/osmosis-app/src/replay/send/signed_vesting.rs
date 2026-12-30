@@ -62,6 +62,57 @@ fn signed_factory_fee_hook_gas_matches_osmosis_v33() -> Result<()> {
     check(include_str!("signed-factory-fee-oog.json"), 6, 6)
 }
 
+const AMINO_CREATE: &str = include_str!("signed-factory-fee-oog-amino.json");
+
+#[test]
+fn signed_amino_factory_creation_matches_osmosis_v33() -> Result<()> {
+    check(AMINO_CREATE, 7, 7)
+}
+
+#[test]
+fn signed_amino_factory_create_binds_the_subdenom() -> Result<()> {
+    let reference: Reference = serde_json::from_str(AMINO_CREATE)?;
+    let case = reference
+        .cases
+        .iter()
+        .find(|case| case.name == "fee-known-key/blocking-hook-post-oog")
+        .context("missing signed Amino create")?;
+    let mut raw = hex::decode(&case.tx)?;
+    let original = b"blocked";
+    let offsets = raw
+        .windows(original.len())
+        .enumerate()
+        .filter_map(|(offset, field)| (field == original).then_some(offset))
+        .collect::<Vec<_>>();
+    let [offset] = offsets.as_slice() else {
+        anyhow::bail!("expected one signed creation subdenom");
+    };
+    // Keep the wire length identical while replacing the signed field.
+    raw[*offset..*offset + original.len()].copy_from_slice(b"changed");
+
+    let mut block = ctypes::Block::default();
+    block.header.chain_id = reference.chain;
+    block.header.height = reference.height;
+    block.header.time = ctypes::Time::from_unix(reference.time, 123_456_789);
+    block.data.txs.push(ctypes::Tx(raw));
+    let parent = records(&reference.parent)?;
+    let mut writes = Changes::default();
+    let result = tx::authenticate_at(
+        &parent.overlay(&Empty),
+        &block,
+        0,
+        &mut writes,
+        #[cfg(feature = "wasm")]
+        None,
+    );
+    let error = result
+        .err()
+        .context("accepted a modified signed denomination")?;
+    assert_eq!(error.to_string(), "invalid legacy Amino signature");
+    assert_eq!(writes.iter().count(), 0);
+    Ok(())
+}
+
 #[test]
 fn signed_factory_authority_matches_osmosis_v33() -> Result<()> {
     check(include_str!("signed-factory-authority.json"), 18, 16)
