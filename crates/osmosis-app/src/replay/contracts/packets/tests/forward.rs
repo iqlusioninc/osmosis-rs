@@ -34,6 +34,84 @@ fn fixture() -> Result<(i128, Case, Case)> {
     Ok((i128::from(record.time_ns), recv, ack))
 }
 
+// Row two of the SDK's Osmosis forward comparison uses the real
+// OnRecvPacket acknowledgement from ibc-go v8.8.0 with middleware v8.2.0.
+#[test]
+fn rejected_route_commits_the_osmosis_error_without_token_writes() -> Result<()> {
+    let route = "4f52463aa32cdb60e9d6fa1d6ae34438d5e310388d0321d22300dfc91d788d80";
+    let limiter = "7c0763ca3a4b187b2f891d92a701df1296cb484d63b25db715bbc018c7b2b5c3";
+    check_rejected_route("pfm".into(), route)?;
+    // ValidateReceiverAddress counts Go bytes before rate-limit execution.
+    check_rejected_route("é".repeat(2047) + "x", route)?;
+    check_rejected_route("é".repeat(2048), limiter)
+}
+
+fn check_rejected_route(receiver: String, commitment: &str) -> Result<()> {
+    use cosmos_sdk_ibc::host;
+    let state = Case {
+        height: 79_257_957,
+        time: (1_798_400_000, 0),
+        transaction: String::new(),
+        // Neither route reaches the transfer keeper. The outer rejection
+        // also happens before a rate-limit contract lookup.
+        before: if receiver.len() < 4096 {
+            vec![(
+                "params".into(),
+                hex::encode(b"rate-limited-ibc/contract"),
+                Some(hex::encode(br#""""#)),
+            )]
+        } else {
+            vec![]
+        },
+        expected: Vec::new(),
+    };
+    let data = Transfer {
+        denom: "uatom".into(),
+        amount: "1".into(),
+        sender: "remote".into(),
+        receiver,
+        memo: r#"{"forward":{"receiver":"alice","port":"","channel":"","next":null}}"#.into(),
+    };
+    let packet = Packet {
+        sequence: 1,
+        source_port: "transfer".into(),
+        source_channel: "channel-0".into(),
+        destination_port: "transfer".into(),
+        destination_channel: "channel-1".into(),
+        data: serde_json::to_vec(&data)?,
+        ..Default::default()
+    };
+    let header = state.header();
+    let dir = tempfile::tempdir()?;
+    let mut vm = crate::wasm::Runtime::new(dir.path(), &header)?;
+    let mut cache = ReceiveCache::default();
+    let mut dispatcher = Dispatch::new(
+        &state,
+        &mut cache.changes,
+        &mut vm,
+        0,
+        &header,
+        &mut cache.touched,
+    );
+    let ack = dispatcher.receive_transfer(&packet)?;
+    // Rate-limit writes live in the application cache. Only the channel
+    // receipt survives outside it when the middleware rejects the route.
+    cache.changes.set("wasm", vec![3], vec![4]);
+    let channel = &packet.destination_channel;
+    let receipt = host::packet_receipt_key("transfer", channel, packet.sequence);
+    let key = host::packet_acknowledgement_key("transfer", channel, packet.sequence);
+    let mut writes = Changes::default();
+    writes.set("ibc", receipt.clone(), vec![1]);
+    cache.finish(ack, &packet, &mut writes, &mut swaps::Activity::default());
+    assert_eq!(writes.iter().count(), 2);
+    assert_eq!(writes.get(&state, "ibc", &receipt)?, Some(vec![1]));
+    assert_eq!(
+        writes.get(&state, "ibc", &key)?,
+        Some(hex::decode(commitment)?)
+    );
+    Ok(())
+}
+
 #[test]
 fn pending_packet_binds_the_original_data_until_success() -> Result<()> {
     let (now, recv, ack) = fixture()?;
@@ -43,7 +121,9 @@ fn pending_packet_binds_the_original_data_until_success() -> Result<()> {
     let outgoing = msg.packet.context("missing forward")?;
     let data = Transfer::decode(&incoming.data)?;
     let sent = Transfer::decode(&outgoing.data)?;
-    let request = forward::Request::parse(&incoming, &data)?.context("forwarding memo")?;
+    let forward::Decision::Forward(request) = forward::Decision::parse(&incoming, &data)? else {
+        bail!("expected a forwarding memo");
+    };
     let transfer = request.transfer(&data, "ibc/local", now)?;
     assert_eq!(transfer.source_port, outgoing.source_port);
     assert_eq!(transfer.source_channel, outgoing.source_channel);
@@ -96,7 +176,7 @@ fn pending_packet_rejects_errors_and_competing_handlers() -> Result<()> {
         r#"{"forward":{"port":"transfer","channel":"channel-208","receiver":"abc"},"wasm":{}}"#,
     ] {
         data.memo = memo.into();
-        assert!(forward::Request::parse(&incoming, &data).is_err());
+        assert!(forward::Decision::parse(&incoming, &data).is_err());
     }
     Ok(())
 }
@@ -109,7 +189,9 @@ fn outgoing(fields: &str) -> Result<MsgTransfer> {
     data.memo =
         r#"{"forward":{"port":"transfer","channel":"channel-208","receiver":"abc",FIELDS}}"#
             .replace("FIELDS", fields);
-    let request = forward::Request::parse(&incoming, &data)?.context("forwarding memo")?;
+    let forward::Decision::Forward(request) = forward::Decision::parse(&incoming, &data)? else {
+        bail!("expected a forwarding memo");
+    };
     request.transfer(&data, "ibc/local", 123)
 }
 

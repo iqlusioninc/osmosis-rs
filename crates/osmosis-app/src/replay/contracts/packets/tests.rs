@@ -861,7 +861,7 @@ fn check_rejected_hook(result: Result<Vec<u8>>) -> Result<()> {
 fn hook_rejection_is_distinct_from_replay_and_vm_failures() {
     assert!(matches!(
         ReceiveAck::hook(hook_rejection("reply")),
-        Ok(ReceiveAck::Rejected)
+        Ok(ReceiveAck::Error(bytes)) if bytes == acknowledgement::error(6)
     ));
     for reason in [
         "contract execution failed: not enough output",
