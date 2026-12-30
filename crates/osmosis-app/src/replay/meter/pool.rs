@@ -389,36 +389,6 @@ impl Meter {
         result
     }
 
-    pub(in crate::replay) fn factory_burn(
-        &mut self,
-        store: &impl Store,
-        after: &impl Store,
-        sender: &str,
-        denom: &str,
-        value: &crate::fees::Int,
-    ) -> Result<()> {
-        let owner = balances::address(sender)?;
-        let module = balances::module(tokenfactory::STORE);
-        self.read(
-            store,
-            tokenfactory::STORE,
-            &tokenfactory::authority_key(denom),
-        )?;
-        // v33 casts the text to AccAddress for the module precheck.
-        // The subsequent payment uses the decoded contract address.
-        self.get(
-            store,
-            "acc",
-            &cosmos_sdk_store::auth::account_key(sender.as_bytes()),
-        )?;
-        self.account(store, &module)?;
-        let mut credit = Changes::default();
-        balances::transfer(store, &mut credit, &owner, &module, denom, value)?;
-        let middle = credit.overlay(store);
-        self.pool_payment(store, &middle, &owner, &module, denom)?;
-        self.module_burn(&middle, after, &module, denom)
-    }
-
     fn price_bank_send(&mut self, store: &impl Store, msg: &send::Send) -> Result<bool> {
         let [coin] = msg.coins.as_slice() else {
             return Ok(false);

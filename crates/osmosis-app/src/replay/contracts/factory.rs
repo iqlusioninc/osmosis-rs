@@ -10,6 +10,9 @@ use prost::Message;
 
 use super::super::{Any, Coin, amount, balances, decode, read, tx};
 use crate::fees;
+use crate::replay::{meter::Meter, send};
+pub(super) use cosmos_sdk_types::tokenfactory::supply::Action;
+use cosmos_sdk_types::tokenfactory::supply::{self, BurnCheck};
 
 pub(super) const MINT: &str = "/osmosis.tokenfactory.v1beta1.MsgMint";
 
@@ -72,18 +75,13 @@ pub(super) struct Movement {
     pub(super) coins: String,
 }
 
-pub(super) enum Action {
-    Mint,
-    Burn,
-}
-
 pub(super) fn apply(
     store: &impl Store,
     sender: &str,
     bytes: &[u8],
     action: Action,
 ) -> Result<Movement> {
-    movement(store, sender, &decode(bytes)?, action)
+    movement(store, sender, &decode(bytes)?, action, None)
 }
 
 // Validate and stage a self-burn in a private overlay. Only regular
@@ -95,19 +93,19 @@ pub(super) fn price_burn(
     bytes: &[u8],
     requested: Option<u64>,
 ) -> Result<Changes> {
-    use crate::replay::meter::Meter;
     let msg: SupplyChange = decode(bytes)?;
-    let staged = movement(store, sender, &msg, Action::Burn)?.changes;
     Meter::pool_submessage(gas, requested, |meter| {
-        meter.factory_burn(
-            store,
-            &staged.overlay(store),
-            sender,
-            &msg.amount.denom,
-            &amount(&msg.amount.amount)?,
-        )
-    })?;
-    Ok(staged)
+        Ok(movement(store, sender, &msg, Action::Burn, Some(meter))?.changes)
+    })
+}
+
+struct Factory<'a, S> {
+    store: &'a S,
+    sender: &'a str,
+    denom: &'a str,
+    value: fees::Int,
+    changes: Changes,
+    meter: Option<&'a mut Meter>,
 }
 
 fn movement(
@@ -115,6 +113,7 @@ fn movement(
     sender: &str,
     msg: &SupplyChange,
     action: Action,
+    meter: Option<&mut Meter>,
 ) -> Result<Movement> {
     ensure!(msg.sender == sender, "factory signer mismatch");
     balances::address(sender)?;
@@ -122,52 +121,162 @@ fn movement(
     fees::validate_denom(denom)?;
     let value = amount(&msg.amount.amount)?;
     ensure!(value.is_positive(), "zero token factory amount");
-    if matches!(action, Action::Mint) {
-        let metadata_key = bank::denom_key(bank::DENOM_METADATA, denom.as_bytes());
-        let metadata: Metadata = decode(&read(store, "bank", &metadata_key)?)?;
-        ensure!(metadata.base == *denom, "factory metadata mismatch");
-    }
-    let authority: Authority = decode(&read(store, keys::STORE, &keys::authority_key(denom))?)?;
-    ensure!(
-        authority.admin == sender,
-        "unauthorized token factory operation"
-    );
-    let (creator, _) = cosmos_sdk_types::tokenfactory::parts(denom)
-        .context("invalid token factory denomination")?;
-    balances::address(creator)?;
-    ensure!(
-        store
-            .get(keys::STORE, &keys::before_send_hook_key(denom))?
-            .is_none(),
-        "token factory bank hook unsupported"
-    );
-    let owner = if msg.account.is_empty() {
-        sender
-    } else {
-        &msg.account
+    let mut keeper = Factory {
+        store,
+        sender,
+        denom,
+        value,
+        changes: Changes::default(),
+        meter,
     };
-    let account = balances::address(owner)?;
-    let mut changes = Changes::default();
-    match action {
-        Action::Mint => {
-            tx::existing_recipient(store, &account)?;
-            let factory = module(store, "minter")?;
-            balances::mint(store, &mut changes, &factory, denom, &value)?;
-            balances::transfer(store, &mut changes, &factory, &account, denom, &value)?;
-        }
-        Action::Burn => {
-            ensure!(owner == sender, "third-party factory burn unsupported");
-            burner(store, sender, &account)?;
-            let factory = module(store, "burner")?;
-            balances::transfer(store, &mut changes, &account, &factory, denom, &value)?;
-            balances::burn(store, &mut changes, &factory, denom, &value)?;
-        }
-    }
+    let owner = supply::execute(
+        osmosis_state::TOKEN_FACTORY_VERSION,
+        action,
+        sender,
+        &msg.account,
+        &mut keeper,
+    )?;
     Ok(Movement {
-        changes,
+        changes: keeper.changes,
         account: owner.to_owned(),
-        coins: format!("{value}{denom}"),
+        coins: format!("{}{denom}", keeper.value),
     })
+}
+
+impl<S: Store> supply::Keeper for Factory<'_, S> {
+    type Address = Vec<u8>;
+    type Error = anyhow::Error;
+
+    fn check_metadata(&mut self) -> Result<()> {
+        let key = bank::denom_key(bank::DENOM_METADATA, self.denom.as_bytes());
+        let metadata: Metadata = decode(&read(self.store, "bank", &key)?)?;
+        ensure!(metadata.base == self.denom, "factory metadata mismatch");
+        Ok(())
+    }
+
+    fn check_admin(&mut self, sender: &str) -> Result<()> {
+        let key = keys::authority_key(self.denom);
+        let raw = match &mut self.meter {
+            Some(meter) => meter.read(self.store, keys::STORE, &key)?,
+            None => read(self.store, keys::STORE, &key)?,
+        };
+        let authority: Authority = decode(&raw)?;
+        ensure!(
+            authority.admin == sender,
+            "unauthorized token factory operation"
+        );
+        Ok(())
+    }
+
+    fn check_burn_source(&mut self, check: BurnCheck<'_>) -> Result<()> {
+        // v33 first casts the Bech32 text directly to an SDK address.
+        // The bank payment later uses the decoded address.
+        let BurnCheck::TextAccount(text) = check else {
+            anyhow::bail!("unexpected token factory capability check");
+        };
+        let key = auth::account_key(text);
+        let raw = match &mut self.meter {
+            Some(meter) => meter.get(self.store, "acc", &key)?,
+            None => self.store.get("acc", &key)?,
+        };
+        if let Some(raw) = raw {
+            let wrapper: Any = decode(&raw)?;
+            ensure!(
+                wrapper.type_url != "/cosmos.auth.v1beta1.ModuleAccount",
+                "cannot burn from a module account"
+            );
+        }
+        Ok(())
+    }
+
+    fn check_denom(&mut self) -> Result<()> {
+        let (creator, _) = cosmos_sdk_types::tokenfactory::parts(self.denom)
+            .context("invalid token factory denomination")?;
+        balances::address(creator)?;
+        ensure!(
+            self.store
+                .get(keys::STORE, &keys::before_send_hook_key(self.denom))?
+                .is_none(),
+            "token factory bank hook unsupported"
+        );
+        Ok(())
+    }
+
+    fn account(&mut self, action: Action, owner: &str) -> Result<Self::Address> {
+        let address = balances::address(owner)?;
+        ensure!(
+            !send::registered(&address),
+            "token factory module account prohibited"
+        );
+        match action {
+            Action::Mint => tx::existing_recipient(self.store, &address)?,
+            Action::Burn => {
+                ensure!(owner == self.sender, "third-party factory burn unsupported");
+                burner(self.store, self.sender, &address)?;
+            }
+        }
+        Ok(address)
+    }
+
+    fn mint(&mut self) -> Result<Self::Address> {
+        let factory = module(self.store, "minter")?;
+        balances::mint(
+            self.store,
+            &mut self.changes,
+            &factory,
+            self.denom,
+            &self.value,
+        )?;
+        Ok(factory.to_vec())
+    }
+
+    fn credit(&mut self, factory: &Self::Address, recipient: &Self::Address) -> Result<()> {
+        balances::transfer(
+            self.store,
+            &mut self.changes,
+            factory,
+            recipient,
+            self.denom,
+            &self.value,
+        )
+    }
+
+    fn debit(&mut self, source: &Self::Address) -> Result<()> {
+        let factory = module(self.store, "burner")?;
+        if let Some(meter) = &mut self.meter {
+            meter.account(self.store, &factory)?;
+        }
+        balances::transfer(
+            self.store,
+            &mut self.changes,
+            source,
+            &factory,
+            self.denom,
+            &self.value,
+        )?;
+        if let Some(meter) = &mut self.meter {
+            meter.pool_payment(
+                self.store,
+                &self.changes.overlay(self.store),
+                source,
+                &factory,
+                self.denom,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn burn(&mut self) -> Result<()> {
+        let factory = balances::module(keys::STORE);
+        let credited = self.changes.overlay(self.store);
+        let mut burned = Changes::default();
+        balances::burn(&credited, &mut burned, &factory, self.denom, &self.value)?;
+        if let Some(meter) = &mut self.meter {
+            meter.module_burn(&credited, &burned.overlay(&credited), &factory, self.denom)?;
+        }
+        self.changes.extend(burned);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

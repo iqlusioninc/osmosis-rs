@@ -1133,6 +1133,23 @@ fn pool_meter_prices_a_factory_burn_before_the_payout() -> Result<()> {
         },
         &mut burn,
     );
+    // A module lookup on the address text precedes the transfer
+    // using its decoded bytes. Keep both records in the same store.
+    let mut source = Changes::default();
+    source.set(
+        "acc",
+        auth::account_key(ADAPTER.as_bytes()),
+        celestia_proto::Any::pack(&account).encode_to_vec(),
+    );
+    let error = factory::apply(
+        &source.overlay(&store),
+        ADAPTER,
+        &burn,
+        factory::Action::Burn,
+    )
+    .err()
+    .context("expected a rejected module burn")?;
+    assert!(error.to_string().contains("module account"));
     let burn = SubMsg::new(CosmosMsg::Any(AnyMsg {
         type_url: factory::BURN.into(),
         value: burn.into(),

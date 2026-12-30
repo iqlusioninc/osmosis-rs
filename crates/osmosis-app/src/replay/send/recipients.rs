@@ -48,6 +48,15 @@ const MODULES: ModuleAccounts = ModuleAccounts {
     also_blocked: &[],
 };
 
+// Token factory excludes all named modules, including bank receivers.
+#[cfg(feature = "wasm")]
+pub(in crate::replay) fn registered(address: &[u8]) -> bool {
+    static REGISTERED: OnceLock<BTreeSet<[u8; 20]>> = OnceLock::new();
+    REGISTERED
+        .get_or_init(|| MODULES.registered_addresses())
+        .contains(address)
+}
+
 pub(in crate::replay) fn blocked(address: &[u8]) -> bool {
     static BLOCKED: OnceLock<BTreeSet<[u8; 20]>> = OnceLock::new();
     BLOCKED
@@ -79,4 +88,13 @@ pub(in crate::replay) fn module_recipient(address: &[u8], raw: &[u8]) -> Result<
         "invalid module receiver"
     );
     Ok(())
+}
+
+#[cfg(all(test, feature = "wasm"))]
+#[test]
+fn factory_module_check_includes_bank_receivers() {
+    let module = balances::module("protorev");
+    assert!(!blocked(&module));
+    assert!(registered(&module));
+    assert!(!registered(&[0; 32]));
 }

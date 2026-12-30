@@ -203,3 +203,20 @@ fn vault_burn_uses_its_own_contract_balance_and_matches_signed_supply() -> Resul
     assert!(apply(&paid, sender, &msg.encode_to_vec(), Action::Burn).is_err());
     Ok(())
 }
+
+#[test]
+fn mint_rejects_the_registered_bank_receiver() -> Result<()> {
+    use bech32::{ToBase32 as _, Variant};
+    let before = fixture()?.before;
+    let mut msg = message();
+    msg.account = bech32::encode(
+        "osmo",
+        balances::module("protorev").to_base32(),
+        Variant::Bech32,
+    )?;
+    let err = mint(&before, POOL, &msg.encode_to_vec())
+        .err()
+        .context("expected a rejected mint")?;
+    assert_eq!(err.to_string(), "token factory module account prohibited");
+    Ok(())
+}
