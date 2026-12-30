@@ -242,6 +242,21 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             };
             crate::replay::restrictions::check_signer(self.header, &balances::address(owner)?)?;
         }
+        if let Some(meter) = self.pool_meter.as_mut() {
+            let [Authorized::Contract(exec)] = actions.as_slice() else {
+                anyhow::bail!("expected a single metered execution");
+            };
+            let owner = balances::address(&exec.sender)?;
+            let delegate = balances::address(signer)?;
+            if owner != delegate {
+                let key = grants::authorization(
+                    &length_prefixed(&owner)?,
+                    &length_prefixed(&delegate)?,
+                    amino::EXECUTE.as_bytes(),
+                );
+                meter.pool_step(|m| m.grant_read(&self.changes.overlay(self.store), &key))?;
+            }
+        }
         let response = execute(&actions, |action| match action {
             Authorized::Swap(trade) => self.swap(trade, 0),
             Authorized::Contract(exec) => self.execute_authorized(exec),

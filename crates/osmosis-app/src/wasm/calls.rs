@@ -122,6 +122,29 @@ impl CallBudget {
             .map_err(|err| anyhow!("compiling Wasm code: {err}"))
     }
 
+    // Metered host callbacks report their SDK costs to the VM. Give
+    // them a second reservation from the same block budget. The sum
+    // bounds execution up front, including nested calls. A completed
+    // instance must still fit the original internal gas limit.
+    fn reserve_call(&mut self, index: Option<u32>, metered: bool) -> Result<u64> {
+        let base = self.reserve(index)?;
+        let extra = if metered {
+            self.gas.min(super::VM_GAS)
+        } else {
+            0
+        };
+        self.gas -= extra;
+        Ok(base + extra)
+    }
+
+    fn finish_call(&mut self, reserved: u64, unused: u64, internal: u64) -> Result<()> {
+        ensure!(
+            internal <= super::VM_GAS,
+            "call exceeds local VM instruction budget"
+        );
+        self.refund(reserved, unused)
+    }
+
     fn reserve(&mut self, index: Option<u32>) -> Result<u64> {
         ensure!(self.gas > 0, "block exceeds VM gas limit");
         ensure!(self.remaining > 0, "block exceeds VM call limit");
@@ -156,7 +179,7 @@ pub(crate) struct Runtime<'a> {
     host_bytes: Rc<Cell<usize>>,
 }
 
-/// SDK gas carried through a sudo call. A partial meter can still
+/// SDK gas carried through one VM call. A partial meter can still
 /// detect exhaustion, but it cannot attest to the final amount.
 pub(crate) struct SudoGas {
     pub(crate) meter: TransactionGas,
@@ -268,7 +291,8 @@ impl<'a> Runtime<'a> {
         index: Option<u32>,
         call: impl FnOnce(&mut ContractInstance) -> Result<(T, u64)> + Send,
     ) -> Result<(Changes, T)> {
-        let limit = self.budget.reserve(index)?;
+        let metered = matches!(&access, Access::Write(Some(_)) | Access::Query(_, Some(_)));
+        let limit = self.budget.reserve_call(index, metered)?;
         let addr = address(contract)?;
         let digest = checksum(store, &addr)?;
         let compiled = self
@@ -325,8 +349,11 @@ impl<'a> Runtime<'a> {
             unmetered_query,
             ..
         } = host;
-        self.budget
-            .refund(limit, limit - allowance + report.remaining)?;
+        self.budget.finish_call(
+            limit,
+            limit - allowance + report.remaining,
+            report.used_internally,
+        )?;
         let mut outcome = (|| {
             if let Some(error) = failed {
                 if error.is::<super::TransferOutOfGas>()
@@ -481,6 +508,22 @@ impl<'a> Runtime<'a> {
         Ok((changes, ContractRejection::response("execution", result)?))
     }
 
+    pub(crate) fn metered_execute(
+        &mut self,
+        store: &impl OrderedStore,
+        index: u32,
+        contract: &str,
+        info: MessageInfo,
+        msg: &[u8],
+        gas: &mut SudoGas,
+    ) -> Result<(Changes, Response)> {
+        let (writes, result) =
+            self.dispatch_inner(store, index, contract, Some(info), msg, Some(gas))?;
+        let response = ContractRejection::response("execution", result)?;
+        gas.charge_events(&response)?;
+        Ok((writes, response))
+    }
+
     /// Keep the contract's explicit rejection separate from host errors,
     /// traps and replay limits. Only the former can prove a failed swap.
     pub(crate) fn dispatch_result(
@@ -546,11 +589,16 @@ impl<'a> Runtime<'a> {
             Some(index),
             |instance| {
                 if metered {
-                    ensure!(info.is_none(), "expected metered sudo");
-                    // Match call_sudo, including its 256 KiB decode limit,
-                    // but count the original bytes before decoding JSON.
+                    // Both ordinary VM entry points use a 256 KiB decode
+                    // limit. Count the original bytes before decoding JSON.
                     let env = cosmwasm_vm::to_vec(&env)?;
-                    let raw = cosmwasm_vm::call_sudo_raw(instance, &env, msg)?;
+                    let raw = match info {
+                        Some(info) => {
+                            let info = cosmwasm_vm::to_vec(&info)?;
+                            cosmwasm_vm::call_execute_raw(instance, &env, &info, msg)?
+                        }
+                        None => cosmwasm_vm::call_sudo_raw(instance, &env, msg)?,
+                    };
                     let value = cosmwasm_vm::from_slice(&raw, 256 * 1024)?;
                     return Ok((value, u64::try_from(raw.len())?));
                 }
@@ -628,6 +676,26 @@ mod tests {
         assert_eq!(budget.gas, BLOCK_GAS - 256);
         assert!(budget.reserve(Some(7)).is_err());
         assert_eq!(budget.by_tx.len(), 8);
+        Ok(())
+    }
+
+    #[test]
+    fn metered_calls_reserve_host_gas_from_the_same_block_budget() -> Result<()> {
+        let mut budget = CallBudget::new();
+        let limit = budget.reserve_call(Some(0), true)?;
+        assert_eq!(limit, 2 * VM_GAS);
+        assert_eq!(budget.gas, BLOCK_GAS - 2 * VM_GAS);
+        budget.finish_call(limit, VM_GAS - 1, VM_GAS)?;
+        assert_eq!(budget.gas, BLOCK_GAS - VM_GAS - 1);
+        let regular = budget.reserve_call(Some(0), false)?;
+        assert_eq!(regular, VM_GAS);
+        let nested = budget.reserve_call(Some(1), true)?;
+        assert!(budget.finish_call(nested, 0, VM_GAS + 1).is_err());
+        assert_eq!(budget.gas, BLOCK_GAS - 4 * VM_GAS - 1);
+        budget.gas = VM_GAS + 1;
+        assert_eq!(budget.reserve_call(Some(2), true)?, VM_GAS + 1);
+        assert_eq!(budget.gas, 0);
+        assert!(budget.reserve_call(Some(3), true).is_err());
         Ok(())
     }
 

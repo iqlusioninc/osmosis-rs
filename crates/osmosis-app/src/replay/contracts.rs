@@ -222,15 +222,17 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         self.payment_event(from, to, funds)?;
         let from = balances::address(from)?;
         let recipient = balances::address(to)?;
-        contract_account(&self.changes.overlay(self.store), to, &recipient)?;
+        let before = self.changes.overlay(self.store);
+        contract_account(&before, to, &recipient)?;
+        let mut attached = Changes::default();
         let mut previous = "";
         for coin in funds {
             fees::validate_next(previous, &coin.denom)?;
             ensure!(!coin.amount.is_zero(), "zero transfer");
             let value = amount(coin.amount.to_string().as_bytes())?;
             balances::transfer(
-                self.store,
-                self.changes,
+                &before,
+                &mut attached,
                 &from,
                 &recipient,
                 &coin.denom,
@@ -238,6 +240,24 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             )?;
             previous = &coin.denom;
         }
+        if let Some(meter) = &mut self.pool_meter {
+            if let [coin] = funds
+                && from != recipient
+            {
+                meter.pool_step(|m| {
+                    m.execution_funds(
+                        &before,
+                        &attached.overlay(&before),
+                        &from,
+                        &recipient,
+                        &coin.denom,
+                    )
+                })?;
+            } else {
+                self.pool_meter = None;
+            }
+        }
+        self.changes.extend(attached);
         Ok(())
     }
 
@@ -265,6 +285,9 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         depth: usize,
     ) -> Result<Vec<u8>> {
         let _: serde_json::Value = serde_json::from_slice(msg).context("invalid contract JSON")?;
+        if let Some(meter) = &mut self.pool_meter {
+            meter.pool_step(|m| m.execution_setup(&self.changes.overlay(self.store), contract))?;
+        }
         if !funds.is_empty()
             && let Err(error) = self.attach_funds(sender, contract, &funds)
         {
@@ -302,13 +325,22 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             "contract call depth exceeds replay limit"
         );
         let kind = if info.is_some() { "execute" } else { "sudo" };
-        let (writes, response) = self.vm.dispatch(
-            &self.changes.overlay(self.store),
-            self.index,
-            contract,
-            info,
-            msg,
-        )?;
+        let store = self.changes.overlay(self.store);
+        let (writes, response) = match (self.pool_meter.take(), info) {
+            (Some(mut meter), Some(info)) => {
+                let (outcome, complete) = meter.pool_step(|m| {
+                    m.execution(|gas| {
+                        self.vm
+                            .metered_execute(&store, self.index, contract, info, msg, gas)
+                    })
+                })?;
+                if complete {
+                    self.pool_meter = Some(meter);
+                }
+                outcome
+            }
+            (_, info) => self.vm.dispatch(&store, self.index, contract, info, msg)?,
+        };
         self.events.call(kind, contract, &response)?;
         let result = self.respond(contract, writes, response, depth)?;
         Ok(result.map_or_else(Vec::new, |data| data.to_vec()))
@@ -330,7 +362,11 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         // the next sibling, without recursing for each successive reply.
         // Each push spends the same message budget as a nested contract.
         while let Some(sub) = pending.pop() {
-            let Some(reply) = self.dispatch_child(contract, sub, depth)? else {
+            let reply = self.dispatch_child(contract, sub, depth)?;
+            // A reply or a sibling requires the preceding child's full
+            // settlement. This prefix covers only the first dispatch.
+            self.pool_meter = None;
+            let Some(reply) = reply else {
                 continue;
             };
             let (writes, response) = self.vm.reply(
@@ -565,7 +601,9 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         use crate::pools;
         let account = balances::address(sender)?;
         let mut route = super::fee_shares::RouteFees::default();
+        let mut first = true;
         path.settle(|input, leg, value, limit, last| {
+            let first_hop = std::mem::take(&mut first);
             let hop = &leg.hop;
             let (output, fee) = if leg.contract {
                 self.swap_input(
@@ -616,10 +654,11 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                         quote.output() >= limit,
                         swaps::MinimumOutput::native(&quote)
                     );
-                    if let Some(meter) = &mut self.pool_meter {
-                        let super::twap::Prices::Gamm(pool) = &prices else {
-                            bail!("unexpected metered pool type");
-                        };
+                    if first_hop
+                        && input == "uosmo"
+                        && let super::twap::Prices::Gamm(pool) = &prices
+                        && let Some(meter) = &mut self.pool_meter
+                    {
                         let payment = super::meter::pool::Input {
                             sender: &account,
                             denom: input,
@@ -630,6 +669,8 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                         meter.pool_step(|m| {
                             m.balancer_input(&state, &delta.overlay(&state), &payment, &address)
                         })?;
+                    } else {
+                        self.pool_meter = None;
                     }
                     self.events.native(
                         &delta.overlay(&state),

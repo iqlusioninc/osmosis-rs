@@ -38,6 +38,9 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
             &mut activity,
         );
         child.remaining = self.remaining;
+        if !policy.on_error() {
+            child.pool_meter = self.pool_meter.take();
+        }
         child.events = self.events.child(on_success);
         let outcome = child.execute(contract, &contract_addr, funds, &msg, depth);
         self.remaining = child.remaining;

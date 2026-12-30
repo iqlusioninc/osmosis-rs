@@ -1048,7 +1048,7 @@ fn pool_meter_prices_the_first_bank_payout_with_the_selected_allowance() -> Resu
     encoded.gas_limit = Some(cost);
     let mut response = Response::new().add_submessage(encoded);
     let mut meter = SudoGas::new(TransactionGas::new(cost + 1));
-    price(&mut meter, &mut response)?;
+    assert!(price(&mut meter, &mut response)?);
     assert_eq!(meter.meter.consumed(), cost);
     assert!(response.messages[0].gas_limit.is_none());
     for cap in [0, cost - 1, cost, cost + 1, cost + 2] {
@@ -1061,7 +1061,7 @@ fn pool_meter_prices_the_first_bank_payout_with_the_selected_allowance() -> Resu
             assert!(result.is_err());
             assert_eq!(response.messages[0].gas_limit, Some(cap));
         } else {
-            result?;
+            assert!(!result?);
             assert!(response.messages[0].gas_limit.is_none());
         }
         assert_eq!(response.messages[1].gas_limit, Some(1));

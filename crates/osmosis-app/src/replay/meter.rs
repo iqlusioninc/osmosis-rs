@@ -73,6 +73,11 @@ pub(super) fn covers(
         super::ibc::TRANSFER => super::ibc::decode_transfer(&msg.value)?.token.is_some(),
         #[cfg(feature = "wasm")]
         super::swaps::EXACT_IN => pool::supported(store, &decode(&msg.value)?)?,
+        #[cfg(feature = "wasm")]
+        super::contracts::EXEC => {
+            let exec: celestia_proto::cosmos::authz::v1beta1::MsgExec = decode(&msg.value)?;
+            matches!(exec.msgs.as_slice(), [child] if child.type_url == tx::amino::EXECUTE)
+        }
         send::MSG_SEND => native_payment(msg)?,
         _ => false,
     };
