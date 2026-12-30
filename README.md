@@ -1363,7 +1363,15 @@ The contract receives the remaining amount. That payment goes
 to the registered module account after matching the module name, address
 and live contract code ID. The next hop uses the actual output credit.
 On a single route the final hop takes the caller’s minimum. Split routes
-check the sum after the last path settles. A pool mint checks the
+check the sum after the last path settles.
+
+Token factory operations select the shared Osmosis v33 keeper. It checks
+the source address text before decoding the bank address for a burn.
+Both operations exclude every registered module, including the ordinary
+bank receiver `protorev`. Pricing runs the same transfer in a private
+overlay and charges for the intermediate credit before burning it.
+
+A pool mint checks the
 token factory admin, bank metadata, absence of a transfer hook and the
 factory module’s mint permission. A registered pool or a Wasm contract
 with a base account can burn its own tokens as the denom admin. Replay

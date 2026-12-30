@@ -28,6 +28,8 @@ def main():
     module = hashlib.sha256(b"tokenfactory").digest()[:20]
     record.query("acc", b"\x01" + module)
     record.query("acc", b"\x01" + contract)
+    # The burn precheck uses the contract's address text as an account key.
+    record.query("acc", b"\x01" + denom.split(b"/", 2)[1])
     record.query("wasm", b"\x02" + contract)
     prefix = b"denoms|" + denom + b"|"
     record.query("tokenfactory", prefix + b"authoritymetadata")

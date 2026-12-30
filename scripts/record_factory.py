@@ -48,6 +48,7 @@ def burn():
         ("tokenfactory", prefix + b"beforesendhook"),
         ("acc", b"\x01" + module),
         ("acc", b"\x01" + pool),
+        ("acc", b"\x01" + denom.split(b"/", 2)[1]),
         ("wasm", b"\x02" + pool),
         ("bank", b"\x00" + denom),
         ("bank", b"\x02\x14" + module + denom),

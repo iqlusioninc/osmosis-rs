@@ -166,11 +166,16 @@ impl Meter {
             .map_err(|e| anyhow::anyhow!("gas charge {} failed: {e:?}", charge.descriptor))
     }
 
-    fn get(&mut self, store: &impl Store, name: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+    pub(super) fn get(
+        &mut self,
+        store: &impl Store,
+        name: &str,
+        key: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
         KV.read(key.len(), || store.get(name, key), |cost| self.charge(cost))
     }
 
-    fn read(&mut self, store: &impl Store, name: &str, key: &[u8]) -> Result<Vec<u8>> {
+    pub(super) fn read(&mut self, store: &impl Store, name: &str, key: &[u8]) -> Result<Vec<u8>> {
         self.get(store, name, key)?
             .with_context(|| format!("missing metered {name} record"))
     }
@@ -185,7 +190,7 @@ impl Meter {
         KV.write(key.len(), value.len(), |cost| self.charge(cost))
     }
 
-    fn account(&mut self, store: &impl Store, address: &[u8]) -> Result<()> {
+    pub(super) fn account(&mut self, store: &impl Store, address: &[u8]) -> Result<()> {
         self.read(store, "acc", &auth::account_key(address))?;
         Ok(())
     }
@@ -269,7 +274,7 @@ impl Meter {
     // After the transfer, both IBC and the token factory check the
     // burner module twice, debit it, then reduce the total supply.
     #[cfg(feature = "wasm")]
-    fn module_burn(
+    pub(super) fn module_burn(
         &mut self,
         credited: &impl Store,
         after: &impl Store,

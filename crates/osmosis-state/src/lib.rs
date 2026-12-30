@@ -11,7 +11,8 @@ pub use local::Local;
 pub use restore::{Restored, read_contract, restore};
 
 use cosmos_sdk_version::{
-    EvidenceVersion, IbcVersion, ModuleVersions, PacketForwardVersion, SdkVersion, WasmdVersion,
+    EvidenceVersion, IbcVersion, ModuleVersions, PacketForwardVersion, SdkVersion,
+    TokenFactoryVersion, WasmdVersion,
 };
 
 /// Effective Go modules from the Osmosis v33.0.0 binary.
@@ -25,6 +26,9 @@ pub const MODULES: ModuleVersions = ModuleVersions {
 
 /// SDK shared by state import and transaction execution.
 pub const SDK_VERSION: SdkVersion = MODULES.sdk;
+
+/// Token factory built into the v33 application.
+pub const TOKEN_FACTORY_VERSION: TokenFactoryVersion = TokenFactoryVersion::OsmosisV33_0_0;
 
 /// Reads at one state height. Only a missing key returns Ok(None).
 pub trait Store {
