@@ -45,7 +45,9 @@ func registration() bool {
 	return len(os.Args) == 2 && (os.Args[1] == "factory" || os.Args[1] == "factory-fee" || factoryFeeOOG() || os.Args[1] == "factory-authority" || os.Args[1] == "factory-supply" || os.Args[1] == "factory-force")
 }
 
-func factoryFeeOOG() bool { return len(os.Args) == 2 && os.Args[1] == "factory-fee-oog" }
+func factoryFeeOOG() bool {
+	return len(os.Args) == 2 && (os.Args[1] == "factory-fee-oog" || os.Args[1] == "factory-fee-oog-amino")
+}
 
 func factorySupply() bool { return len(os.Args) == 2 && os.Args[1] == "factory-supply" }
 func factoryForce() bool  { return len(os.Args) == 2 && os.Args[1] == "factory-force" }
@@ -477,11 +479,18 @@ func main() {
 			}
 			create := func(sub string) sdk.Msg { return factory.NewMsgCreateDenom(owner.String(), sub) }
 			if factoryFeeOOG() {
+				mode := direct
+				if os.Args[1] == "factory-fee-oog-amino" && i == 1 {
+					mode = signing.SignMode_SIGN_MODE_LEGACY_AMINO_JSON
+				}
 				// The fresh signer recovers before its first successful
 				// message so the probe also covers first-key ante gas.
-				deliver("blocking-hook-post-oog", direct, 4*fee, create("blocked"))
-				deliver("tracking-hook-oog", direct, 4*fee, create("tracked"))
-				deliver("paid", direct, 4*fee, create("paid"))
+				deliver("blocking-hook-post-oog", mode, 4*fee, create("blocked"))
+				deliver("tracking-hook-oog", mode, 4*fee, create("tracked"))
+				deliver("paid", mode, 4*fee, create("paid"))
+				if mode == signing.SignMode_SIGN_MODE_LEGACY_AMINO_JSON {
+					deliver("empty", mode, 4*fee, create(""))
+				}
 				continue
 			}
 			if os.Args[1] == "factory-authority" {

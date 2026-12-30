@@ -868,6 +868,10 @@ Tracking-hook exhaustion unwinds during the bank send and skips the
 post-handler. Replay resolves the recovered blocking outcome only for one
 metered native create from a base account.
 
+The legacy Amino creation fixture covers the same fee and gas paths for a
+signer whose public key is already on the account. It also covers an empty
+subdenom, which the v33 sign document omits.
+
 Pass `factory-authority` for `signed-factory-authority.json`. The 18 signed
 cases compare current administrator checks, metadata changes, handoffs and
 rollback. Replay validates every bank unit and alias before admission and
