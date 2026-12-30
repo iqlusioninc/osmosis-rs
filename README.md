@@ -931,6 +931,15 @@ deadline. At 78,450,083 the original 7,500 OSMO payment created proposal
 1074. The signed Amino transaction and the resulting keeper records are
 captured by `scripts/record_proposal.py`.
 
+For a direct v1 cancellation, the shared SDK checks the proposer and
+voting deadline. The v33 keeper truncates the fee separately for each
+depositor and denomination, refunds the rest, then routes the total fee
+to the configured destination. The refunds and proposal cleanup commit
+together. Run `go run /path/to/osmosis-rs/scripts/record_rotation.go cancel`
+in the v33.0.0 checkout to reproduce the twelve message server cases in
+`staking/tests/rotation/cancel.json`. They cover the bank, distribution,
+governance and account changes as well as the response.
+
 At end block the v33 governance keeper settles expired deposits before
 active votes, using the staking power index before validator rotation.
 The shared SDK applies delegator overrides, quorum and veto rules, and
@@ -1494,14 +1503,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,297,001. The 11,033 transactions and block handlers produced
-588,527 writes across 42,000 consecutive blocks. Each commit matched the
+reached 79,298,001. The 11,401 transactions and block handlers produced
+603,957 writes across 43,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,297,001 all 39 reopened store roots matched proofs from a
+through 79,298,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`8EDED1B02F224A5B5192438FE2DA5E3FAC3EA776D43DD2FA1F566C1BE604F51F`.
+`1C085D874B63DD11150D91BC7B6887D42302B36AD6140E2CA8746D6388773173`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

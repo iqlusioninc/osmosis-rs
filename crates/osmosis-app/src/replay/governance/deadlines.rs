@@ -87,6 +87,29 @@ fn load(store: &impl Store, queue: u8, row: &Leaf) -> Result<Proposal> {
     Ok(p)
 }
 
+// Both expiration and cancellation settle one stored deposit at a time.
+// Validate the full key before moving balances or deleting the record.
+pub(super) fn visit_deposits(
+    store: &impl OrderedStore,
+    id: u64,
+    delta: &mut Changes,
+    mut pay: impl FnMut(&[u8], &str, cosmos_sdk_math::Int, &mut Changes) -> Result<()>,
+) -> Result<()> {
+    visit(store, &keys::deposits(id), |row| {
+        let d: Deposit = decode(&row.value)?;
+        let owner = balances::address(&d.depositor)?;
+        ensure!(
+            d.proposal_id == id && row.key == keys::deposit(id, &length_prefixed(&owner)?),
+            "mismatched governance deposit"
+        );
+        for (denom, n) in deposit::payment(&d.amount)? {
+            pay(&owner, denom, n, delta)?;
+        }
+        delta.remove(STORE, row.key);
+        Ok(())
+    })
+}
+
 fn settle(
     store: &impl OrderedStore,
     id: u64,
@@ -98,22 +121,13 @@ fn settle(
     }
     let module = balances::module(STORE);
     let mut burns = CoinTotals::default();
-    visit(store, &keys::deposits(id), |row| {
-        let d: Deposit = decode(&row.value)?;
-        let owner = balances::address(&d.depositor)?;
-        ensure!(
-            d.proposal_id == id && row.key == keys::deposit(id, &length_prefixed(&owner)?),
-            "mismatched governance deposit"
-        );
-        for (denom, n) in deposit::payment(&d.amount)? {
-            if effect == DepositDisposition::Burn {
-                burns.add(denom.to_owned(), n)?;
-            } else {
-                send::check_hook_for(store, denom)?;
-                balances::transfer(store, delta, &module, &owner, denom, &n)?;
-            }
+    visit_deposits(store, id, delta, |owner, denom, n, delta| {
+        if effect == DepositDisposition::Burn {
+            burns.add(denom.to_owned(), n)?;
+        } else {
+            send::check_hook_for(store, denom)?;
+            balances::transfer(store, delta, &module, owner, denom, &n)?;
         }
-        delta.remove(STORE, row.key);
         Ok(())
     })?;
     for (denom, n) in burns {

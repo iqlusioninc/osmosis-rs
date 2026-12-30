@@ -1,6 +1,7 @@
 //! The v33 governance message server writes v1 votes for both wire
 //! versions. Osmosis configures its own metadata limit in app/keepers.
 
+pub(super) mod cancel;
 #[cfg(test)]
 mod deadline_tests;
 mod deadlines;

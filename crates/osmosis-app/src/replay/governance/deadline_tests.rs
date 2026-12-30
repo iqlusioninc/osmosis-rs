@@ -276,3 +276,73 @@ fn invalid_queue_and_late_deposit_errors_discard_the_entire_transition() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn proposal_cancellation_preserves_rounding_and_discards_failed_payments() -> Result<()> {
+    use crate::replay::run_messages;
+    let owner = address("osmo", &USER)?;
+    let msg = v1::MsgCancelProposal {
+        proposal_id: ID,
+        proposer: owner.clone(),
+    };
+    let auth = tx::Authenticated {
+        sender: owner.clone(),
+        address: USER.to_vec(),
+        messages: vec![Any {
+            type_url: "/cosmos.gov.v1.MsgCancelProposal".into(),
+            value: msg.encode_to_vec(),
+        }],
+        gas_wanted: 10_000,
+    };
+    let mut base = state(true, false, false)?;
+    let key = keys::proposal(ID);
+    let mut proposal: v1::Proposal =
+        decode(&crate::replay::read(&base.overlay(&Empty), "gov", &key)?)?;
+    proposal.proposer = owner;
+    base.set("gov", key.to_vec(), proposal.encode_to_vec());
+    let mut params = deposit::params(&base.overlay(&Empty))?;
+    params.proposal_cancel_ratio = "0.5".into();
+    base.set("gov", vec![keys::PARAMS], params.encode_to_vec());
+    ballot(&mut base, &USER, 1)?;
+    let cancel = |base: &Changes, now: Time| {
+        let header = ctypes::Header {
+            height: 42,
+            time: now,
+            ..Default::default()
+        };
+        run_messages(
+            &base.overlay(&Empty),
+            &header,
+            &auth,
+            #[cfg(feature = "wasm")]
+            None,
+            #[cfg(feature = "wasm")]
+            0,
+        )
+    };
+    let late = cancel(&base, at(91))?;
+    assert_eq!(late.receipt.code, 20);
+    assert_eq!(late.changes.iter().count(), 0);
+    let outcome = cancel(&base, at(90))?;
+    assert_eq!(outcome.receipt.code, 0);
+    let parent = base.overlay(&Empty);
+    let after = outcome.changes.overlay(&parent);
+    assert!(after.get("gov", &key)?.is_none());
+    assert!(after.get("gov", &deadline(keys::ACTIVE_QUEUE))?.is_none());
+    assert!(
+        after
+            .get("gov", &keys::vote(ID, &length_prefixed(&USER)?))?
+            .is_none()
+    );
+    assert_eq!(after.get("bank", &balance(&USER)?)?, Some(b"9".to_vec()));
+    let supply = bank::denom_key(bank::SUPPLY, b"uosmo");
+    assert_eq!(after.get("bank", &supply)?, Some(b"100000009".to_vec()));
+
+    // The burn fails after the refund. Neither the refund nor the
+    // proposal removal is allowed to escape the payment cache.
+    base.remove("bank", supply);
+    assert!(cancel(&base, at(90)).is_err());
+    assert_eq!(base.overlay(&Empty).get("bank", &balance(&USER)?)?, None);
+    assert!(base.overlay(&Empty).get("gov", &key)?.is_some());
+    Ok(())
+}

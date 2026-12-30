@@ -8,6 +8,7 @@
 // Use "evidence" for the x/evidence BeginBlock and staking updates.
 // Use "penalties" for downtime with the distribution and bank keepers.
 // Use "governance" for proposal settlement before validator rotation.
+// Use "cancel" for the proposal cancellation message and deposit fees.
 package main
 
 import (
@@ -137,7 +138,7 @@ func main() {
 	cfg.SetBech32PrefixForAccount("osmo", "osmopub")
 	cfg.SetBech32PrefixForValidator("osmovaloper", "osmovaloperpub")
 	cfg.SetBech32PrefixForConsensusNode("osmovalcons", "osmovalconspub")
-	if len(os.Args) == 2 && (os.Args[1] == "creations" || os.Args[1] == "evidence" || os.Args[1] == "penalties" || os.Args[1] == "governance") {
+	if len(os.Args) == 2 && (os.Args[1] == "creations" || os.Args[1] == "evidence" || os.Args[1] == "penalties" || os.Args[1] == "governance" || os.Args[1] == "cancel") {
 		creations(os.Args[1])
 		return
 	}
@@ -522,7 +523,7 @@ func edits(ctx sdk.Context, keys map[string]*store.KVStoreKey, k *keeper.Keeper,
 // and token factory transfer hooks so gas includes both hook lookups.
 func creations(mode string) {
 	keys := store.NewKVStoreKeys("acc", "bank", "staking", "slashing", "distribution", "tokenfactory", "params", "evidence", "consensus")
-	if mode == "governance" {
+	if mode == "governance" || mode == "cancel" {
 		keys["gov"] = store.NewKVStoreKey("gov")
 	}
 	ctx := testutil.DefaultContextWithKeys(keys, nil, nil).WithBlockHeight(41).WithBlockTime(time.Unix(1749999999, 123456789).UTC())
@@ -541,7 +542,7 @@ func creations(mode string) {
 		staking.BondedPoolName: {auth.Staking, auth.Burner}, staking.NotBondedPoolName: {auth.Staking, auth.Burner},
 		dist.ModuleName: nil,
 	}
-	if mode == "governance" {
+	if mode == "governance" || mode == "cancel" {
 		permissions["gov"] = []string{auth.Burner}
 	}
 	ak := authkeeper.NewAccountKeeper(cdc, runtime.NewKVStoreService(keys["acc"]), auth.ProtoBaseAccount, permissions, addr.NewBech32Codec("osmo"), "osmo", authority)
@@ -586,8 +587,12 @@ func creations(mode string) {
 	_, err = k.ApplyAndReturnValidatorSetUpdates(ctx)
 	must(err)
 	ctx = ctx.WithBlockHeight(42).WithBlockTime(ctx.BlockTime().Add(time.Second))
-	if mode == "governance" {
-		governanceDeadlines(ctx, keys, cdc, ak, bk, k)
+	if mode == "governance" || mode == "cancel" {
+		if mode == "cancel" {
+			governanceCancellation(ctx, keys, cdc, ak, bk, k, dk)
+		} else {
+			governanceDeadlines(ctx, keys, cdc, ak, bk, k)
+		}
 		return
 	}
 	if mode != "creations" {
@@ -973,6 +978,98 @@ func governanceDeadlines(ctx sdk.Context, keys map[string]*store.KVStoreKey, cdc
 		before := snapshot(branch, keys)
 		must(gov.EndBlocker(branch, g))
 		result.Cases = append(result.Cases, rotation{Name: tc.name, Pending: changes(result.Parent, before), Final: changes(before, snapshot(branch, keys))})
+	}
+	must(json.NewEncoder(os.Stdout).Encode(result))
+}
+
+// Use the real bank, distribution, account and v1 message keepers. Keep
+// the cancellation response as well as the store delta for every case.
+func governanceCancellation(ctx sdk.Context, keys map[string]*store.KVStoreKey, cdc codec.Codec,
+	ak authkeeper.AccountKeeper, bk bankkeeper.BaseKeeper, k *keeper.Keeper, dk distkeeper.Keeper) {
+	const id uint64 = 37
+	owner := sdk.AccAddress(bytes.Repeat([]byte{1}, 20))
+	voter := sdk.AccAddress(bytes.Repeat([]byte{2}, 20))
+	recipient := sdk.AccAddress(bytes.Repeat([]byte{3}, 20))
+	authority := ak.GetModuleAccount(ctx, "gov").GetAddress().String()
+	g := govkeeper.NewKeeper(cdc, runtime.NewKVStoreService(keys["gov"]), &ak, &bk, k, &dk, nil, govtypes.DefaultConfig(), authority)
+	server := govkeeper.NewMsgServerImpl(g)
+	type outcome struct {
+		Name           string
+		Request        string
+		Code           uint32
+		Response       string
+		Pending, Final records
+	}
+	result := struct {
+		Parent records
+		Cases  []outcome
+	}{Parent: snapshot(ctx, keys)}
+	for _, name := range []string{"deposits", "burn", "community", "new-account", "existing-account", "full", "round-to-zero", "wrong-proposer", "missing-proposer", "closed", "late", "absent"} {
+		branch, _ := ctx.CacheContext()
+		start := ctx.BlockTime().Add(-time.Hour)
+		end := ctx.BlockTime()
+		params := govv1.DefaultParams()
+		params.ProposalCancelRatio = "0.5"
+		params.ProposalCancelDest = ""
+		signer := owner
+		p := govv1.Proposal{Id: id, Status: govv1.StatusVotingPeriod, Proposer: owner.String(), VotingStartTime: &start, VotingEndTime: &end, DepositEndTime: &start}
+		switch name {
+		case "community":
+			params.ProposalCancelDest = ak.GetModuleAddress(dist.ModuleName).String()
+		case "new-account":
+			params.ProposalCancelDest = recipient.String()
+		case "existing-account":
+			params.ProposalCancelDest = voter.String()
+		case "full":
+			params.ProposalCancelRatio = "1"
+		case "round-to-zero":
+			params.ProposalCancelRatio = "0.01"
+			params.ProposalCancelDest = recipient.String()
+		case "wrong-proposer":
+			signer = voter
+		case "missing-proposer":
+			p.Proposer = ""
+		case "closed":
+			p.Status = govv1.StatusRejected
+		case "late":
+			end = ctx.BlockTime().Add(-time.Nanosecond)
+		case "deposits":
+			p.Status, p.VotingStartTime, p.VotingEndTime = govv1.StatusDepositPeriod, nil, nil
+		}
+		must(g.Params.Set(branch, params))
+		if name != "absent" {
+			for i, who := range []sdk.AccAddress{owner, voter} {
+				coins := sdk.NewCoins(sdk.NewInt64Coin("uosmo", 11+2*int64(i)))
+				must(bk.SendCoinsFromAccountToModule(branch, who, "gov", coins))
+				must(g.Deposits.Set(branch, collections.Join(id, who), govv1.NewDeposit(id, who, coins)))
+				p.TotalDeposit = sdk.Coins(p.TotalDeposit).Add(coins...)
+			}
+			must(g.SetProposal(branch, p))
+			if name == "deposits" {
+				must(g.InactiveProposalsQueue.Set(branch, collections.Join(start, id), id))
+			} else if name != "closed" {
+				must(g.ActiveProposalsQueue.Set(branch, collections.Join(end, id), id))
+				vote := govv1.NewVote(id, voter, govv1.NewNonSplitVoteOption(govv1.OptionYes), "")
+				must(g.Votes.Set(branch, collections.Join(id, voter), vote))
+			}
+		}
+		msg := &govv1.MsgCancelProposal{ProposalId: id, Proposer: signer.String()}
+		raw, err := msg.Marshal()
+		must(err)
+		before := snapshot(branch, keys)
+		row := outcome{Name: name, Request: hex.EncodeToString(raw), Pending: changes(result.Parent, before)}
+		cache, commit := branch.CacheContext()
+		response, err := server.CancelProposal(cache, msg)
+		if err != nil {
+			_, row.Code, _ = sdkerrors.ABCIInfo(err, false)
+		} else {
+			raw, err = response.Marshal()
+			must(err)
+			row.Response = hex.EncodeToString(raw)
+			commit()
+		}
+		row.Final = changes(before, snapshot(branch, keys))
+		result.Cases = append(result.Cases, row)
 	}
 	must(json.NewEncoder(os.Stdout).Encode(result))
 }
