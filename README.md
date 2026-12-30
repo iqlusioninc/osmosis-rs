@@ -1732,14 +1732,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,309,001. The 14,487 transactions and block handlers produced
-743,728 writes across 54,000 consecutive blocks. Each commit matched the
+reached 79,310,001. The 14,805 transactions and block handlers produced
+756,683 writes across 55,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,309,001 all 39 reopened store roots matched proofs from a
+through 79,310,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`F9E9FFF8782AD67E91073748AA8E5720226A1BBB4EA0F5E442D626FB0BE8C4F4`.
+`10017D3BCFFF861BE1E0811707BDB31649D3B646E1EB567B31655AD209DD57C8`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -1809,11 +1809,27 @@ the transaction's temporary route and concentrated swaps with positive
 spread. Both GAMM and pool manager exact-input messages use the same
 router. A tick crossing reloads the uptime accumulators and charges for
 the tick write before advancing the cursor. Only the first crossing can
-advance the pool time and update incentives. Single-hop concentrated
-trades also charge for fee sharing in path order and the final account
-check. Contract bank queries charge for stored balances and supply. All-balances queries use the same
+advance the pool time and update incentives. Contract bank queries
+charge for stored balances and supply. All-balances queries use the same
 metered cursor as contract storage. A factory self-burn and its following
 payout use the intermediate balances while pricing each submessage.
+
+Direct exact-input routes of concentrated pools share a single gas
+meter and temporary trade list. Each hop sees the balances left by the
+previous hop. The final hop receives the signed minimum output. Volume
+pricing reads the pool after settlement, including when the pool supplies
+its own reference price. Replay charges for fee sharing in path order
+and the final account check. At 79,309,577 the swap reached 742,936 gas
+within its 743,270 limit. The first post-handler read raised that to
+743,936. Replay reproduced SDK code 11 and discarded the swap writes.
+
+To compare both directions of a two-pool route, run
+`go run /path/to/osmosis-rs/scripts/record_native_gas.go --app-home DIR`
+from Osmosis v33.0.0 with a fresh directory for each run. Add `--reverse`
+for the self-priced final hop. The fixtures in
+`crates/osmosis-app/src/replay/meter/pool` contain keeper state and the
+meter readings before and after the classic post-handler. They exclude
+ante fees and signature checks.
 
 When the only outer message is a delegation-only batch, it can use
 all 64 actions otherwise split across eight batches of eight. Blocks

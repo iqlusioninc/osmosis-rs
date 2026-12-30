@@ -495,7 +495,9 @@ pub(super) enum Observation<'a> {
         hop: &'a Hop,
         quote: &'a Estimate,
         prices: &'a Prices,
+        prior: &'a Changes,
         step: &'a Changes,
+        last: bool,
     },
     Accrual {
         key: &'a [u8],
@@ -632,19 +634,28 @@ impl Trade {
 
         if self.split
             || self.kind != Kind::ExactIn
-            || !matches!(self.trade.paths.as_slice(), [path] if path.pools.len() == 1)
+            || !matches!(self.trade.paths.as_slice(), [path] if !path.pools.is_empty())
         {
             return Ok((self.settle(store, changes, time, touched)?, None));
         }
         let minimum = amount(&self.trade.limit)?;
-        let mut complete = false;
+        // Only the final pool receives the transaction minimum. The
+        // transient ProtoRev record grows at every swap in the route.
+        let one = Int::from_u64(1);
+        let mut route = TransientRoute::default();
+        let mut complete = true;
         let response = self.settle_observed(store, changes, time, touched, |event| {
+            if !complete {
+                return Ok(());
+            }
             match event {
                 Observation::Hop {
                     input,
                     hop,
                     quote: Estimate::Concentrated(result),
+                    prior,
                     step,
+                    last,
                     ..
                 } => {
                     let payment = Input {
@@ -654,20 +665,22 @@ impl Trade {
                         quote: &result.input,
                     };
                     complete = meter.pool_step(|m| {
+                        // The previous pool paid this hop's input. Charge
+                        // against that balance, including intermediate deletes.
                         m.concentrated_step(
-                            store,
+                            &prior.overlay(store),
                             step,
                             &payment,
                             result,
-                            &mut TransientRoute::default(),
-                            &minimum,
+                            &mut route,
+                            if last { &minimum } else { &one },
                         )
                     })?;
                 }
-                Observation::Accrual { key, prior, value } if complete => {
+                Observation::Accrual { key, prior, value } => {
                     meter.pool_step(|m| m.fee_accrual(key, prior, value))?;
                 }
-                _ => {}
+                Observation::Hop { .. } => complete = false,
             }
             Ok(())
         })?;
@@ -788,7 +801,9 @@ impl Trade {
                     hop,
                     quote: &quote,
                     prices: &prices,
+                    prior: changes,
                     step: &step,
+                    last: index + 1 == hops.len(),
                 })?;
                 activity.record(input, hop, prices);
                 changes.extend(step);
