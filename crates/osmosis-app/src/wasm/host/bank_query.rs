@@ -1,4 +1,4 @@
-//! Meter bank point reads and account scans in the wasmd child context.
+//! Meter keeper queries in the wasmd child context, including bank scans.
 
 use super::{Host, storage_result};
 use crate::bank;
@@ -10,11 +10,11 @@ type BankRead<'a> = dyn FnMut(&[u8]) -> Result<Option<Vec<u8>>> + 'a;
 type Bill<'a> = dyn FnMut(StoreCharge) -> Result<()> + 'a;
 
 impl Host<'_> {
-    fn bank_query(
+    pub(super) fn metered_query<T>(
         &mut self,
         vm_limit: u64,
-        query: impl FnOnce(&mut Self, &mut Bill<'_>) -> Result<Vec<u8>>,
-    ) -> Result<Vec<u8>> {
+        query: impl FnOnce(&mut Self, &mut Bill<'_>) -> Result<T>,
+    ) -> Result<T> {
         if self.storage_meter.is_none() {
             return query(self, &mut |_| Ok(()));
         }
@@ -48,7 +48,7 @@ impl Host<'_> {
         vm_limit: u64,
         lookup: impl FnOnce(&mut BankRead<'_>) -> Result<crate::fees::Int>,
     ) -> Result<Vec<u8>> {
-        self.bank_query(vm_limit, |host, bill| {
+        self.metered_query(vm_limit, |host, bill| {
             let value = lookup(&mut |key| {
                 GasConfig::kv().read(key.len(), || host.base.get("bank", key), &mut *bill)
             })?;
@@ -58,7 +58,7 @@ impl Host<'_> {
 
     pub(super) fn all_balances(&mut self, owner: &str, vm_limit: u64) -> Result<Vec<u8>> {
         let prefix = bank::prefix(&bank::address(owner)?)?;
-        self.bank_query(vm_limit, |host, bill| host.scan_balances(&prefix, bill))
+        self.metered_query(vm_limit, |host, bill| host.scan_balances(&prefix, bill))
     }
 
     // The host budgets charge one operation and the full stored bytes per

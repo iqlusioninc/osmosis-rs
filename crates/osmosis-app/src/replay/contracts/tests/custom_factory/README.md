@@ -28,6 +28,20 @@ column can include local paths and is omitted from the fixture. Rust compares
 numeric codes, gas, committed state and event order. It filters message events
 and stable-sorts attributes by key as wasmd does for nested Wasm replies.
 
+## Query replies
+
+Run the recorder with `--queries` in the same Go checkout and compare
+the full output to `crates/osmosis-app/src/wasm/tests/go-factory-queries.tsv`.
+Each row records the name, existing authority bytes, parent SDK gas, raw
+query and serialized wasmvm result. The lookup key uses the 32-byte
+contract and subdenomination `querycoin`. Query execution starts after
+state setup and uses a fresh gas meter.
+
+`wasmvmtypes.RustQuery` calls the wasmd query handler and Osmosis plugin.
+The Rust comparison checks the outer system result, inner contract result,
+encoded response bytes and exact gas. Cases cover duplicate members, nulls,
+dispatch order, address casing, validation, and missing or malformed records.
+
 ## Cases and limits
 
 The records cover create, 20-byte and 32-byte contract addresses, dispatch

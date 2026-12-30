@@ -1448,6 +1448,13 @@ The shared `cosmos-sdk-wasmd` decoder selects Osmosis v33 custom messages
 using `osmosis_state::TOKEN_FACTORY_VERSION`. Contract addresses, keeper
 calls, receipt codes and event ordering stay in the Osmosis adapter.
 
+The v33 Wasm host answers `full_denom` and `denom_admin` queries. It preserves
+the creator's Bech32 spelling and meters the authority lookup against the
+query and transaction gas limits. Contracts receive the VM's system error
+for unknown variants and a redacted contract error for rejected inputs.
+The [Go recorder](crates/osmosis-app/src/replay/contracts/tests/custom_factory/README.md)
+captures both result forms and the gas charged to the caller.
+
 The v33 custom JSON `create_denom` binding uses the same keeper and emits
 the same events. Its submessage reply carries no SDK response data.
 Custom `mint_tokens` mints to the contract before sending to the requested
@@ -1725,14 +1732,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,308,001. The 14,084 transactions and block handlers produced
-727,192 writes across 53,000 consecutive blocks. Each commit matched the
+reached 79,309,001. The 14,487 transactions and block handlers produced
+743,728 writes across 54,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,308,001 all 39 reopened store roots matched proofs from a
+through 79,309,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`9F635007D3DED07C8B0B74B130542ED0848462C3B143332BD888EAB635F5D2E6`.
+`F9E9FFF8782AD67E91073748AA8E5720226A1BBB4EA0F5E442D626FB0BE8C4F4`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

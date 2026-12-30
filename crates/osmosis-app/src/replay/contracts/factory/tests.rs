@@ -5,6 +5,7 @@ use celestia_proto::cosmos::auth::v1beta1::ModuleAccount;
 use super::super::tests::{ADAPTER, Parent};
 use super::*;
 use crate::codec::Coin;
+use prost::Message as _;
 
 const POOL: &str = "osmo1k6c8jln7ejuqwtqmay3yvzrg3kueaczl96pk067ldg8u835w0yhsw27twm";
 const DENOM: &str =
@@ -66,8 +67,8 @@ fn reject_wrong_admin_module_permissions_and_unhandled_bank_hooks() -> Result<()
     let bytes = message().encode_to_vec();
     assert!(mint(&before, ADAPTER, &bytes).is_err());
     let mut modified = Changes::default();
-    let admin = Authority {
-        admin: ADAPTER.to_owned(),
+    let admin = DenomAuthorityMetadata {
+        admin: ADAPTER.as_bytes().to_vec(),
     };
     modified.set(
         keys::STORE,
