@@ -107,6 +107,7 @@ pub(super) fn sign_bytes(
                 messages.push(sign_execute(&exec)?);
                 continue;
             }
+            super::grant::CREATE => super::grant::legacy(&entry.value)?,
             send::multi::MULTI_SEND => send::multi::legacy(&entry.value)?,
             send::MSG_SEND => {
                 let msg: send::Send = decode(&entry.value)?;

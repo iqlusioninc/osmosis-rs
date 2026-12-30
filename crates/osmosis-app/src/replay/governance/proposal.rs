@@ -2,6 +2,7 @@
 //! a successful vote are separate keeper operations.
 
 use super::{Any, decode, deposit, tx};
+use crate::replay::send::coins::{decode_payment, legacy_coins};
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::gov::v1;
 use celestia_proto::ibc::core::client::v1::MsgRecoverClient;
@@ -40,7 +41,7 @@ fn legacy_action(msg: &celestia_proto::Any) -> Result<Value> {
 
 pub(in crate::replay) fn legacy(message: &Any) -> Result<Value> {
     let msg: v1::MsgSubmitProposal = decode(&message.value)?;
-    let coins = deposit::legacy_coins(&msg.initial_deposit)?;
+    let coins = legacy_coins(&msg.initial_deposit)?;
     let mut value = json!({"initial_deposit":coins});
     if !msg.messages.is_empty() {
         value["messages"] = Value::Array(
@@ -157,7 +158,7 @@ pub(in crate::replay) fn apply(
         .map(recovery)
         .collect::<Result<Vec<_>>>()?;
     let coins = std::mem::take(&mut msg.initial_deposit);
-    let paid = deposit::decode_payment(&coins)?;
+    let paid = decode_payment(&coins)?;
     if msg.title.is_empty() || msg.summary.is_empty() {
         return Ok(Outcome::Rejected(18));
     }

@@ -2,6 +2,7 @@
 //! and v1 keeper. The signer distinguishes their legacy Amino encodings.
 
 use super::{Any, decode, tx};
+use crate::replay::send::coins::{Payment, decode_payment, legacy_coins, valid};
 use crate::replay::{balances, send};
 use anyhow::{Context as _, Result, ensure};
 use celestia_proto::cosmos::{base::v1beta1::Coin, gov::v1};
@@ -42,44 +43,6 @@ pub(in crate::replay) fn legacy(message: &Any) -> Result<Value> {
         value["depositor"] = json!(msg.depositor);
     }
     Ok(json!({"type":name,"value":value}))
-}
-
-pub(super) fn legacy_coins(input: &[Coin]) -> Result<Vec<Value>> {
-    input
-        .iter()
-        .map(|c| {
-            Ok(json!({
-                "denom":c.denom,
-                "amount":crate::codec::amount(c.amount.as_bytes())?.to_string(),
-            }))
-        })
-        .collect()
-}
-
-pub(super) type Payment<'a> = Vec<(&'a str, Int)>;
-
-// The wire decoder runs before the keeper. Stop on an unsupported wire
-// spelling, leaving the keeper's error code for decoded invalid coins.
-pub(super) fn decode_payment(coins: &[Coin]) -> Result<Payment<'_>> {
-    let mut result = Vec::with_capacity(coins.len());
-    for coin in coins {
-        let raw = coin.amount.as_bytes();
-        let n = Int::unmarshal(raw)?;
-        ensure!(n.marshal() == raw, "noncanonical governance amount");
-        result.push((coin.denom.as_str(), n));
-    }
-    Ok(result)
-}
-
-fn valid(coins: &Payment<'_>) -> bool {
-    let mut previous = "";
-    for (denom, n) in coins {
-        if !n.is_positive() || crate::fees::validate_next(previous, denom).is_err() {
-            return false;
-        }
-        previous = denom;
-    }
-    true
 }
 
 pub(super) fn payment(coins: &[Coin]) -> Result<Payment<'_>> {

@@ -1,0 +1,394 @@
+{
+  "Time": 1749999999,
+  "Sender": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+  "Parent": {
+    "acc/010101010101010101010101010101010101010101": "0a202f636f736d6f732e617574682e763162657461312e426173654163636f756e74122f0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d771802",
+    "acc/010202020202020202020202020202020202020202": "0a202f636f736d6f732e617574682e763162657461312e426173654163636f756e74122f0a2b6f736d6f31716770717971737a716770717971737a716770717971737a716770717971737a7476357473631803",
+    "acc/017b5fe22b5446f7c62ea27b8bd71cef94e03f3df2": "0a222f636f736d6f732e617574682e763162657461312e4d6f64756c654163636f756e74123c0a2d0a2b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a65713471701203676f761a066275726e6572",
+    "acc/01f01bb9379b754dd77775457485b85fcd06da89c4": "0a222f636f736d6f732e617574682e763162657461312e4d6f64756c654163636f756e74124b0a2f0a2b6f736d6f313771646d6a64756d7734786177616d346734366774777a6c65357264347a7779667176767a611801120870726f746f7265761a066d696e7465721a066275726e6572",
+    "acc/02": "0000000000000004",
+    "acc/6163636f756e744e756d6265720000000000000000": "7b5fe22b5446f7c62ea27b8bd71cef94e03f3df2",
+    "acc/6163636f756e744e756d6265720000000000000001": "f01bb9379b754dd77775457485b85fcd06da89c4",
+    "acc/6163636f756e744e756d6265720000000000000002": "0101010101010101010101010101010101010101",
+    "acc/6163636f756e744e756d6265720000000000000003": "0202020202020202020202020202020202020202",
+    "bank/00756f736d6f": "313030",
+    "bank/02140101010101010101010101010101010101010101756f736d6f": "313030",
+    "bank/03756f736d6f00140101010101010101010101010101010101010101": "",
+    "bank/047564697361626c6564": "",
+    "bank/05": "1001"
+  },
+  "Cases": [
+    {
+      "Name": "continuous",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651a0b0a05756f736d6f12023130208fdfbbc206",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "10"
+            }
+          ],
+          "end_time": "1750003599"
+        }
+      },
+      "Code": 0,
+      "Final": {
+        "acc/010303030303030303030303030303030303030303": "0a302f636f736d6f732e76657374696e672e763162657461312e436f6e74696e756f757356657374696e674163636f756e74124c0a440a2f0a2b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651804120b0a05756f736d6f12023130288fdfbbc20610ffc2bbc206",
+        "acc/02": "0000000000000005",
+        "acc/6163636f756e744e756d6265720000000000000004": "0303030303030303030303030303030303030303",
+        "bank/02140101010101010101010101010101010101010101756f736d6f": "3930",
+        "bank/02140303030303030303030303030303030303030303756f736d6f": "3130",
+        "bank/03756f736d6f00140303030303030303030303030303030303030303": ""
+      }
+    },
+    {
+      "Name": "delayed",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651a0c0a05756f736d6f1203313030208fdfbbc2062801",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "100"
+            }
+          ],
+          "end_time": "1750003599",
+          "delayed": true
+        }
+      },
+      "Code": 0,
+      "Final": {
+        "acc/010303030303030303030303030303030303030303": "0a2d2f636f736d6f732e76657374696e672e763162657461312e44656c6179656456657374696e674163636f756e7412470a450a2f0a2b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651804120c0a05756f736d6f1203313030288fdfbbc206",
+        "acc/02": "0000000000000005",
+        "acc/6163636f756e744e756d6265720000000000000004": "0303030303030303030303030303030303030303",
+        "bank/02140101010101010101010101010101010101010101756f736d6f": "-",
+        "bank/02140303030303030303030303030303030303030303756f736d6f": "313030",
+        "bank/03756f736d6f00140101010101010101010101010101010101010101": "-",
+        "bank/03756f736d6f00140303030303030303030303030303030303030303": ""
+      }
+    },
+    {
+      "Name": "past",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651a0b0a05756f736d6f120231302001",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "10"
+            }
+          ],
+          "end_time": "1"
+        }
+      },
+      "Code": 0,
+      "Final": {
+        "acc/010303030303030303030303030303030303030303": "0a302f636f736d6f732e76657374696e672e763162657461312e436f6e74696e756f757356657374696e674163636f756e7412480a400a2f0a2b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651804120b0a05756f736d6f12023130280110ffc2bbc206",
+        "acc/02": "0000000000000005",
+        "acc/6163636f756e744e756d6265720000000000000004": "0303030303030303030303030303030303030303",
+        "bank/02140101010101010101010101010101010101010101756f736d6f": "3930",
+        "bank/02140303030303030303030303030303030303030303756f736d6f": "3130",
+        "bank/03756f736d6f00140303030303030303030303030303030303030303": ""
+      }
+    },
+    {
+      "Name": "equal",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651a0b0a05756f736d6f1202313020ffc2bbc206",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "10"
+            }
+          ],
+          "end_time": "1749999999"
+        }
+      },
+      "Code": 0,
+      "Final": {
+        "acc/010303030303030303030303030303030303030303": "0a302f636f736d6f732e76657374696e672e763162657461312e436f6e74696e756f757356657374696e674163636f756e74124c0a440a2f0a2b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651804120b0a05756f736d6f1202313028ffc2bbc20610ffc2bbc206",
+        "acc/02": "0000000000000005",
+        "acc/6163636f756e744e756d6265720000000000000004": "0303030303030303030303030303030303030303",
+        "bank/02140101010101010101010101010101010101010101756f736d6f": "3930",
+        "bank/02140303030303030303030303030303030303030303756f736d6f": "3130",
+        "bank/03756f736d6f00140303030303030303030303030303030303030303": ""
+      }
+    },
+    {
+      "Name": "invalid",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651a0b0a05756f736d6f12023130",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "10"
+            }
+          ]
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "invalid-blocked",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a65713471701a0b0a05756f736d6f1202313020ffffffffffffffffff012801",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo10d07y265gmmuvt4z0w9aw880jnsr700jjeq4qp",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "10"
+            }
+          ],
+          "end_time": "-1",
+          "delayed": true
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "blocked",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a65713471701a0b0a05756f736d6f12023130208fdfbbc206",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo10d07y265gmmuvt4z0w9aw880jnsr700jjeq4qp",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "10"
+            }
+          ],
+          "end_time": "1750003599"
+        }
+      },
+      "Code": 4,
+      "Final": {}
+    },
+    {
+      "Name": "module-exists",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f313771646d6a64756d7734786177616d346734366774777a6c65357264347a7779667176767a611a0b0a05756f736d6f12023130208fdfbbc206",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo17qdmjdumw4xawam4g46gtwzle5rd4zwyfqvvza",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "10"
+            }
+          ],
+          "end_time": "1750003599"
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "account-exists",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f31716770717971737a716770717971737a716770717971737a716770717971737a7476357473631a0b0a05756f736d6f12023130208fdfbbc2062801",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qgpqyqszqgpqyqszqgpqyqszqgpqyqsztv5tsc",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "10"
+            }
+          ],
+          "end_time": "1750003599",
+          "delayed": true
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "self",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d771a0b0a05756f736d6f12023130208fdfbbc2062801",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "10"
+            }
+          ],
+          "end_time": "1750003599",
+          "delayed": true
+        }
+      },
+      "Code": 18,
+      "Final": {}
+    },
+    {
+      "Name": "unfunded",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651a0c0a05756f736d6f1203313031208fdfbbc2062801",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "101"
+            }
+          ],
+          "end_time": "1750003599",
+          "delayed": true
+        }
+      },
+      "Code": 5,
+      "Final": {}
+    },
+    {
+      "Name": "disabled",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f313064303779323635676d6d757674347a30773961773838306a6e73723730306a6a65713471701a0e0a097564697361626c65641201312080c3bbc206",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo10d07y265gmmuvt4z0w9aw880jnsr700jjeq4qp",
+          "amount": [
+            {
+              "denom": "udisabled",
+              "amount": "1"
+            }
+          ],
+          "end_time": "1750000000"
+        }
+      },
+      "Code": 5,
+      "Final": {}
+    },
+    {
+      "Name": "second-debit",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651a0a0a05756f736d6f1201311a0b0a06756f746865721201322080c3bbc206",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "1"
+            },
+            {
+              "denom": "uother",
+              "amount": "2"
+            }
+          ],
+          "end_time": "1750000000"
+        }
+      },
+      "Code": 5,
+      "Final": {}
+    },
+    {
+      "Name": "unsorted",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651a0b0a06756f746865721201321a0a0a05756f736d6f1201312080c3bbc206",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": [
+            {
+              "denom": "uother",
+              "amount": "2"
+            },
+            {
+              "denom": "uosmo",
+              "amount": "1"
+            }
+          ],
+          "end_time": "1750000000"
+        }
+      },
+      "Code": 10,
+      "Final": {}
+    },
+    {
+      "Name": "empty",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236652080c3bbc206",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": [],
+          "end_time": "1750000000"
+        }
+      },
+      "Code": 10,
+      "Final": {}
+    },
+    {
+      "Name": "zero",
+      "Type": "/cosmos.vesting.v1beta1.MsgCreateVestingAccount",
+      "Request": "0a2b6f736d6f31717971737a716770717971737a716770717971737a716770717971737a71677036676a776d77122b6f736d6f3171767073787163727176707378716372717670737871637271767073787163723275343236651a0a0a05756f736d6f1201302080c3bbc206",
+      "Amino": {
+        "type": "cosmos-sdk/MsgCreateVestingAccount",
+        "value": {
+          "from_address": "osmo1qyqszqgpqyqszqgpqyqszqgpqyqszqgp6gjwmw",
+          "to_address": "osmo1qvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcr2u426e",
+          "amount": [
+            {
+              "denom": "uosmo",
+              "amount": "0"
+            }
+          ],
+          "end_time": "1750000000"
+        }
+      },
+      "Code": 10,
+      "Final": {}
+    }
+  ]
+}

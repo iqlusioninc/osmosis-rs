@@ -1,5 +1,6 @@
 // Run from the Osmosis v33.0.0 module. The application supplies its
 // module blocklist, the SDK handles each message in a fresh cache.
+// Pass vesting to record MsgCreateVestingAccount and its legacy Amino form.
 // Compare the status and committed accounts and balances byte for byte.
 package main
 
@@ -23,6 +24,8 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authkeeper "github.com/cosmos/cosmos-sdk/x/auth/keeper"
 	auth "github.com/cosmos/cosmos-sdk/x/auth/types"
+	"github.com/cosmos/cosmos-sdk/x/auth/vesting"
+	vest "github.com/cosmos/cosmos-sdk/x/auth/vesting/types"
 	bankkeeper "github.com/cosmos/cosmos-sdk/x/bank/keeper"
 	bank "github.com/cosmos/cosmos-sdk/x/bank/types"
 	"github.com/osmosis-labs/osmosis/v33/app"
@@ -67,6 +70,7 @@ func changes(before, after records) records {
 
 type outcome struct {
 	Name, Type, Request string
+	Amino               json.RawMessage `json:"Amino,omitempty"`
 	Code                uint32
 	Final               records
 }
@@ -89,6 +93,7 @@ func main() {
 	registry := codectypes.NewInterfaceRegistry()
 	crypto.RegisterInterfaces(registry)
 	auth.RegisterInterfaces(registry)
+	vest.RegisterInterfaces(registry)
 	cdc := codec.NewProtoCodec(registry)
 	gov := auth.NewModuleAddress("gov").String()
 	protorev := auth.NewModuleAddress("protorev").String()
@@ -109,6 +114,16 @@ func main() {
 	gen.Balances = []bank.Balance{{Address: sender, Coins: coins(100)}}
 	bk.InitGenesis(ctx, gen)
 	transfers := bankkeeper.NewMsgServerImpl(bk)
+	grants := vesting.NewMsgServerImpl(ak, bk)
+	amino := codec.NewLegacyAmino()
+	vest.RegisterLegacyAminoCodec(amino)
+	mode := "bank"
+	if len(os.Args) == 2 {
+		mode = os.Args[1]
+	}
+	if mode == "vesting" {
+		bk.SetSendEnabled(ctx, "udisabled", false)
+	}
 	f := fixture{Time: ctx.BlockTime().Unix(), Sender: sender, Parent: snapshot(ctx, keys)}
 	handle := func(name string, msg sdk.Msg) {
 		working, _ := ctx.CacheContext()
@@ -119,6 +134,9 @@ func main() {
 			_, err = transfers.Send(working, m)
 		case *bank.MsgMultiSend:
 			_, err = transfers.MultiSend(working, m)
+		case *vest.MsgCreateVestingAccount:
+			row.Amino = amino.MustMarshalJSON(m)
+			_, err = grants.CreateVestingAccount(working, m)
 		default:
 			panic("unsupported case")
 		}
@@ -130,12 +148,49 @@ func main() {
 		}
 		f.Cases = append(f.Cases, row)
 	}
-	for _, dst := range []struct{ name, to string }{{"blocked", gov}, {"allowed", protorev}, {"new", other}, {"existing", existing}} {
-		handle("send-"+dst.name, &bank.MsgSend{FromAddress: sender, ToAddress: dst.to, Amount: coins(10)})
-		handle("multi-"+dst.name, &bank.MsgMultiSend{Inputs: []bank.Input{{Address: sender, Coins: coins(25)}}, Outputs: []bank.Output{{Address: other, Coins: coins(15)}, {Address: dst.to, Coins: coins(10)}}})
+	switch mode {
+	case "bank":
+		for _, dst := range []struct{ name, to string }{{"blocked", gov}, {"allowed", protorev}, {"new", other}, {"existing", existing}} {
+			handle("send-"+dst.name, &bank.MsgSend{FromAddress: sender, ToAddress: dst.to, Amount: coins(10)})
+			handle("multi-"+dst.name, &bank.MsgMultiSend{Inputs: []bank.Input{{Address: sender, Coins: coins(25)}}, Outputs: []bank.Output{{Address: other, Coins: coins(15)}, {Address: dst.to, Coins: coins(10)}}})
+		}
+		handle("blocked-before-debit", &bank.MsgSend{FromAddress: sender, ToAddress: gov, Amount: coins(101)})
+		handle("multi-before-debit", &bank.MsgMultiSend{Inputs: []bank.Input{{Address: sender, Coins: coins(101)}}, Outputs: []bank.Output{{Address: gov, Coins: coins(101)}}})
+	case "vesting":
+		for _, tc := range []struct {
+			name, to   string
+			value, end int64
+			delayed    bool
+		}{
+			{"continuous", other, 10, f.Time + 3600, false},
+			{"delayed", other, 100, f.Time + 3600, true},
+			{"past", other, 10, 1, false},
+			{"equal", other, 10, f.Time, false},
+			{"invalid", other, 10, 0, false},
+			{"invalid-blocked", gov, 10, -1, true},
+			{"blocked", gov, 10, f.Time + 3600, false},
+			{"module-exists", protorev, 10, f.Time + 3600, false},
+			{"account-exists", existing, 10, f.Time + 3600, true},
+			{"self", sender, 10, f.Time + 3600, true},
+			{"unfunded", other, 101, f.Time + 3600, true},
+		} {
+			handle(tc.name, &vest.MsgCreateVestingAccount{FromAddress: sender, ToAddress: tc.to, Amount: coins(tc.value), EndTime: tc.end, Delayed: tc.delayed})
+		}
+		for _, tc := range []struct {
+			name, to string
+			amount   sdk.Coins
+		}{
+			{"disabled", gov, sdk.Coins{sdk.NewInt64Coin("udisabled", 1)}},
+			{"second-debit", other, sdk.Coins{sdk.NewInt64Coin("uosmo", 1), sdk.NewInt64Coin("uother", 2)}},
+			{"unsorted", other, sdk.Coins{sdk.NewInt64Coin("uother", 2), sdk.NewInt64Coin("uosmo", 1)}},
+			{"empty", other, nil},
+			{"zero", other, sdk.Coins{sdk.NewInt64Coin("uosmo", 0)}},
+		} {
+			handle(tc.name, &vest.MsgCreateVestingAccount{FromAddress: sender, ToAddress: tc.to, Amount: tc.amount, EndTime: f.Time + 1})
+		}
+	default:
+		panic("expected bank or vesting")
 	}
-	handle("blocked-before-debit", &bank.MsgSend{FromAddress: sender, ToAddress: gov, Amount: coins(101)})
-	handle("multi-before-debit", &bank.MsgMultiSend{Inputs: []bank.Input{{Address: sender, Coins: coins(101)}}, Outputs: []bank.Output{{Address: gov, Coins: coins(101)}}})
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	must(enc.Encode(f))

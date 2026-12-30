@@ -785,6 +785,14 @@ as a signer. Regenerate the bank store comparisons by running
 `go run /path/to/osmosis-rs/scripts/record_bank.go` in the Osmosis
 v33.0.0 module.
 
+`MsgCreateVestingAccount` creates a continuous or delayed account for
+a new recipient. The SDK selects the v33 start time and the order of
+the bank and account checks. A failed transfer discards all message
+writes, including the account number allocation. Pass `vesting` to
+the same Go recorder to compare 16 cases, including the legacy Amino
+signing payloads. Exact gas for creation and signing as a vesting
+account remain unsupported.
+
 `MsgMultiSend` accepts one uosmo input. A transfer to a new address creates
 a base account using the same counter and index as an incoming voucher.
 Repeated outputs reuse the account. A proven absent collections counter
@@ -1511,14 +1519,14 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,299,001. The 11,642 transactions and block handlers produced
-615,848 writes across 44,000 consecutive blocks. Each commit matched the
+reached 79,300,001. The 11,869 transactions and block handlers produced
+627,190 writes across 45,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,299,001 all 39 reopened store roots matched proofs from a
+through 79,300,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`6A6BBF3A88C64B842916F3B7C8840D74416612BA956F4AA39AA284AD7DF3DA67`.
+`C4FC70BEDC628C4CD84A06F82BCF0162DAD2293F5E6196C89A6C131FA2A4993F`.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev

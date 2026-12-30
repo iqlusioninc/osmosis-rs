@@ -27,6 +27,7 @@ struct Case {
     url: String,
     request: String,
     code: u32,
+    amino: Option<serde_json::Value>,
     #[serde(rename = "Final")]
     final_: Rows,
 }
@@ -46,6 +47,9 @@ fn compare(raw: &str, n: usize) -> Result<()> {
             type_url: case.url,
             value: hex::decode(&case.request)?,
         };
+        if let Some(amino) = case.amino {
+            assert_eq!(tx::grant::legacy(&message.value)?, amino, "{}", case.name);
+        }
         let signer = tx::Authenticated {
             sender: fixture.sender.clone(),
             address: balances::address(&fixture.sender)?,
@@ -76,4 +80,9 @@ fn compare(raw: &str, n: usize) -> Result<()> {
 #[test]
 fn sends_match_the_v33_bank_keeper() -> Result<()> {
     compare(include_str!("bank.json"), 10)
+}
+
+#[test]
+fn grants_match_the_v33_vesting_keeper() -> Result<()> {
+    compare(include_str!("vesting.json"), 16)
 }
