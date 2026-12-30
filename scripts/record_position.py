@@ -1,4 +1,4 @@
-"""Record position creation and liquidity additions and their next commitments."""
+"""Record concentrated position changes and their next commitments."""
 
 import hashlib
 import json
@@ -157,6 +157,23 @@ def initial():
     )
 
 
+def partial_exit():
+    capture(
+        79_290_525, "E88D5B3F3B6BD376F23C858A8EE84C58102CD8280A87803D8E3895C434DC98C4",
+        pool_id=2781,
+        owner=bytes.fromhex("7d64b1bb1f94cc9fcafbf9f661bbc0caf106ec0c"),
+        account_number=670_333,
+        pool=bytes.fromhex("17faffe9a14aaa4d55c385061123a4399d57ea8a391998890b4e49daf3e35f11"),
+        spread=bytes.fromhex("b4f4439a0c227c9c56788ed5b09008707c29e2e37c2520142eb5fde73be67ae9"),
+        denoms=(
+            b"ibc/4925733868E7999F5822C961ADE9470A7FC5FA4A560BAE1DE102783C3F64C201",
+            b"uosmo",
+        ),
+        ticks=(-108_000_000, 342_000_000),
+        positions=(15_053_679,),
+    )
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2 or not sys.argv[1].startswith("https://"):
         sys.exit("Usage: python3 scripts/record_position.py HTTPS_RPC_URL")
@@ -164,3 +181,4 @@ if __name__ == "__main__":
     full_range()
     opening()
     initial()
+    partial_exit()

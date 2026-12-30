@@ -109,6 +109,9 @@ impl Keys {
     }
 
     fn insert(self, changes: &mut Changes, value: &Position) {
+        if let Some(links) = self.released {
+            links.remove(changes);
+        }
         changes.set(STORE, self.position, value.encode_to_vec());
         changes.set(STORE, self.owner, vec![1]);
         changes.set(STORE, self.pool, vec![1]);
@@ -138,9 +141,8 @@ fn check_hooks(store: &impl OrderedStore, pool: u64) -> Result<()> {
     Ok(())
 }
 
-fn check_pool(store: &impl OrderedStore, position: &Position) -> Result<()> {
+fn require_other_position(store: &impl OrderedStore, position: &Position) -> Result<()> {
     let pool = position.pool;
-    check_hooks(store, pool)?;
     // Look past our own index if it is first. Removing the last position
     // would also require uninitializing the pool.
     let mut seek = [&[9][..], &pool.to_be_bytes()].concat();
@@ -191,7 +193,7 @@ fn load(
         read(store, STORE, &keys.pool)? == [1],
         "missing pool position"
     );
-    check_pool(store, &position)?;
+    check_hooks(store, position.pool)?;
     Ok((position, keys))
 }
 
@@ -220,8 +222,8 @@ fn created(store: &impl Store, addr: &[u8], pool: u64, prior: u64) -> Result<(u6
 }
 
 // v33 SetPosition adds the post-update liquidity to the full-range
-// total. The close writes zero and the reopen adds the entire new
-// position. The stored total is an SDK DecProto (scaled decimal bytes).
+// total. A partial exit adds the retained shares, a close adds zero,
+// and a reopen adds the entire new position. The stored total is an SDK DecProto (scaled decimal bytes).
 fn add_full_range(
     store: &impl Store,
     changes: &mut Changes,
@@ -295,6 +297,7 @@ pub(in crate::replay) fn apply(
     let msg: Add = decode(bytes)?;
     ensure!(msg.sender == tx.sender, "liquidity signer mismatch");
     let (position, prior) = load(store, &tx.sender, &tx.address, msg.id, now)?;
+    require_other_position(store, &position)?;
     let (next, new) = created(store, &tx.address, position.pool, position.id)?;
     let (pool_key, pool) = pool_record(store, &position)?;
     let range = Range::for_deposit(&pool, position.lower, position.upper)?;
@@ -335,7 +338,7 @@ pub(in crate::replay) fn apply(
     } else {
         liquidity
     };
-    accumulators::close(store, changes, &pool, now, &position, Some(&new_position))?;
+    accumulators::withdraw(store, changes, &pool, now, &position, Some(&new_position))?;
     let owner = &tx.address;
     let address = balances::address(&pool.address)?;
     for (i, denom) in [&pool.token0, &pool.token1].into_iter().enumerate() {

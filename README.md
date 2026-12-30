@@ -1014,12 +1014,22 @@ under a generic grant. The owner receives 1,005,753,739 units of the
 first token plus spread rewards in two denominations. The signed
 receipt and proofs cover the grant, balances, both ticks, all seven
 accumulators, the position and its indexes.
+
+A partial withdrawal keeps the position ID, owner indexes and join time.
+Incentives settle on the original shares. Spread rewards stay in the
+position, including fractional amounts. Block 79,290,526 returned
+11,534,298,297 voucher units and 36,366,178 uosmo from pool 2781.
+The withdrawal left 13,217,587.959315559943323662 shares. The v33
+keeper also adds this remaining amount to the full-range total.
+The fixture verifies the signed response, five balances and 21
+concentrated liquidity writes.
+
 An exit or addition can remove a retired position lock. Both links are
 deleted only when the period is absent or its nonzero end time precedes
 the block. The proofs at 79,266,365 and 79,266,366 cover position 214,669
 and the links to its former lock 1,680,691. Refresh them with
 `python3 scripts/record_position_lock.py HTTPS_RPC_URL`.
-Partial withdrawals, the final position in a pool, active locks, contract hooks
+Removing the final position in a pool, active locks, contract hooks
 and forfeitures that require a community pool transfer stop replay.
 
 Every 700 blocks, local replay queries registered alloy pools for their
