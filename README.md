@@ -1444,6 +1444,10 @@ A Wasm SDK `MsgCreateDenom` uses the native creation keeper and returns
 the full denomination in its typed response. A configured creation fee
 credits the community pool and emits the bank transfer events before
 `create_denom`. Rejected creation discards fee and registration writes.
+The shared `cosmos-sdk-wasmd` decoder selects Osmosis v33 custom messages
+using `osmosis_state::TOKEN_FACTORY_VERSION`. Contract addresses, keeper
+calls, receipt codes and event ordering stay in the Osmosis adapter.
+
 The v33 custom JSON `create_denom` binding uses the same keeper and emits
 the same events. Its submessage reply carries no SDK response data.
 Custom `mint_tokens` mints to the contract before sending to the requested

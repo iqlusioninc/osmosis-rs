@@ -1,9 +1,9 @@
 //! Osmosis v33's custom token factory messenger.
 
 use anyhow::{Context as _, Result, bail, ensure};
-use cosmos_sdk_json::decode::{Kind, ascii_field_index, parse};
 use cosmos_sdk_math::Int;
 use cosmos_sdk_types::address::bech32::{Codec, Error as AddressError};
+use cosmos_sdk_wasmd::tokenfactory::{Message, decode as decode_token_factory};
 use osmosis_state::OrderedStore;
 
 use super::factory::Rejected;
@@ -17,73 +17,11 @@ use crate::replay::{
     },
 };
 
-const BINDINGS: [(&str, &[&str]); 4] = [
-    ("create_denom", &["subdenom"]),
-    ("mint_tokens", &["denom", "mint_to_address", "amount"]),
-    ("change_admin", &["denom", "new_admin_address"]),
-    ("burn_tokens", &["denom", "burn_from_address", "amount"]),
-];
-
-#[derive(Default)]
-struct Fields {
-    denom: String,
-    address: String,
-    amount: Option<Int>,
-}
-
-fn binding(raw: &[u8]) -> Result<(usize, Fields)> {
-    let value = parse(raw)
+fn binding(raw: &[u8]) -> Result<Message> {
+    decode_token_factory(osmosis_state::TOKEN_FACTORY_VERSION, raw)
+        .map_err(|error| anyhow::Error::msg(error.into_text()))
         .map_err(anyhow::Error::msg)
-        .context(Rejected::custom(1))?;
-    let members = match &value.kind {
-        Kind::Object(members) => members,
-        Kind::Null => bail!("unsupported custom contract message"),
-        _ => return Err(Rejected::custom(1)).context("expected an Osmosis custom message object"),
-    };
-    let mut branches: [Option<Fields>; 4] = Default::default();
-    for (name, value) in members {
-        let Some(index) = ascii_field_index(name, BINDINGS.iter().map(|(tag, _)| *tag)) else {
-            continue;
-        };
-        let fields = match &value.kind {
-            Kind::Null => {
-                branches[index] = None;
-                continue;
-            }
-            Kind::Object(fields) => fields,
-            _ => {
-                return Err(Rejected::custom(1))
-                    .context("expected a custom token factory message object");
-            }
-        };
-        // Decoding a second non-null object merges into the Go pointer.
-        let branch = branches[index].get_or_insert_with(Fields::default);
-        for (key, value) in fields {
-            match ascii_field_index(key, BINDINGS[index].1.iter().copied()) {
-                Some(2) => {
-                    branch.amount = Some(
-                        Int::from_json(&raw[value.span.clone()]).context(Rejected::custom(1))?,
-                    );
-                }
-                Some(field) => match &value.kind {
-                    Kind::Null => {}
-                    Kind::String(text) if field == 0 => branch.denom.clone_from(text),
-                    Kind::String(text) => branch.address.clone_from(text),
-                    _ => {
-                        return Err(Rejected::custom(1))
-                            .context("expected a string in a custom token factory message");
-                    }
-                },
-                None => {}
-            }
-        }
-    }
-    // The decorator decodes every recognized member before selecting a
-    // branch. Field order in the JSON does not determine dispatch order.
-    branches
-        .into_iter()
-        .enumerate()
-        .find_map(|(index, fields)| fields.map(|fields| (index, fields)))
+        .context(Rejected::custom(1))?
         .ok_or_else(|| anyhow::anyhow!("unsupported custom contract message"))
 }
 
@@ -174,12 +112,11 @@ impl<S: OrderedStore> super::Dispatch<'_, '_, S> {
         raw: &[u8],
         capped: bool,
     ) -> Result<()> {
-        let (branch, fields) = binding(raw)?;
         // The custom messenger calls the keeper directly. The contract
         // supplies the sender and no SDK response is returned.
-        match branch {
-            0 => {
-                let message = Create::new(contract, fields.denom);
+        match binding(raw)? {
+            Message::CreateDenom(fields) => {
+                let message = Create::new(contract, fields.subdenom);
                 message.validate().context(Rejected::custom(4))?;
                 if capped {
                     let state = self.changes.overlay(self.store);
@@ -191,18 +128,34 @@ impl<S: OrderedStore> super::Dispatch<'_, '_, S> {
                 self.create_denom(&message)?;
                 Ok(())
             }
-            1 => self.custom_supply(contract, fields, Action::Mint),
-            2 => self.custom_admin(contract, fields),
-            3 => self.custom_supply(contract, fields, Action::Burn),
-            _ => bail!("unsupported custom contract message"),
+            Message::MintTokens(fields) => self.custom_supply(
+                contract,
+                fields.denom,
+                fields.mint_to_address,
+                fields.amount,
+                Action::Mint,
+            ),
+            Message::ChangeAdmin(fields) => {
+                self.custom_admin(contract, fields.denom, fields.new_admin_address)
+            }
+            Message::BurnTokens(fields) => self.custom_supply(
+                contract,
+                fields.denom,
+                fields.burn_from_address,
+                fields.amount,
+                Action::Burn,
+            ),
+            Message::SetMetadata(_) | Message::ForceTransfer(_) => {
+                bail!("unsupported custom contract message")
+            }
         }
     }
 
-    fn custom_admin(&mut self, contract: &str, fields: Fields) -> Result<()> {
+    fn custom_admin(&mut self, contract: &str, denom: String, address: String) -> Result<()> {
         // The binding re-encodes the supplied address before building MsgChangeAdmin.
-        let new_admin = Codec::Sdk("osmo").encode(&account(&fields.address)?)?;
-        crate::fees::validate_denom(&fields.denom).context(Rejected::custom(1))?;
-        let message = Update::change(contract, fields.denom, new_admin);
+        let new_admin = Codec::Sdk("osmo").encode(&account(&address)?)?;
+        crate::fees::validate_denom(&denom).context(Rejected::custom(1))?;
+        let message = Update::change(contract, denom, new_admin);
         message.validate().context(Rejected::custom(4))?;
         self.apply_factory(
             "custom admin change",
@@ -212,23 +165,29 @@ impl<S: OrderedStore> super::Dispatch<'_, '_, S> {
         Ok(())
     }
 
-    fn custom_supply(&mut self, contract: &str, fields: Fields, action: Action) -> Result<()> {
+    fn custom_supply(
+        &mut self,
+        contract: &str,
+        denom: String,
+        address: String,
+        amount: Option<Int>,
+        action: Action,
+    ) -> Result<()> {
         // BurnFromAddress is ignored by PerformBurn. PerformMint decodes
         // the final recipient before validating its self-mint.
         let mint_recipient = if action == Action::Mint {
-            Some(account(&fields.address)?)
+            Some(account(&address)?)
         } else {
             None
         };
-        let value = fields
-            .amount
+        let value = amount
             .filter(Int::is_positive)
             .context(Rejected::custom(10))?;
-        crate::fees::validate_denom(&fields.denom).context(Rejected::custom(10))?;
+        crate::fees::validate_denom(&denom).context(Rejected::custom(10))?;
         let message = SupplyChange {
             sender: contract.to_owned(),
             amount: Coin {
-                denom: fields.denom,
+                denom,
                 amount: value.marshal(),
             },
             account: String::new(),
@@ -273,10 +232,11 @@ mod tests {
             "CREATE_DENOM":null,
             "MINT_TOKENS":{"mint_to_address":"recipient","denom":null}
         }"#;
-        let (branch, fields) = binding(mixed)?;
-        assert_eq!(BINDINGS[branch].0, "mint_tokens");
+        let Message::MintTokens(fields) = binding(mixed)? else {
+            anyhow::bail!("mint branch was not selected");
+        };
         assert_eq!(fields.denom, "factory/a/b");
-        assert_eq!(fields.address, "recipient");
+        assert_eq!(fields.mint_to_address, "recipient");
         assert_eq!(fields.amount.context("missing amount")?.to_string(), "12");
         Ok(())
     }
@@ -287,6 +247,25 @@ mod tests {
         assert!(binding(invalid).is_err());
         let unknown = br#"{"not_a_binding":{"amount":12}}"#;
         assert!(binding(unknown).is_err());
+    }
+
+    #[test]
+    fn shared_decode_error_keeps_custom_rejection_code() -> Result<()> {
+        let invalid = br#"{"mint_tokens":{"amount":12}}"#;
+        let error = binding(invalid).err().context("accepted invalid amount")?;
+        assert_eq!(super::super::rejection_code(&error), Some(1));
+        Ok(())
+    }
+
+    #[test]
+    fn version_unsupported_message_stays_unhandled() -> Result<()> {
+        let unsupported = br#"{"set_metadata":{"denom":"ucoin"}}"#;
+        let error = binding(unsupported)
+            .err()
+            .context("v33 accepted set_metadata")?;
+        assert_eq!(super::super::rejection_code(&error), None);
+        assert_eq!(error.to_string(), "unsupported custom contract message");
+        Ok(())
     }
 
     #[test]
