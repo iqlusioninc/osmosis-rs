@@ -61,8 +61,12 @@ impl std::fmt::Display for UnpaidAttachedFunds {
 /// converts a rejection to its own error acknowledgement. A direct
 /// execution instead returns the originating module's code.
 pub(super) fn rejection_code(error: &anyhow::Error) -> Option<u32> {
-    if error.is::<crate::wasm::TransferOutOfGas>() {
+    if error.is::<crate::wasm::TransferOutOfGas>()
+        || error.is::<super::meter::pool::CappedSubmessageOutOfGas>()
+    {
         Some(11)
+    } else if error.is::<super::meter::pool::CappedBlockingHookOutOfGas>() {
+        Some(12)
     } else if error.is::<super::ibc::alias::OutboundDisabled>() {
         Some(1)
     } else if error.is::<ibc::RateLimitExceeded>() {
@@ -367,6 +371,10 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         // the next sibling, without recursing for each successive reply.
         // Each push spends the same message budget as a nested contract.
         while let Some(sub) = pending.pop() {
+            ensure!(
+                sub.gas_limit.is_none() || pending.is_empty(),
+                "capped contract submessage must be the sole child"
+            );
             let reply = self.dispatch_child_raw(contract, sub, depth)?;
             // A reply or a sibling requires the preceding child's full
             // settlement. This prefix covers only the first dispatch.
@@ -449,7 +457,18 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         mut sub: cosmwasm_std::SubMsg<RawCustom>,
         depth: usize,
     ) -> Result<Option<cosmwasm_std::Reply>> {
-        ensure!(sub.gas_limit.is_none(), "contract gas caps unsupported");
+        if let Some(requested) = sub.gas_limit {
+            ensure!(depth == 0, "nested capped contract submessages unsupported");
+            ensure!(
+                sub.reply_on == ReplyOn::Never,
+                "capped contract replies unsupported"
+            );
+            let CosmosMsg::Custom(raw) = sub.msg else {
+                bail!("capped non-custom contract submessages unsupported");
+            };
+            self.factory_capped(contract, raw.get().as_bytes(), requested)?;
+            return Ok(None);
+        }
         if let CosmosMsg::Distribution(cosmwasm_std::DistributionMsg::FundCommunityPool {
             amount,
         }) = sub.msg
@@ -485,7 +504,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             if wants_reply {
                 ensure!(depth < MAX_DEPTH, "reply exceeds contract call depth");
             }
-            self.factory_custom(contract, raw.get().as_bytes())
+            self.factory_custom(contract, raw.get().as_bytes(), false)
                 .map_err(child_error)?;
             return Ok(wants_reply
                 .then(|| success_reply(sub.id, sub.payload, None, Vec::new(), Vec::new())));
