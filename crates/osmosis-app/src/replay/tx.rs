@@ -18,7 +18,7 @@ pub(super) const MAX_MESSAGES: usize = 8;
 const MAX_BANK_SENDS: usize = 32;
 
 use anyhow::{Context as _, Result, ensure};
-use celestia_proto::cosmos::auth::v1beta1::BaseAccount as Account;
+use celestia_proto::cosmos::auth::v1beta1::{BaseAccount as Account, ModuleAccount};
 use cosmos_sdk_store::{auth, wasmd};
 use cosmos_sdk_types::tx::{Phase, Rules};
 use ctypes::Header;
@@ -193,24 +193,6 @@ fn wrap_account(account: &Account) -> Any {
     }
 }
 
-fn write_account(
-    store: &impl Store,
-    changes: &mut Changes,
-    address: &[u8],
-    account: &Account,
-    previous: Option<u64>,
-) -> Result<()> {
-    let wrapper = wrap_account(account);
-    store_account(
-        store,
-        changes,
-        address,
-        account.account_number,
-        &wrapper,
-        previous,
-    )
-}
-
 fn store_account(
     store: &impl Store,
     changes: &mut Changes,
@@ -272,8 +254,6 @@ pub(super) fn ensure_recipient(
     changes: &mut Changes,
     address: &[u8],
 ) -> Result<()> {
-    use bech32::{ToBase32, Variant};
-
     if let Some(raw) = changes.get(store, "acc", &auth::account_key(address))? {
         let wrapper: Any = decode(&raw)?;
         if wrapper.type_url == "/cosmos.auth.v1beta1.ModuleAccount" {
@@ -287,21 +267,60 @@ pub(super) fn ensure_recipient(
         return decode_base(address, &wrapper).map(|_| ());
     }
     let allocation = allocate(|key| changes.get(store, "acc", key))?;
-    let number = allocation.number;
-    // The supported mainnet subset stops before reusing account numbers.
-    ensure!(number != u64::MAX, "account number overflow");
-    let account = Account {
-        address: bech32::encode("osmo", address.to_base32(), Variant::Bech32)?,
-        account_number: number,
-        ..Default::default()
+    let account = new_base_account(address, allocation.number)?;
+    store_new_account(store, changes, address, allocation, &wrap_account(&account))
+}
+
+pub(super) fn create_module_account(
+    store: &impl Store,
+    changes: &mut Changes,
+    address: &[u8],
+    name: &str,
+    permissions: &[&str],
+) -> Result<()> {
+    let allocation = allocate(|key| changes.get(store, "acc", key))?;
+    let account = ModuleAccount {
+        base_account: Some(new_base_account(address, allocation.number)?),
+        name: name.to_owned(),
+        permissions: permissions
+            .iter()
+            .map(|permission| (*permission).to_owned())
+            .collect(),
     };
+    let wrapper = Any {
+        type_url: "/cosmos.auth.v1beta1.ModuleAccount".into(),
+        value: account.encode_to_vec(),
+    };
+    store_new_account(store, changes, address, allocation, &wrapper)
+}
+
+fn new_base_account(address: &[u8], account_number: u64) -> Result<Account> {
+    use bech32::{ToBase32, Variant};
+
+    // The supported mainnet subset stops before reusing account numbers.
+    ensure!(account_number != u64::MAX, "account number overflow");
+    Ok(Account {
+        address: bech32::encode("osmo", address.to_base32(), Variant::Bech32)?,
+        account_number,
+        ..Default::default()
+    })
+}
+
+fn store_new_account(
+    store: &impl Store,
+    changes: &mut Changes,
+    address: &[u8],
+    allocation: auth::Allocation,
+    wrapper: &Any,
+) -> Result<()> {
     let mut staged = Changes::default();
     staged.set("acc", allocation.key.to_vec(), allocation.value);
-    write_account(
+    store_account(
         &changes.overlay(store),
         &mut staged,
         address,
-        &account,
+        allocation.number,
+        wrapper,
         None,
     )?;
     changes.extend(staged);

@@ -48,6 +48,17 @@ const MODULES: ModuleAccounts = ModuleAccounts {
     also_blocked: &[],
 };
 
+type Module = (&'static str, &'static [&'static str]);
+
+pub(in crate::replay) fn modules_by_name() -> &'static [Module] {
+    static SORTED: OnceLock<Vec<Module>> = OnceLock::new();
+    SORTED.get_or_init(|| {
+        let mut modules = MODULES.permissions.to_vec();
+        modules.sort_unstable_by_key(|(name, _)| *name);
+        modules
+    })
+}
+
 // Token factory excludes all named modules, including bank receivers.
 pub(in crate::replay) fn registered(address: &[u8]) -> bool {
     static REGISTERED: OnceLock<BTreeSet<[u8; 20]>> = OnceLock::new();

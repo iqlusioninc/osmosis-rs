@@ -871,6 +871,15 @@ burn to zero supply, reissue, and rollback. They compare result codes, gas,
 response bytes, supply, balances and recipient account allocation.
 Configured token factory send hooks stop replay.
 
+Pass `factory-force` for `signed-factory-force.json`. The current
+administrator can move factory coins between holders. Replay checks and
+loads registered module accounts in name order, then applies the bank
+keeper's spendable balance checks and recipient allocation. A zero-amount
+transfer can still create a recipient account. A rejected transaction
+discards message writes, including any module account allocations. The 30
+signed Go cases cover both signing modes, early and late module rejection,
+recipient creation and gas exhaustion during the module scan.
+
 Pass `stake` to the same recorder to reproduce `signed-delegations.json`.
 It runs 24 signed transactions against a local validator. The Rust tests
 compare every result code, gas total and recorded change to the bank,
