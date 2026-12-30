@@ -195,6 +195,34 @@ fn validator_pages_and_consensus_parameters_belong_to_the_requested_height() -> 
 }
 
 #[test]
+fn wrapped_base64_preserves_proofs_and_signed_transaction_results() -> Result<()> {
+    let mut rpc = Recorded::load()?;
+    let mut follower = rpc.start()?;
+    let first = follower.advance(&rpc, NOW)?;
+    let expected = State::new(&rpc, &first).roots()?;
+    let bank = "/abci_query?path=%22/store/bank/key%22&data=0x00&height=79256000&prove=true";
+    let proof = &mut rpc.0[bank]["response"]["proofOps"]["ops"][0]["data"];
+    let encoded = proof.as_str().context("missing bank proof")?;
+    *proof = json!(format!("{}\r\n{}", &encoded[..2], &encoded[2..]));
+    assert_eq!(State::new(&rpc, &first).roots()?, expected);
+
+    let path = "/block_results?height=79256001";
+    let data = &rpc.0[path]["txs_results"][0]["data"];
+    let encoded = data
+        .as_str()
+        .context("missing transaction data")?
+        .to_owned();
+    rpc.0[path]["txs_results"][0]["data"] = json!("AQ=\n!");
+    assert!(follower.advance(&rpc, NOW).is_err());
+    assert_eq!(follower.trusted_header()?.height, HEIGHT + 1);
+    rpc.0[path]["txs_results"][0]["data"] =
+        json!(format!("\r{}\n{}", &encoded[..1], &encoded[1..]));
+    let second = follower.advance(&rpc, NOW)?;
+    assert_eq!(second.height(), HEIGHT + 2);
+    Ok(())
+}
+
+#[test]
 fn changed_block_or_results_do_not_advance_trust() -> Result<()> {
     let good = Recorded::load()?;
     let mut bad = Recorded::load()?;
