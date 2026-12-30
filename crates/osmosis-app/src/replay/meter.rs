@@ -5,6 +5,8 @@ mod delegation;
 #[cfg(feature = "wasm")]
 mod outgoing;
 mod payment;
+#[cfg(feature = "wasm")]
+pub(super) mod pool;
 mod unjail;
 
 use anyhow::{Context as _, Result, ensure};
@@ -53,6 +55,8 @@ pub(super) fn covers(
         }
         #[cfg(feature = "wasm")]
         super::ibc::TRANSFER => super::ibc::decode_transfer(&msg.value)?.token.is_some(),
+        #[cfg(feature = "wasm")]
+        super::swaps::EXACT_IN => pool::supported(store, &decode(&msg.value)?)?,
         send::MSG_SEND => {
             let msg: send::Send = decode(&msg.value)?;
             matches!(msg.coins.as_slice(), [coin] if coin.denom == DENOM)

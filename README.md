@@ -1414,6 +1414,12 @@ meter's remaining allowance, whichever is smaller. Both callbacks charge
 the parent before the limiter runs. At 79,284,465 replay matched the
 signed code 11, all 297,087 gas units and the next app hash.
 
+The pool adapter uses the keeper’s JSON field order. When the meter
+covers every operation through a rejected swap, replay checks the
+computed gas against the signed result. A contract with its own limit
+can exhaust that allowance while the parent still has gas left.
+Replay leaves gas unchecked after an unpriced operation.
+
 The rate limiter receives Go's field order and string escaping on
 send, receive and undo. Even a different order for the same fields
 changes the Wasm instruction count. On a metered send, replay charges

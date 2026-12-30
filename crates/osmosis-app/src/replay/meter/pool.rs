@@ -1,0 +1,261 @@
+//! The v33 pool router bills the caller for the uncapped gas used by
+//! each isolated CosmWasm call. Only a fully priced prefix can establish
+//! exhaustion. Later hops and the post-handler have their own costs.
+
+#[cfg(test)]
+mod tests;
+
+use anyhow::{Context as _, Result, ensure};
+use cosmos_sdk_gas::GasConfig;
+use cosmos_sdk_store::tokenfactory;
+use osmosis_state::{Changes, Store};
+use prost::Message;
+
+use super::{DENOM, KV, Meter, balances, send};
+use crate::fees::Quote;
+use crate::pools::{self, Hop};
+use crate::replay::{protocol::Swap, read, swaps};
+use crate::wasm::SudoGas;
+
+const CALL_LIMIT: u64 = 30_000_000;
+const TRANSIENT: GasConfig = GasConfig::transient();
+
+#[derive(Debug)]
+pub(in crate::replay) struct PoolOutOfGas(pub u64);
+
+impl std::fmt::Display for PoolOutOfGas {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "pool swap exceeded the SDK gas limit at {}", self.0)
+    }
+}
+
+impl std::error::Error for PoolOutOfGas {}
+
+pub(super) fn supported(store: &impl Store, msg: &swaps::ExactIn) -> Result<bool> {
+    let Some(first) = msg.routes.first() else {
+        return Ok(false);
+    };
+    match pools::protocol_type(store, first.pool_id)? {
+        3 => Ok(true),
+        0 if msg.token_in.denom == DENOM && msg.routes.len() >= 2 => {
+            Ok(pools::protocol_type(store, msg.routes[1].pool_id)? == 3)
+        }
+        _ => Ok(false),
+    }
+}
+
+pub(in crate::replay) struct Input<'a> {
+    pub sender: &'a [u8],
+    pub denom: &'a str,
+    pub hop: &'a Hop,
+    pub quote: &'a Quote,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::replay) enum Call {
+    Query,
+    Sudo,
+}
+
+#[derive(Message)]
+struct TransientRoute {
+    #[prost(message, repeated, tag = "1")]
+    trades: Vec<Swap>,
+    #[prost(bytes, tag = "2")]
+    step_size: Vec<u8>,
+}
+
+impl Meter {
+    pub(in crate::replay) fn pool_step<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let result = f(self);
+        if self.0.is_past_limit() {
+            return Err(PoolOutOfGas(self.0.consumed()).into());
+        }
+        result
+    }
+
+    // Preserve the intermediate sender balance. Charging the combined
+    // net and fee debit would miss both writes and the zero-balance delete.
+    pub(in crate::replay) fn pool_fee(
+        &mut self,
+        store: &impl Store,
+        input: &Input<'_>,
+    ) -> Result<Changes> {
+        let id = input.hop.pool_id;
+        let route = self.read(store, "poolmanager", &pools::route_key(id))?;
+        match pools::decode_route(id, &route)? {
+            0 => {
+                self.charge(KV.has())?;
+                self.read(store, "gamm", &pools::gamm_key(id))?;
+            }
+            3 => {
+                self.read(
+                    store,
+                    "cosmwasmpool",
+                    &[&[1][..], &id.to_be_bytes()].concat(),
+                )?;
+            }
+            _ => anyhow::bail!("unsupported metered swap route"),
+        }
+        self.read(store, "params", b"poolmanager/ReducedTakerFeeByWhitelist")?;
+        let key = format!("\x04|{}|{}", input.denom, input.hop.token_out);
+        if self.get(store, "poolmanager", key.as_bytes())?.is_none() {
+            self.read(store, "params", b"poolmanager/DefaultTakerFee")?;
+        }
+        let mut paid = Changes::default();
+        let collector = balances::module("taker_fee_collector");
+        self.account(store, &collector)?;
+        if input.quote.fee.is_positive() {
+            balances::transfer(
+                store,
+                &mut paid,
+                input.sender,
+                &collector,
+                input.denom,
+                &input.quote.fee,
+            )?;
+            self.pool_payment(
+                store,
+                &paid.overlay(store),
+                input.sender,
+                &collector,
+                input.denom,
+            )?;
+        } else {
+            // SDK NewCoins removes the zero fee, but the bank still
+            // reads locked funds and checks the module recipient.
+            self.account(store, input.sender)?;
+            self.charge(KV.has())?;
+        }
+        Ok(paid)
+    }
+
+    fn pool_hooks(&mut self, store: &impl Store, from: &[u8], denom: &str) -> Result<()> {
+        let key = tokenfactory::before_send_hook_key(denom);
+        ensure!(
+            self.get(store, "tokenfactory", &key)?.is_none(),
+            "metered pool hook unsupported"
+        );
+        // The tracking hook recovers its own panic and its caller ignores
+        // the error. The bank's next account read still charges ReadFlat.
+        if let Err(error) = self.cached(&key, &[])
+            && !self.out_of_gas()
+        {
+            return Err(error);
+        }
+        self.account(store, from)
+    }
+
+    pub(in crate::replay) fn pool_payment(
+        &mut self,
+        before: &impl Store,
+        after: &impl Store,
+        from: &[u8],
+        to: &[u8],
+        denom: &str,
+    ) -> Result<()> {
+        ensure!(from != to, "unexpected self-payment in pool");
+        self.pool_hooks(before, from, denom)?;
+        self.denom_balance(before, after, from, denom)?;
+        self.denom_balance(before, after, to, denom)?;
+        self.charge(KV.has())
+    }
+
+    pub(in crate::replay) fn balancer_input(
+        &mut self,
+        store: &impl Store,
+        after: &impl Store,
+        input: &Input<'_>,
+        pool: &[u8],
+    ) -> Result<()> {
+        ensure!(input.denom == DENOM, "unmetered volume conversion");
+        let paid = self.pool_fee(store, input)?;
+        self.0
+            .consume(10_000, "balancer swap computation")
+            .map_err(|e| anyhow::anyhow!("Balancer gas: {e:?}"))?;
+        let id = input.hop.pool_id;
+        let key = pools::gamm_key(id);
+        self.set(&key, &read(after, "gamm", &key)?)?;
+        self.pool_payment(&paid.overlay(store), after, input.sender, pool, input.denom)?;
+        let output = &input.hop.token_out;
+        self.pool_payment(store, after, pool, input.sender, output)?;
+        // The first trade marks its TWAP and appends to an empty
+        // transient ProtoRev route. A nil math.Int marshals as "0".
+        TRANSIENT.write(8, 1, |cost| self.charge(cost))?;
+        TRANSIENT.read(2, || Ok(None::<&[u8]>), |cost| self.charge(cost))?;
+        let route = TransientRoute {
+            trades: vec![Swap {
+                pool: id,
+                input: input.denom.to_owned(),
+                output: output.clone(),
+            }],
+            step_size: b"0".to_vec(),
+        };
+        TRANSIENT.write(2, route.encoded_len(), |cost| self.charge(cost))?;
+        for denom in [input.denom, output] {
+            let key = [&[3][..], denom.as_bytes()].concat();
+            self.read(store, "gamm", &key)?;
+            self.set(&key, &read(after, "gamm", &key)?)?;
+        }
+        self.read(store, "staking", &[0x51])?;
+        let volume = format!("\x03|{id}|");
+        self.get(store, "poolmanager", volume.as_bytes())?;
+        self.set(
+            volume.as_bytes(),
+            &read(after, "poolmanager", volume.as_bytes())?,
+        )
+    }
+
+    pub(in crate::replay) fn pool_call<T>(
+        &mut self,
+        store: &impl Store,
+        contract: &str,
+        kind: Call,
+        run: impl FnOnce(&mut SudoGas) -> Result<T>,
+    ) -> Result<T> {
+        let (setup, charge) = match kind {
+            Call::Query => ("Loading CosmWasm module: query", "query smart"),
+            Call::Sudo => ("Loading CosmWasm module: sudo", "Track contract call gas"),
+        };
+        let limit = self
+            .0
+            .remaining()
+            .context("expected finite pool meter")?
+            .min(CALL_LIMIT);
+        let mut child = Meter::new(limit);
+        let ready = child.wasm_setup(store, contract, setup);
+        let mut gas = SudoGas::new(child.0);
+        let result = ready.and_then(|()| run(&mut gas));
+        ensure!(gas.complete, "partial pool gas charge");
+        // osmoutils recovers the child panic, then bills its parent
+        // even on failure. A child hitting only the module cap must not
+        // become a transaction out-of-gas receipt.
+        self.0
+            .consume(gas.meter.consumed(), charge)
+            .map_err(|e| anyhow::anyhow!("pool gas: {e:?}"))?;
+        result
+    }
+
+    // The first bank message starts on the same child meter as sudo.
+    // Stop pricing at the debit, before any later messages or replies.
+    pub(in crate::replay) fn payout_prefix(
+        gas: &mut SudoGas,
+        store: &impl Store,
+        from: &[u8],
+        denom: &str,
+    ) -> Result<()> {
+        let mut meter = Meter(gas.meter.clone());
+        let result = (|| {
+            meter.send_enabled(store, denom)?;
+            if send::enabled_for(store, [denom])? {
+                meter.pool_hooks(store, from, denom)?;
+            }
+            Ok(())
+        })();
+        gas.meter = meter.0;
+        result
+    }
+}

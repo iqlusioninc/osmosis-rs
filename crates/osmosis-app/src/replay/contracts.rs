@@ -81,6 +81,7 @@ pub(super) struct Dispatch<'a, 'code, S> {
     header: &'a Header,
     touched: &'a mut swaps::Activity,
     remaining: usize,
+    pub(super) pool_meter: Option<super::meter::Meter>,
     pub(super) transfer_meter: Option<super::meter::Meter>,
     pub(super) transfer_gas_used: Option<i64>,
     events: events::Events,
@@ -168,6 +169,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             header,
             touched,
             remaining: MAX_MESSAGES,
+            pool_meter: None,
             transfer_meter: None,
             transfer_gas_used: None,
             events: events::Events::default(),
@@ -503,12 +505,11 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
         self.swap(&trade, depth)
     }
 
-    fn check_pool(&mut self, id: u64) -> Result<(Pool, Vec<u8>, fees::LegacyDec)> {
+    fn check_pool(&self, id: u64) -> Result<(Pool, Vec<u8>)> {
         let state = self.changes.overlay(self.store);
         let pool = Pool::load(&state, id)?;
         let address = pool.account(&state)?;
-        let spread = self.pool_spread(&pool.address)?;
-        Ok((pool, address, spread))
+        Ok((pool, address))
     }
 
     // CosmWasm pools are active in v33. GetSpreadFactor reads a
@@ -611,6 +612,21 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                         quote.output() >= limit,
                         swaps::MinimumOutput::native(&quote)
                     );
+                    if let Some(meter) = &mut self.pool_meter {
+                        let super::twap::Prices::Gamm(pool) = &prices else {
+                            bail!("unexpected metered pool type");
+                        };
+                        let payment = super::meter::pool::Input {
+                            sender: &account,
+                            denom: input,
+                            hop,
+                            quote: quote.input(),
+                        };
+                        let address = balances::address(pool.address())?;
+                        meter.pool_step(|m| {
+                            m.balancer_input(&state, &delta.overlay(&state), &payment, &address)
+                        })?;
+                    }
                     self.events.native(
                         &delta.overlay(&state),
                         sender,

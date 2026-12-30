@@ -344,6 +344,14 @@ impl Delivery {
         writes: Changes,
         error: anyhow::Error,
     ) -> Result<Self> {
+        #[cfg(feature = "wasm")]
+        if matches!(tx.messages.as_slice(), [msg] if msg.type_url == swaps::EXACT_IN)
+            && let Some(exhausted) = error.downcast_ref::<meter::pool::PoolOutOfGas>()
+        {
+            let mut failed = Self::failed(tx, 11);
+            failed.receipt.gas_used = Some(i64::try_from(exhausted.0)?);
+            return Ok(failed);
+        }
         // The pool's fee and input transfers are message writes. The
         // failed hop's partial cache is unavailable to a post handler,
         // so leave smart-account confirmation unsupported here.
@@ -535,10 +543,11 @@ fn run_admitted(
         #[cfg(feature = "wasm")]
         index,
     )?;
-    // The keeper carries the meter across the rate limiter for direct
-    // ICS-20 sends. It records the total only on fully metered paths.
+    // These keepers carry the meter across contract calls. They record
+    // the total only on fully metered paths, including a proven overrun.
     #[cfg(feature = "wasm")]
-    if matches!(admitted.tx.messages.as_slice(), [msg] if msg.type_url == ibc::TRANSFER) {
+    if matches!(admitted.tx.messages.as_slice(), [msg] if matches!(msg.type_url.as_str(), ibc::TRANSFER | swaps::EXACT_IN))
+    {
         return Ok(delivery);
     }
     match gas {
@@ -932,15 +941,18 @@ fn run_messages_after_epoch(
                     ) && let Some(vm) = vm.as_deref_mut()
                         && let Some(path) = trade.contract_input(&parent)?
                     {
-                        contracts::Dispatch::new(
+                        let mut dispatcher = contracts::Dispatch::new(
                             &parent,
                             &mut writes,
                             vm,
                             index,
                             header,
                             &mut touched,
-                        )
-                        .exact_in(&tx.sender, path, 0)
+                        );
+                        if epoch.is_empty() {
+                            dispatcher.pool_meter = gas.as_deref().cloned();
+                        }
+                        dispatcher.exact_in(&tx.sender, path, 0)
                     } else {
                         trade.settle(&parent, &mut writes, header.time, &mut touched)
                     };
