@@ -920,7 +920,10 @@ authority, stages the initial deposit, and sets the deposit or voting
 deadline. At 78,450,083 the original 7,500 OSMO payment created proposal
 1074. The signed Amino transaction and the resulting keeper records are
 captured by `scripts/record_proposal.py`. Replay records the proposed
-action. Executing a passed proposal remains outside this subset.
+action. Before processing a header or packet, the v8 keeper checks the
+latest Tendermint client status. The proofs in `scripts/record_recovery.py`
+check that proposal 1074 had an expired subject and an active substitute
+at 79,042,036. Executing a passed proposal remains outside this subset.
 
 The shared `cosmos-sdk-signing` crate writes the outer sign document.
 Osmosis supplies its registered message names and canonical JSON values. The signed

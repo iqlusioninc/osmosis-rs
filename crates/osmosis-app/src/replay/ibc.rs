@@ -200,6 +200,65 @@ fn nanos(duration: &Duration) -> Result<i64> {
     Ok(value)
 }
 
+impl Client {
+    fn load(store: &impl Store, id: &str) -> Result<Self> {
+        tendermint_id(id)?;
+        let wrapper: Any = decode(&read(store, STORE, &host::full_client_state_key(id))?)?;
+        ensure!(wrapper.type_url == CLIENT, "wrong client state type");
+        let client: Self = decode(&wrapper.value)?;
+        authorize_tendermint(store)?;
+        Ok(client)
+    }
+
+    // A frozen client doesn't read consensus state. Keep the authenticated
+    // tip for header verification so an adjacent update needs just one read.
+    fn status(
+        &self,
+        store: &impl Store,
+        now: Time,
+        id: &str,
+    ) -> Result<(tm_store::ClientStatus, Option<Consensus>)> {
+        let mut tip = None;
+        let status = tm_store::status(
+            wire_height(&self.frozen),
+            i128::from(nanos(&self.trusting_period)?),
+            now.unix_nanos(),
+            || -> Result<_> {
+                ensure!(self.latest.revision_height > 0, "zero client height");
+                let key = host::full_consensus_state_key(id, wire_height(&self.latest));
+                let Some(bytes) = store.get(STORE, &key)? else {
+                    return Ok(None);
+                };
+                let state = Consensus::from_bytes(&bytes)?;
+                let time = state.block_time()?.unix_nanos();
+                tip = Some(state);
+                Ok(Some(time))
+            },
+        )?;
+        Ok((status, tip))
+    }
+
+    fn wrapped(&self) -> Vec<u8> {
+        Any {
+            type_url: CLIENT.to_owned(),
+            value: self.encode_to_vec(),
+        }
+        .encode_to_vec()
+    }
+}
+
+fn active_client(store: &impl Store, now: Time, id: &str) -> Result<(Client, Consensus)> {
+    let client = Client::load(store, id)?;
+    let (status, tip) = client.status(store, now, id)?;
+    match status {
+        tm_store::ClientStatus::Frozen => anyhow::bail!("frozen IBC client"),
+        tm_store::ClientStatus::Expired => anyhow::bail!("expired IBC client"),
+        tm_store::ClientStatus::Active { .. } => {
+            Ok((client, tip.context("missing active client tip")?))
+        }
+    }
+}
+
 impl Consensus {
     fn block_time(&self) -> Result<Time> {
         ensure!(
@@ -221,7 +280,6 @@ impl Consensus {
 }
 
 fn verify(client: &Client, prior: &Consensus, update: &ClientHeader, now: Time) -> Result<Header> {
-    ensure!(wire_height(&client.frozen).is_zero(), "frozen IBC client");
     ensure!(
         update.trusted_height.revision_number == client.latest.revision_number
             && update.trusted_height.revision_height > 0
@@ -375,18 +433,16 @@ pub(super) fn apply(
         update.message.type_url == HEADER,
         "expected a Tendermint header"
     );
-    tendermint_id(&update.id)?;
-    let client_key = host::full_client_state_key(&update.id);
-    let mut wrapper: Any = decode(&read(store, STORE, &client_key)?)?;
-    ensure!(wrapper.type_url == CLIENT, "wrong client state type");
-    let mut client: Client = decode(&wrapper.value)?;
-    authorize_tendermint(store)?;
+    let (mut client, tip) = active_client(store, host.time, &update.id)?;
     let packet = ClientHeader::decode(update.message.value.as_slice())?;
-    let prior = Consensus::load(
-        store,
-        &host::full_consensus_state_key(&update.id, wire_height(&packet.trusted_height)),
-    )?;
-    let header = verify(&client, &prior, &packet, host.time)?;
+    let trusted = wire_height(&packet.trusted_height);
+    let latest = wire_height(&client.latest);
+    let prior = if trusted == latest {
+        &tip
+    } else {
+        &Consensus::load(store, &host::full_consensus_state_key(&update.id, trusted))?
+    };
+    let header = verify(&client, prior, &packet, host.time)?;
     let height = update_height(&header, packet.trusted_height.revision_number)?;
     let state = Consensus {
         time: Timestamp {
@@ -397,8 +453,6 @@ pub(super) fn apply(
         next_validators_hash: header.next_validators_hash,
     };
     let candidate = wire_height(&height);
-    let latest = wire_height(&client.latest);
-    let trusted = wire_height(&packet.trusted_height);
     let state_key = host::full_consensus_state_key(&update.id, candidate);
     let existing = store.get(STORE, &state_key)?;
     if let Some(bytes) = &existing {
@@ -415,7 +469,6 @@ pub(super) fn apply(
         // verification checks time against the chosen trusted height, which
         // may be earlier. Authenticate the tip separately in that case.
         if trusted != latest {
-            let tip = Consensus::load(store, &host::full_consensus_state_key(&update.id, latest))?;
             ensure!(
                 tm_store::header_time_in_order(
                     Some(prior.block_time()?.unix_nanos()),
@@ -442,8 +495,11 @@ pub(super) fn apply(
         tm_store::ConsensusUpdate::Advance => client.latest = height,
         tm_store::ConsensusUpdate::Insert => {}
     }
-    wrapper.value = client.encode_to_vec();
-    changes.set(STORE, client_key, wrapper.encode_to_vec());
+    changes.set(
+        STORE,
+        host::full_client_state_key(&update.id),
+        client.wrapped(),
+    );
     let wrapped = Any {
         type_url: CONSENSUS.to_owned(),
         value: state.encode_to_vec(),
@@ -463,6 +519,8 @@ mod advance;
 #[cfg(test)]
 mod history;
 
+#[cfg(test)]
+mod recovery_tests;
 #[cfg(test)]
 mod repeated;
 

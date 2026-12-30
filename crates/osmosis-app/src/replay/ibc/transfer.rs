@@ -20,7 +20,7 @@ use celestia_proto::{
 use cosmos_sdk_capability as capability;
 use cosmos_sdk_coins::escrow;
 use cosmos_sdk_ibc::transfer::SendAction;
-use cosmos_sdk_ibc::{host, packet, tendermint, transfer};
+use cosmos_sdk_ibc::{host, packet, transfer};
 use cosmos_sdk_json::decode::{Kind, Value};
 use cosmos_sdk_math::Int;
 use cosmos_sdk_store::wasmd;
@@ -28,9 +28,7 @@ use ctypes::Time;
 use osmosis_state::{Changes, Store};
 use serde::Serialize;
 
-use super::{
-    Any, CLIENT, Client, Consensus, STORE, decode, nanos, packet_commitment, read, wire_height,
-};
+use super::{STORE, active_client, decode, packet_commitment, read, wire_height};
 use crate::{bank, codec::amount, fees::validate_denom};
 
 pub(super) const PORT: &str = transfer::PORT_ID;
@@ -273,30 +271,6 @@ fn check_owners(store: &impl Store, channel: &str) -> Result<u64> {
     bail!("transfer and IBC channel capability missing or outside replay limit")
 }
 
-pub(super) fn active_client(store: &impl Store, now: Time, id: &str) -> Result<(Client, i128)> {
-    super::tendermint_id(id)?;
-    let state: Any = decode(&read(store, STORE, &host::full_client_state_key(id))?)?;
-    ensure!(state.type_url == CLIENT, "unexpected IBC client type");
-    let client: Client = decode(&state.value)?;
-    super::authorize_tendermint(store)?;
-    ensure!(wire_height(&client.frozen).is_zero(), "frozen IBC client");
-    ensure!(client.latest.revision_height > 0, "zero client height");
-    let state = Consensus::load(
-        store,
-        &host::full_consensus_state_key(id, wire_height(&client.latest)),
-    )?;
-    let trusted = state.block_time()?.unix_nanos();
-    ensure!(
-        !tendermint::is_expired(
-            trusted,
-            i128::from(nanos(&client.trusting_period)?),
-            now.unix_nanos()
-        ),
-        "expired IBC client"
-    );
-    Ok((client, trusted))
-}
-
 /// Already verified keeper identifiers used to account for the SDK's
 /// channel lookups after the rate limiter returns.
 pub(in crate::replay) struct SendRoute {
@@ -327,7 +301,7 @@ fn counterparty(
                 .unwrap_or_default(),
             msg.timeout_timestamp,
             wire_height(&client.latest),
-            u64::try_from(trusted)?
+            u64::try_from(trusted.block_time()?.unix_nanos())?
         ),
         "IBC timeout elapsed"
     );

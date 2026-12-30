@@ -11,7 +11,8 @@ use cosmos_sdk_proofs::verify_ibc_membership;
 use ctypes::Header;
 use osmosis_state::{Changes, Store};
 
-use super::transfer::{HOOKS, PORT, active_client, endpoint};
+use super::active_client;
+use super::transfer::{HOOKS, PORT, endpoint};
 use super::{Consensus, STORE, packet_commitment, read, wire_height};
 
 pub(in crate::replay) const RECV: &str = "/ibc.core.channel.v1.MsgRecvPacket";
