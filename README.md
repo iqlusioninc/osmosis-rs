@@ -14,8 +14,10 @@ calls use this same release selection. Shared
 [cosmos-sdk-rs](https://github.com/iqlusioninc/cosmos-sdk-rs) crates
 supply integer and fixed-point arithmetic, delegation exchange rates, reward
 allocation, denomination rules, store keys, bank index updates, commitment
-proofs, missed-vote accounting and Wasmd event normalization. Coin
-validation uses the Go 1.26 Unicode 15.0 tables selected for Osmosis v33. Both 18- and 36-place fixed-point
+proofs, missed-vote accounting and Wasmd event normalization. The SDK
+uses [go-compat-rs](https://github.com/iqlusioninc/go-compat-rs) for
+Go JSON and base64 decoding. Coin validation uses the Go 1.26 Unicode
+15.0 tables selected for Osmosis v33. Both 18- and 36-place fixed-point
 calculations use the same half-even rounding operation. Stableswap
 ratios and concentrated liquidity spot prices use the SDK division
 helper with 36 extra digits before rounding. The conversion to an
@@ -1732,14 +1734,16 @@ updated client state and selected archive records. Full replay from
 including the swap and return transfer triggered by the Noble receive.
 
 Starting from the verified state at 79,255,001, incremental replay
-reached 79,310,001. The 14,805 transactions and block handlers produced
-756,683 writes across 55,000 consecutive blocks. Each commit matched the
+reached 79,311,001. The 15,030 transactions and block handlers produced
+767,649 writes across 56,000 consecutive blocks. Each commit matched the
 next signed header. At 79,256,000 the app hash matched the independent
 fixture in `osmosis-verify`. At every thousandth block from 79,257,001
-through 79,310,001 all 39 reopened store roots matched proofs from a
+through 79,311,001 all 39 reopened store roots matched proofs from a
 second archive. The last check used `--rpc-interval-ms 2600` with
 `https://osmosis-rpc.polkachu.com`. The final app hash was
-`10017D3BCFFF861BE1E0811707BDB31649D3B646E1EB567B31655AD209DD57C8`.
+`052C2EAB168614055AAA6D2767A12487CC12F4A87A8AE2D5DFF443879739AC8F`.
+In the last 1,000 blocks, replay independently computed and matched gas
+used for 115 of 225 transactions.
 
 The same signed parent state covers both swap directions in concentrated
 pool 1464. `concentrated::max_input_for_ticks` computes the v33 ProtoRev
@@ -1829,6 +1833,8 @@ its aggregate liquidity and volume updates. The post-handler's account
 read can still exhaust the signed budget and replace code 1 with SDK
 code 11. The block pays at most the signed limit, even when the receipt
 reports a larger gas charge. Both errors discard the message writes.
+At height 79,310,482, replay reproduced the signed gas charge of
+251,769 for the rejected swap in pool 3502.
 
 To compare both directions of a two-pool route, run
 `go run /path/to/osmosis-rs/scripts/record_native_gas.go --app-home DIR`
