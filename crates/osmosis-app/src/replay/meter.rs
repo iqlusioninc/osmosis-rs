@@ -132,21 +132,25 @@ impl Meter {
         self.0.first_out_of_gas().is_some()
     }
 
-    pub(super) fn charge_recovered_creation_fee_post(&mut self) -> Result<()> {
+    pub(super) fn charge_recovered_blocking_post(&mut self) -> Result<u64> {
         let Some((_, first)) = self.0.first_out_of_gas() else {
-            anyhow::bail!("missing creation fee hook gas recovery");
+            anyhow::bail!("missing blocking hook gas recovery");
         };
         ensure!(
             first == self.0.consumed(),
-            "unexpected gas after creation fee hook recovery"
+            "unexpected gas after blocking hook recovery"
         );
-        // The native blocking hook recovers the keeper panic and
+        // The blocking hook recovers the keeper panic and
         // returns an error to BaseApp. ProtoRev uses an isolated meter.
         // The classic post-handler then reads the smart-account switch.
         // Its flat read panics before loading or charging the key/value.
         match self.0.consume_deferred(KV.read_cost_flat, "ReadFlat") {
-            Err(ChargeError::OutOfGas { first: false, .. }) => Ok(()),
-            charged => anyhow::bail!("unexpected creation fee post gas outcome: {charged:?}"),
+            Err(ChargeError::OutOfGas {
+                first: false,
+                consumed,
+                ..
+            }) => Ok(consumed),
+            charged => anyhow::bail!("unexpected blocking hook post gas outcome: {charged:?}"),
         }
     }
 

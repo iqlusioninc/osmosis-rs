@@ -143,7 +143,7 @@ impl<S: OrderedStore> Dispatch<'_, '_, S> {
                 &packet,
                 &route,
             )?;
-            self.transfer_gas_used = Some(used);
+            self.gas_used = Some(used);
         }
         self.events.packet(msg, &packet, &route.connection_id)?;
         self.changes.extend(writes);

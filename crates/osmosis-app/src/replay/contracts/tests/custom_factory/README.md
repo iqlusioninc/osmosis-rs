@@ -52,13 +52,20 @@ supply and events.
 
 ## Capped submessages
 
-Run the same Go command with `--caps` after `"$recorder"` and compare
-all 16 columns with `go-capped-receipts.tsv`. These 14 cases use a
-32-byte contract and the v33 wasmd dispatcher. They record raw and
-limit-clamped gas, ABCI status, event order and the resulting balances
-before the application post-handler. A hook that recovers its own gas
-panic returns a keeper error. The dispatcher charges its raw usage to
-the parent, which can itself run out of gas during settlement.
+Run the same recorder with `--caps --post-home "$work/app-home"` with
+`work` set to a fresh scratch directory for the application. Compare all 23 columns
+with `go-capped-receipts.tsv`. The 22 cases use a 32-byte contract.
+The first 16 columns capture the v33 wasmd dispatcher, including raw
+and limit-clamped gas, event order and the resulting balances.
+Running with just `--caps` reproduces those columns for the first 14 cases.
+
+The final seven columns exercise the application's post-handler on the
+same meter. Its module stores come from an initialized v33 application.
+The recorder mirrors BaseApp's ordinary return, panic recovery and
+message cache commit for a synthetic transaction without swaps or an
+authenticator. This comparison starts at dispatch and ends before
+block gas exhaustion. It covers the smart-account parameter's flat, key
+and value charges, and compares final supply and balances after rollback.
 
 ## Configured creation fees
 

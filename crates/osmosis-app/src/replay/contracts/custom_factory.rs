@@ -104,6 +104,37 @@ fn account(text: &str) -> Result<Vec<u8>> {
 }
 
 impl<S: OrderedStore> super::Dispatch<'_, '_, S> {
+    // BaseApp calls the post-handler on an ordinary return, including
+    // a keeper error. An escaping parent gas panic skips it entirely.
+    pub(in crate::replay) fn finish_capped_factory<T>(&mut self, result: Result<T>) -> Result<T> {
+        use crate::replay::meter::pool::{CappedBlockingHookOutOfGas, PoolOutOfGas};
+
+        if !self.capped_factory {
+            return result;
+        }
+        if let Err(error) = &result
+            && (error.is::<PoolOutOfGas>() || super::rejection_code(error).is_none())
+        {
+            return result;
+        }
+        let meter = self
+            .pool_meter
+            .as_mut()
+            .context("missing capped factory parent meter")?;
+        if meter.out_of_gas() {
+            ensure!(
+                result
+                    .as_ref()
+                    .is_err_and(|err| err.is::<CappedBlockingHookOutOfGas>()),
+                "unexplained exhausted factory parent"
+            );
+            let used = meter.charge_recovered_blocking_post()?;
+            return Err(PoolOutOfGas(used).into());
+        }
+        self.gas_used = Some(meter.finish_direct_input(self.store)?);
+        result
+    }
+
     pub(super) fn factory_capped(
         &mut self,
         contract: &str,

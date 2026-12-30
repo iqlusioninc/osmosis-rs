@@ -908,9 +908,10 @@ fn run_messages_after_epoch(
                     } else {
                         dispatcher.transfer_meter = gas.as_deref().cloned();
                     }
-                    match dispatcher.apply_message(tx, message) {
+                    let dispatched = dispatcher.apply_message(tx, message);
+                    match dispatcher.finish_capped_factory(dispatched) {
                         Ok(contracts::Outcome::Data(data)) => {
-                            gas_used = dispatcher.transfer_gas_used;
+                            gas_used = dispatcher.gas_used;
                             data
                         }
                         Ok(contracts::Outcome::CallbackOutOfGas) => {
@@ -922,7 +923,7 @@ fn run_messages_after_epoch(
                                 contracts::EXEC | tx::amino::EXECUTE | ibc::TRANSFER
                             ) =>
                         {
-                            return Delivery::failed_execution(tx, error);
+                            return dispatcher.failed_execution(tx, error);
                         }
                         Err(error) => return Err(error),
                     }
@@ -953,7 +954,7 @@ fn run_messages_after_epoch(
                             let Some(meter) = gas.as_deref_mut() else {
                                 return Err(error);
                             };
-                            meter.charge_recovered_creation_fee_post()?;
+                            meter.charge_recovered_blocking_post()?;
                             return Ok(Delivery::failed(tx, 11));
                         }
                         result => result,
