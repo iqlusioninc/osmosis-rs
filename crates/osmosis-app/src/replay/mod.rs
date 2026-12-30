@@ -563,6 +563,19 @@ fn run_messages_after_epoch(
         let value = {
             let parent = changes.overlay(store);
             match message.type_url.as_str() {
+                governance::cancel::CANCEL => {
+                    use governance::cancel::Outcome;
+                    match governance::cancel::apply(
+                        &parent,
+                        header,
+                        tx,
+                        &message.value,
+                        &mut writes,
+                    )? {
+                        Outcome::Cancelled(response) => response,
+                        Outcome::Rejected(code) => return Ok(Delivery::failed(tx, code)),
+                    }
+                }
                 governance::proposal::SUBMIT => {
                     use governance::proposal::Outcome;
                     match governance::proposal::apply(

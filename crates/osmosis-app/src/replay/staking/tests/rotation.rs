@@ -264,3 +264,61 @@ fn governance_deadlines() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn proposal_cancellations_match_v33_message_server() -> Result<()> {
+    use crate::replay::governance::cancel;
+    use celestia_proto::cosmos::gov::v1::MsgCancelProposal;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Cancellations {
+        parent: Rows,
+        cases: Vec<Case>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Case {
+        name: String,
+        request: String,
+        code: u32,
+        response: String,
+        pending: Rows,
+        #[serde(rename = "Final")]
+        expected: Rows,
+    }
+    let fixture: Cancellations = serde_json::from_str(include_str!("rotation/cancel.json"))?;
+    let base = records(&fixture.parent)?;
+    let parent = base.overlay(&Empty);
+    assert_eq!(fixture.cases.len(), 12);
+    for case in fixture.cases {
+        let pending = records(&case.pending)?;
+        let store = pending.overlay(&parent);
+        let raw = hex::decode(&case.request)?;
+        let msg: MsgCancelProposal = decode(&raw)?;
+        let sender = tx::Authenticated {
+            address: crate::bank::address(&msg.proposer)?,
+            sender: msg.proposer,
+            messages: Vec::new(),
+            gas_wanted: 0,
+        };
+        let mut writes = Changes::default();
+        let result = cancel::apply(&store, &header(), &sender, &raw, &mut writes)
+            .with_context(|| case.name.clone())?;
+        let (code, response) = match result {
+            cancel::Outcome::Cancelled(bytes) => (0, hex::encode(bytes)),
+            cancel::Outcome::Rejected(code) => {
+                assert_eq!(writes.iter().count(), 0, "{}", case.name);
+                (code, String::new())
+            }
+        };
+        assert_eq!(code, case.code, "{}", case.name);
+        assert_eq!(response, case.response, "{}", case.name);
+        assert_eq!(
+            store_delta(&store, &writes, true)?,
+            case.expected,
+            "{}",
+            case.name
+        );
+    }
+    Ok(())
+}
