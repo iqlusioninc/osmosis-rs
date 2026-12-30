@@ -195,6 +195,44 @@ fn escrow_checks_bank_policy_and_hooks_before_moving_funds() -> Result<()> {
 }
 
 #[test]
+fn bank_policy_rejects_a_blocked_ibc_sender_before_the_hook() -> Result<()> {
+    let blocked_sender = bank::module(PORT);
+    assert!(crate::replay::send::blocked(&blocked_sender));
+    // `protorev` is the v33 registered bank receiver; it stays unblocked.
+    assert!(!crate::replay::send::blocked(&bank::module("protorev")));
+
+    // v8 checks send-enabled before the blocked sender policy.
+    let mut disabled = Changes::default();
+    disabled.set(
+        "bank",
+        layout::denom_key(layout::SEND_ENABLED, DENOM.as_bytes()),
+        vec![],
+    );
+    for (policy, reason) in [
+        (disabled, "bank sends disabled"),
+        (Changes::default(), "blocked IBC transfer sender"),
+    ] {
+        let mut hook_called = false;
+        let error = debit(
+            &policy.overlay(&Before),
+            &blocked_sender,
+            DENOM,
+            &Int::from_u64(1),
+            SendAction::Escrow(transfer::escrow_address(PORT, CHANNEL)),
+            || {
+                hook_called = true;
+                Ok(Changes::default())
+            },
+        )
+        .err()
+        .context("expected IBC send rejection")?;
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(!hook_called);
+    }
+    Ok(())
+}
+
+#[test]
 fn escrow_updates_preserve_unrecognized_or_noncanonical_records() -> Result<()> {
     let key = transfer::total_escrow_for_denom_key(DENOM);
     for raw in [b"\x0a\x011\x10\x01".to_vec(), b"\x0a\x0201".to_vec()] {
