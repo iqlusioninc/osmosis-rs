@@ -92,7 +92,8 @@ pub(super) struct Dispatch<'a, 'code, S> {
     remaining: usize,
     pub(super) pool_meter: Option<super::meter::Meter>,
     pub(super) transfer_meter: Option<super::meter::Meter>,
-    pub(super) transfer_gas_used: Option<i64>,
+    pub(super) gas_used: Option<i64>,
+    capped_factory: bool,
     events: events::Events,
 }
 
@@ -194,9 +195,24 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             remaining: MAX_MESSAGES,
             pool_meter: None,
             transfer_meter: None,
-            transfer_gas_used: None,
+            gas_used: None,
+            capped_factory: false,
             events: events::Events::default(),
         }
+    }
+
+    pub(super) fn failed_execution(
+        &self,
+        tx: &tx::Authenticated,
+        error: anyhow::Error,
+    ) -> Result<super::Delivery> {
+        let mut failed = super::Delivery::failed_execution(tx, error)?;
+        if self.capped_factory
+            && let Some(used) = self.gas_used
+        {
+            failed.receipt.gas_used = Some(used);
+        }
+        Ok(failed)
     }
 
     pub(super) fn apply(&mut self, sender: &str, message: &[u8]) -> Result<Vec<u8>> {
@@ -376,9 +392,11 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
                 "capped contract submessage must be the sole child"
             );
             let reply = self.dispatch_child_raw(contract, sub, depth)?;
-            // A reply or a sibling requires the preceding child's full
-            // settlement. This prefix covers only the first dispatch.
-            self.pool_meter = None;
+            // A capped child is the sole message and cannot trigger a
+            // reply. Keep its parent meter through the post-handler.
+            if !self.capped_factory {
+                self.pool_meter = None;
+            }
             let Some(reply) = reply else {
                 continue;
             };
@@ -466,6 +484,7 @@ impl<'a, 'code, S: OrderedStore> Dispatch<'a, 'code, S> {
             let CosmosMsg::Custom(raw) = sub.msg else {
                 bail!("capped non-custom contract submessages unsupported");
             };
+            self.capped_factory = true;
             self.factory_capped(contract, raw.get().as_bytes(), requested)?;
             return Ok(None);
         }

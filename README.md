@@ -1455,6 +1455,12 @@ panic returns an error and bills its raw gas. A cap at or above the
 remaining gas uses the parent meter. Capped denomination creation
 requires an empty creation fee.
 
+After an ordinary return, including a recovered hook error, the classic
+post-handler checks the smart-account parameter on the parent meter.
+Exhausting this read rolls back the transaction's message writes and
+returns SDK code 11. A panic escaping dispatch skips this read.
+The receipt records raw gas, even when it exceeds the limit.
+
 The SDK envelope also supports `MsgChangeAdmin` and
 `MsgSetDenomMetadata` from the current administrator contract. Later
 messages see the updated administrator and metadata. Successful replies

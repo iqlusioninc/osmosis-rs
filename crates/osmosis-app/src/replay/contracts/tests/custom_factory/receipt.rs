@@ -289,7 +289,9 @@ fn capped_factory_matches_wasmd_dispatcher_gas_and_rollback() -> Result<()> {
     };
     let dir = tempfile::tempdir()?;
     let mut vm = Runtime::new(dir.path(), &header)?;
-    for row in include_str!("go-capped-receipts.tsv").lines().skip(1) {
+    let rows = include_str!("go-capped-receipts.tsv");
+    assert_eq!(rows.lines().count(), 23);
+    for row in rows.lines().skip(1) {
         let name = row.split('\t').next().unwrap_or_default();
         check_capped_row(&mut vm, &header, row)
             .with_context(|| format!("Go capped case {name}"))?;
@@ -301,7 +303,7 @@ fn check_capped_row(vm: &mut Runtime<'_>, header: &Header, row: &str) -> Result<
     use crate::replay::meter::pool::PoolOutOfGas;
     use cosmwasm_std::SubMsg;
 
-    let columns = row.splitn(16, '\t').collect::<Vec<_>>();
+    let columns = row.splitn(23, '\t').collect::<Vec<_>>();
     let [
         name,
         parent_limit,
@@ -319,6 +321,13 @@ fn check_capped_row(vm: &mut Runtime<'_>, header: &Header, row: &str) -> Result<
         events,
         expected_state,
         input,
+        post,
+        final_code,
+        _,
+        final_gas,
+        block_charge,
+        post_increment,
+        final_state,
     ] = columns.as_slice()
     else {
         bail!("invalid Go capped custom factory row");
@@ -326,11 +335,16 @@ fn check_capped_row(vm: &mut Runtime<'_>, header: &Header, row: &str) -> Result<
     let expected: CappedState = serde_json::from_str(expected_state)?;
     let raw = serde_json::value::RawValue::from_string(serde_json::from_str(input)?)?;
     let expected_events: Vec<GoEvent> = serde_json::from_str(events)?;
-    let initial = prep(
+    let mut initial = prep(
         &expected.contract_addr,
         &expected.other_addr,
         Some("create"),
     )?;
+    initial.set(
+        "params",
+        b"smartaccount/IsSmartAccountActive".to_vec(),
+        b"true".to_vec(),
+    );
     let state = initial.overlay(&Empty);
 
     let parent_limit: u64 = parent_limit.parse()?;
@@ -356,29 +370,30 @@ fn check_capped_row(vm: &mut Runtime<'_>, header: &Header, row: &str) -> Result<
     let mut dispatch = Dispatch::new(&state, &mut writes, vm, 0, header, &mut activity);
     dispatch.pool_meter = Some(parent);
     dispatch.events.start()?;
-    let result = dispatch.dispatch_child_raw(&expected.contract_addr, sub, 0);
-    match *outcome {
-        "ok" => {
-            assert!(result?.is_none(), "{name}");
-        }
-        "parent_oog_panic" => {
-            let error = result.err().context("accepted an exhausted parent meter")?;
+    let result = dispatch.respond_raw(
+        &expected.contract_addr,
+        Changes::default(),
+        WireResponse::new().add_submessage(sub),
+        0,
+    );
+    match (*outcome, &result) {
+        ("ok", Ok(None)) => {}
+        ("parent_oog_panic", Err(error)) => {
             let exhausted = error
                 .downcast_ref::<PoolOutOfGas>()
                 .context("expected parent gas failure")?;
             assert_eq!(exhausted.0, parent_after.parse::<u64>()?, "{name}");
             assert_eq!(dispatch.changes.iter().count(), 0, "{name}");
         }
-        "returned_error" => {
-            let error = result.err().context("accepted a rejected capped child")?;
+        ("returned_error", Err(error)) => {
             assert_eq!(
-                rejection_code(&error),
+                rejection_code(error),
                 Some(code.parse()?),
                 "{name}: {error:#}"
             );
             assert_eq!(dispatch.changes.iter().count(), 0, "{name}");
         }
-        _ => bail!("invalid Go capped outcome {outcome}"),
+        _ => bail!("invalid Go capped outcome {outcome} for {result:?}"),
     }
     let consumed = dispatch
         .pool_meter
@@ -402,20 +417,61 @@ fn check_capped_row(vm: &mut Runtime<'_>, header: &Header, row: &str) -> Result<
         go_event_rows(&expected_events),
         "{name}"
     );
-    let after = dispatch.changes.overlay(&state);
+    check_capped_state(&dispatch.changes.overlay(&state), &expected)?;
+    let tx = crate::replay::tx::Authenticated {
+        sender: String::new(),
+        address: Vec::new(),
+        messages: vec![crate::replay::Any {
+            type_url: crate::replay::contracts::EXEC.to_owned(),
+            value: Vec::new(),
+        }],
+        gas_wanted: i64::try_from(parent_limit)?,
+    };
+    let (status, used, actual_post, writes) = match dispatch.finish_capped_factory(result) {
+        Ok(None) => (0, dispatch.gas_used, "ok", std::mem::take(dispatch.changes)),
+        Ok(Some(_)) => bail!("unexpected capped reply"),
+        Err(error) => {
+            let stage = if *outcome == "parent_oog_panic" {
+                "skipped_dispatch_panic"
+            } else if error.is::<PoolOutOfGas>() {
+                "parent_oog_panic"
+            } else {
+                "ok"
+            };
+            let failed = dispatch.failed_execution(&tx, error)?;
+            (
+                failed.receipt.code,
+                failed.receipt.gas_used,
+                stage,
+                failed.changes,
+            )
+        }
+    };
+    let used = u64::try_from(used.context("missing final gas")?)?;
+    assert_eq!(actual_post, *post, "{name}");
+    assert_eq!(status, final_code.parse::<u32>()?, "{name}");
+    assert_eq!(used, final_gas.parse::<u64>()?, "{name}");
     assert_eq!(
-        balances::supply(&after, &expected.denom)?.to_string(),
-        expected.supply,
+        used.min(parent_limit),
+        block_charge.parse::<u64>()?,
         "{name}"
     );
+    assert_eq!(used - consumed, post_increment.parse::<u64>()?, "{name}");
+    check_capped_state(&writes.overlay(&state), &serde_json::from_str(final_state)?)
+}
+
+fn check_capped_state(after: &impl Store, expected: &CappedState) -> Result<()> {
+    assert_eq!(
+        balances::supply(after, &expected.denom)?.to_string(),
+        expected.supply
+    );
     for (owner, expected_amount) in [
-        (&expected.contract_addr, expected.contract),
-        (&expected.other_addr, expected.other),
+        (&expected.contract_addr, &expected.contract),
+        (&expected.other_addr, &expected.other),
     ] {
         assert_eq!(
-            balances::balance(&after, owner, &expected.denom)?.to_string(),
-            expected_amount,
-            "{name}"
+            &balances::balance(after, owner, &expected.denom)?.to_string(),
+            expected_amount
         );
     }
     Ok(())

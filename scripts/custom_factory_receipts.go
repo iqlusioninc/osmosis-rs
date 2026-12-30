@@ -6,6 +6,7 @@ package main
 import (
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	storetypes "cosmossdk.io/store/types"
 	wasmkeeper "github.com/CosmWasm/wasmd/x/wasm/keeper"
 	wasmvmtypes "github.com/CosmWasm/wasmvm/v2/types"
+	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	"github.com/cosmos/cosmos-sdk/codec"
 	addresscodec "github.com/cosmos/cosmos-sdk/codec/address"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
@@ -30,6 +32,7 @@ import (
 	distkeeper "github.com/cosmos/cosmos-sdk/x/distribution/keeper"
 	disttypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
 	params "github.com/cosmos/cosmos-sdk/x/params/types"
+	"github.com/osmosis-labs/osmosis/v33/app"
 	"github.com/osmosis-labs/osmosis/v33/wasmbinding"
 	tfkeeper "github.com/osmosis-labs/osmosis/v33/x/tokenfactory/keeper"
 	tftypes "github.com/osmosis-labs/osmosis/v33/x/tokenfactory/types"
@@ -256,6 +259,7 @@ func main() {
 	cfg.SetBech32PrefixForValidator("osmovaloper", "osmovaloperpub")
 	cfg.SetBech32PrefixForConsensusNode("osmovalcons", "osmovalconspub")
 	caps := flag.Bool("caps", false, "run the capped submessage cases")
+	postHome := flag.String("post-home", "", "append post-handler receipts using this app home (requires --caps)")
 	fees := flag.Bool("fees", false, "record multi-denomination creation fees")
 	flag.Parse()
 	if *fees {
@@ -263,7 +267,19 @@ func main() {
 		return
 	}
 	if *caps {
-		runCaps()
+		if *postHome == "" {
+			runCaps(nil)
+		} else {
+			a := app.SetupWithCustomHome(false, *postHome)
+			defer a.Close()
+			encoding := app.MakeEncodingConfig()
+			post := capPost{
+				homeCtx: a.NewContextLegacy(false, tmproto.Header{Height: 1, ChainID: "osmosis-1"}),
+				handler: app.NewPostHandler(a.AppCodec(), a.ProtoRevKeeper, a.SmartAccountKeeper, a.AccountKeeper, encoding.TxConfig.SignModeHandler()),
+				tx:      encoding.TxConfig.NewTxBuilder().GetTx(),
+			}
+			runCaps(&post)
+		}
 		return
 	}
 	defaultMain()
@@ -271,12 +287,49 @@ func main() {
 
 const parentPreludeGas uint64 = 1000
 
-func cappedCase(name string, parentLimit, cap uint64, recipient string) {
+type capPost struct {
+	homeCtx sdk.Context
+	handler sdk.PostHandler
+	tx      sdk.Tx
+}
+
+func (post *capPost) receipt(meter storetypes.GasMeter, dispatchOutcome string, dispatchErr error) (string, error) {
+	if dispatchOutcome == "parent_oog_panic" {
+		return "skipped_dispatch_panic", dispatchErr
+	}
+	// The initialized app supplies the post-handler's module stores. Reuse
+	// the dispatcher meter exactly. This synthetic tx has no swaps or
+	// authenticator extension, so post does not need the tokenfactory state.
+	ctx, _ := post.homeCtx.CacheContext()
+	ctx = ctx.WithGasMeter(meter)
+	return post.run(ctx, dispatchErr)
+}
+
+func (post *capPost) run(ctx sdk.Context, dispatchErr error) (outcome string, finalErr error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if _, isOutOfGas := recovered.(storetypes.ErrorOutOfGas); isOutOfGas {
+				outcome = "parent_oog_panic"
+				finalErr = errorsmod.Wrap(sdkerrors.ErrOutOfGas, "post-handler gas meter exhausted")
+				return
+			}
+			panic(recovered)
+		}
+	}()
+	_, err := post.handler(ctx, post.tx, false, dispatchErr == nil)
+	if err != nil {
+		return "returned_error", errors.Join(dispatchErr, err)
+	}
+	return "ok", dispatchErr
+}
+
+func cappedCase(post *capPost, name string, parentLimit, cap uint64, recipient string) {
 	f := setup(32)
 	denom := f.create("coin")
 	input := fmt.Sprintf(`{"mint_tokens":{"denom":%q,"amount":"9","mint_to_address":%q}}`, denom, recipient)
 	ctx := f.ctx.WithGasMeter(storetypes.NewGasMeter(parentLimit)).WithEventManager(sdk.NewEventManager())
 	ctx.GasMeter().ConsumeGas(parentPreludeGas, "parent pre-charge")
+	runCtx, commit := ctx.CacheContext()
 	parentBefore := ctx.GasMeter().GasConsumed()
 	parentRemaining := ctx.GasMeter().Limit() - parentBefore
 	capApplied := cap < parentRemaining
@@ -300,7 +353,7 @@ func cappedCase(name string, parentLimit, cap uint64, recipient string) {
 				panic(recovered)
 			}
 		}()
-		_, dispatchErr = dispatcher.DispatchSubmessages(ctx, f.contract, "", []wasmvmtypes.SubMsg{submessage})
+		_, dispatchErr = dispatcher.DispatchSubmessages(runCtx, f.contract, "", []wasmvmtypes.SubMsg{submessage})
 	}()
 	if dispatchErr != nil && outcome != "parent_oog_panic" {
 		outcome = "returned_error"
@@ -309,44 +362,79 @@ func cappedCase(name string, parentLimit, cap uint64, recipient string) {
 	afterCharged := ctx.GasMeter().GasConsumedToLimit()
 	codespace, code, _ := errorsmod.ABCIInfo(dispatchErr, false)
 
-	// Snapshot with an infinite meter so a recovered parent OOG remains inspectable.
-	snapshotCtx := ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
-	state := map[string]string{
+	eventsJSON := compactJSON(runCtx.EventManager().Events())
+	stateJSON := compactJSON(capState(f, runCtx, denom))
+	inputJSON := compactJSON(input)
+	fmt.Printf("%s\t%d\t%d\t%d\t%d\t%t\t%s\t%d\t%s\t%d\t%d\t%d\t%d\t%s\t%s\t%s",
+		name, parentLimit, parentRemaining, parentBefore, cap, capApplied, outcome, code, codespace,
+		afterRaw, afterCharged, afterRaw-parentBefore, afterCharged-parentBefore, eventsJSON, stateJSON, inputJSON)
+	if post != nil {
+		postOutcome, finalErr := post.receipt(ctx.GasMeter(), outcome, dispatchErr)
+		finalSpace, finalCode, _ := errorsmod.ABCIInfo(finalErr, false)
+		// BaseApp.runTx reports the raw meter as GasUsed and charges the block
+		// with the clipped meter. The message cache commits only on success.
+		gasUsed := ctx.GasMeter().GasConsumed()
+		blockCharge := ctx.GasMeter().GasConsumedToLimit()
+		if finalErr == nil {
+			commit()
+		}
+		fmt.Printf("\t%s\t%d\t%s\t%d\t%d\t%d\t%s",
+			postOutcome, finalCode, finalSpace, gasUsed, blockCharge, gasUsed-afterRaw,
+			compactJSON(capState(f, ctx, denom)))
+	}
+	fmt.Println()
+}
+
+func capState(f *env, ctx sdk.Context, denom string) map[string]string {
+	// State inspection must not touch the meter being measured.
+	snapshot := ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
+	return map[string]string{
 		"denom":         denom,
-		"supply":        f.bank.GetSupply(snapshotCtx, denom).Amount.String(),
-		"contract":      balance(f, f.contract, denom),
-		"other":         balance(f, f.other, denom),
+		"supply":        f.bank.GetSupply(snapshot, denom).Amount.String(),
+		"contract":      f.bank.GetBalance(snapshot, f.contract, denom).Amount.String(),
+		"other":         f.bank.GetBalance(snapshot, f.other, denom).Amount.String(),
 		"contract_addr": f.contract.String(),
 		"other_addr":    f.other.String(),
 	}
-	stateJSON := compactJSON(state)
-	inputJSON := compactJSON(input)
-	eventsJSON := compactJSON(ctx.EventManager().Events())
-	fmt.Printf("%s\t%d\t%d\t%d\t%d\t%t\t%s\t%d\t%s\t%d\t%d\t%d\t%d\t%s\t%s\t%s\n",
-		name, parentLimit, parentRemaining, parentBefore, cap, capApplied, outcome, code, codespace,
-		afterRaw, afterCharged, afterRaw-parentBefore, afterCharged-parentBefore, eventsJSON, stateJSON, inputJSON)
 }
 
-func runCaps() {
-	fmt.Println("case\tparent_limit\tparent_remaining_before\tparent_before\trequested_cap\tcap_applied\toutcome\tabci_code\tcodespace\tparent_after_raw\tparent_after_charged\tparent_increment_raw\tparent_increment_charged\tevents_json\tstate_json\tinput_json")
+func runCaps(post *capPost) {
+	fmt.Print("case\tparent_limit\tparent_remaining_before\tparent_before\trequested_cap\tcap_applied\toutcome\tabci_code\tcodespace\tparent_after_raw\tparent_after_charged\tparent_increment_raw\tparent_increment_charged\tevents_json\tstate_json\tinput_json")
+	if post != nil {
+		fmt.Print("\tpost_outcome\tfinal_abci_code\tfinal_codespace\tfinal_gas_used\tfinal_block_gas_charge\tpost_gas_increment_raw\tfinal_state_json")
+	}
+	fmt.Println()
 	other := sdk.AccAddress(strings.Repeat("\x22", 20))
 	distribution := authtypes.NewModuleAddress("distribution")
 	const requiredMintGas uint64 = 61970
 
-	cappedCase("cap-zero", 100000, 0, other.String())
-	cappedCase("cap-one-below-required", 100000, requiredMintGas-1, other.String())
-	cappedCase("cap-exact-required", 100000, requiredMintGas, other.String())
-	cappedCase("cap-one-above-required", 100000, requiredMintGas+1, other.String())
-	cappedCase("cap-equals-parent-remaining-one-below", parentPreludeGas+requiredMintGas-1, requiredMintGas-1, other.String())
-	cappedCase("cap-equals-parent-remaining-exact", parentPreludeGas+requiredMintGas, requiredMintGas, other.String())
-	cappedCase("cap-exceeds-parent-remaining", parentPreludeGas+requiredMintGas-1, requiredMintGas, other.String())
-	cappedCase("hook-code12-caught-over-cap", 1000000, 22200, other.String())
-	cappedCase("hook-code12-later-read", 1000000, 42500, other.String())
-	cappedCase("hook-code12-parent-shared-meter", parentPreludeGas+22200, 22200, other.String())
-	cappedCase("hook-code12-parent-settlement-oog", parentPreludeGas+23000, 22200, other.String())
-	cappedCase("module-failure-ample-cap", 200000, 100000, distribution.String())
-	cappedCase("module-failure-cap-exact", 200000, 42413, distribution.String())
-	cappedCase("module-failure-cap-one-below", 200000, 42412, distribution.String())
+	cappedCase(post, "cap-zero", 100000, 0, other.String())
+	cappedCase(post, "cap-one-below-required", 100000, requiredMintGas-1, other.String())
+	cappedCase(post, "cap-exact-required", 100000, requiredMintGas, other.String())
+	cappedCase(post, "cap-one-above-required", 100000, requiredMintGas+1, other.String())
+	cappedCase(post, "cap-equals-parent-remaining-one-below", parentPreludeGas+requiredMintGas-1, requiredMintGas-1, other.String())
+	cappedCase(post, "cap-equals-parent-remaining-exact", parentPreludeGas+requiredMintGas, requiredMintGas, other.String())
+	cappedCase(post, "cap-exceeds-parent-remaining", parentPreludeGas+requiredMintGas-1, requiredMintGas, other.String())
+	cappedCase(post, "hook-code12-caught-over-cap", 1000000, 22200, other.String())
+	cappedCase(post, "hook-code12-later-read", 1000000, 42500, other.String())
+	cappedCase(post, "hook-code12-parent-shared-meter", parentPreludeGas+22200, 22200, other.String())
+	cappedCase(post, "hook-code12-parent-settlement-oog", parentPreludeGas+23000, 22200, other.String())
+	cappedCase(post, "module-failure-ample-cap", 200000, 100000, distribution.String())
+	cappedCase(post, "module-failure-cap-exact", 200000, 42413, distribution.String())
+	cappedCase(post, "module-failure-cap-one-below", 200000, 42412, distribution.String())
+	if post != nil {
+		const postGas uint64 = 1111
+		const hookGas uint64 = 23124
+		cappedCase(post, "success-post-one-below", parentPreludeGas+requiredMintGas+postGas-1, requiredMintGas, other.String())
+		cappedCase(post, "success-post-exact", parentPreludeGas+requiredMintGas+postGas, requiredMintGas, other.String())
+		cappedCase(post, "hook-code12-post-one-below", parentPreludeGas+hookGas+postGas-1, 22200, other.String())
+		cappedCase(post, "hook-code12-post-exact", parentPreludeGas+hookGas+postGas, 22200, other.String())
+		// KV.Get charges the flat lookup, key bytes, and value bytes separately.
+		cappedCase(post, "hook-code12-post-flat-one-below", parentPreludeGas+hookGas+999, 22200, other.String())
+		cappedCase(post, "hook-code12-post-flat-exact", parentPreludeGas+hookGas+1000, 22200, other.String())
+		cappedCase(post, "hook-code12-post-key-one-below", parentPreludeGas+hookGas+1098, 22200, other.String())
+		cappedCase(post, "hook-code12-post-key-exact", parentPreludeGas+hookGas+1099, 22200, other.String())
+	}
 }
 
 type feeCharge struct {
