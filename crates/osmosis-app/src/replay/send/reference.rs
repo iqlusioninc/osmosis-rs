@@ -100,3 +100,8 @@ fn schedules_match_the_v33_vesting_keeper() -> Result<()> {
 fn multi_denom_matches_the_v33_bank_keeper() -> Result<()> {
     compare(include_str!("multidenom.json"), 16)
 }
+
+#[test]
+fn vesting_receivers_match_the_v33_keeper() -> Result<()> {
+    compare(include_str!("receivers.json"), 9)
+}

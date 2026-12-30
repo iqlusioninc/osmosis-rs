@@ -283,6 +283,11 @@ pub(super) fn ensure_recipient(
         if wrapper.type_url == "/cosmos.auth.v1beta1.ModuleAccount" {
             return super::send::module_recipient(address, &wrapper.value);
         }
+        if wrapper.type_url != BASE_ACCOUNT {
+            // An incoming transfer does not change the grant or authorize spending.
+            return crate::vesting::Account::decode(&wrapper.type_url, &wrapper.value, address)
+                .map(|_| ());
+        }
         return decode_base(address, &wrapper).map(|_| ());
     }
     let allocation = allocate(|key| changes.get(store, "acc", key))?;

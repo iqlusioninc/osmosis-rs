@@ -1,5 +1,6 @@
 // Run from the Osmosis v33.0.0 module. The application supplies its
 // module blocklist, the SDK handles each message in a fresh cache.
+// Pass receivers to send to each kind of existing vesting account.
 // Pass spendable to query each account class at the same block times.
 // Pass vesting for timed grants or schedules for periodic grants and permanent locks.
 // Pass multidenom for bank messages with different coin sets per output.
@@ -134,16 +135,23 @@ func main() {
 	if len(os.Args) == 2 {
 		mode = os.Args[1]
 	}
-	if mode == "spendable" {
-		spendable(ctx, keys, ak, bk)
-		return
+	var receivers []sdk.AccAddress
+	if mode == "spendable" || mode == "receivers" {
+		accounts := balanceAccounts(ctx, ak, bk)
+		if mode == "spendable" {
+			spendable(ctx, keys, bk, accounts)
+			return
+		}
+		ctx = ctx.WithBlockTime(time.Unix(106, 999999999).UTC())
+		receivers = accounts[3:]
+	} else {
+		gen := bank.DefaultGenesisState()
+		gen.Balances = []bank.Balance{{Address: sender, Coins: coins(100)}}
+		if mode == "multidenom" {
+			gen.Balances[0].Coins = sdk.Coins{sdk.NewInt64Coin("uatom", 60), sdk.NewInt64Coin("uosmo", 100), sdk.NewInt64Coin("uother", 99)}
+		}
+		bk.InitGenesis(ctx, gen)
 	}
-	gen := bank.DefaultGenesisState()
-	gen.Balances = []bank.Balance{{Address: sender, Coins: coins(100)}}
-	if mode == "multidenom" {
-		gen.Balances[0].Coins = sdk.Coins{sdk.NewInt64Coin("uatom", 60), sdk.NewInt64Coin("uosmo", 100), sdk.NewInt64Coin("uother", 99)}
-	}
-	bk.InitGenesis(ctx, gen)
 	transfers := bankkeeper.NewMsgServerImpl(bk)
 	grants := vesting.NewMsgServerImpl(ak, bk)
 	amino := codec.NewLegacyAmino()
@@ -188,6 +196,22 @@ func main() {
 		f.Cases = append(f.Cases, row)
 	}
 	switch mode {
+	case "receivers":
+		var outputs []bank.Output
+		for i, a := range receivers {
+			handle([]string{"continuous", "delayed", "periodic", "permanent"}[i], &bank.MsgSend{
+				FromAddress: sender, ToAddress: a.String(), Amount: coins(5),
+			})
+			outputs = append(outputs, bank.Output{Address: a.String(), Coins: coins(2)})
+		}
+		multi := func(name string, n int64, to ...bank.Output) {
+			handle(name, &bank.MsgMultiSend{Inputs: []bank.Input{{Address: sender, Coins: coins(n)}}, Outputs: to})
+		}
+		multi("all", 8, outputs...)
+		multi("repeat", 4, outputs[0], outputs[0])
+		multi("new-and-existing", 4, bank.Output{Address: other, Coins: coins(2)}, outputs[2])
+		multi("blocked", 4, outputs[1], bank.Output{Address: gov, Coins: coins(2)})
+		handle("insufficient", &bank.MsgSend{FromAddress: sender, ToAddress: receivers[3].String(), Amount: coins(21)})
 	case "multidenom":
 		atom := func(n int64) sdk.Coin { return sdk.NewInt64Coin("uatom", n) }
 		osmo := func(n int64) sdk.Coin { return sdk.NewInt64Coin("uosmo", n) }
@@ -294,7 +318,7 @@ func main() {
 			handle("periodic-"+tc.name, &vest.MsgCreatePeriodicVestingAccount{FromAddress: sender, ToAddress: tc.to, StartTime: tc.start, VestingPeriods: tc.periods})
 		}
 	default:
-		panic("expected bank, batch, multidenom, accumulation, maturity, spendable, vesting or schedules")
+		panic("expected bank, batch, multidenom, accumulation, maturity, receivers, spendable, vesting or schedules")
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
@@ -422,8 +446,8 @@ func accumulation() {
 	must(json.NewEncoder(os.Stdout).Encode(struct{ Parent, Final records }{before, changes(before, snapshot(ctx, keys))}))
 }
 
-// Save the store, committed time and the keeper's two answers together.
-func spendable(ctx sdk.Context, keys map[string]*store.KVStoreKey, ak authkeeper.AccountKeeper, bk bankkeeper.BaseKeeper) {
+// Balance and receiver fixtures share the same account encodings.
+func balanceAccounts(ctx sdk.Context, ak authkeeper.AccountKeeper, bk bankkeeper.BaseKeeper) []sdk.AccAddress {
 	coin := sdk.NewInt64Coin
 	original := sdk.NewCoins(coin("uatom", 1), coin("uosmo", 17), coin("uother", 10))
 	delegated := sdk.NewCoins(coin("uabc", 3), coin("uosmo", 5))
@@ -463,6 +487,11 @@ func spendable(ctx sdk.Context, keys map[string]*store.KVStoreKey, ak authkeeper
 		gen.Balances = append(gen.Balances, bank.Balance{Address: a.String(), Coins: balances})
 	}
 	bk.InitGenesis(ctx, gen)
+	return addresses
+}
+
+// Save the store, committed time and the keeper's two answers together.
+func spendable(ctx sdk.Context, keys map[string]*store.KVStoreKey, bk bankkeeper.BaseKeeper, addresses []sdk.AccAddress) {
 	type result struct{ Balance, Spendable string }
 	type row struct {
 		Address, Denom string

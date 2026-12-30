@@ -69,9 +69,37 @@ mod tests {
             assert_eq!(read(&result, "acc", &auth::number_key(88))?, OWNER);
             assert_eq!(changes.iter().count(), 2);
             assert!(existing_recipient(&store, &OWNER).is_err());
+            let mut credit = Changes::default();
+            ensure_recipient(&store, &mut credit, &OWNER)?;
+            ensure_recipient(&result, &mut credit, &OWNER)?;
+            assert_eq!(credit.iter().count(), 0);
             count += 1;
         }
         assert_eq!(count, 20);
+        Ok(())
+    }
+
+    #[test]
+    fn receiving_requires_the_vesting_record_for_this_address() -> Result<()> {
+        let first = include_str!("../../../tests/fixtures/vesting-refunds.tsv")
+            .lines()
+            .next()
+            .context("first refund")?;
+        let raw = hex::decode(first.split('\t').nth(2).context("account")?)?;
+        let mut wrong = Changes::default();
+        let other = [0x55; 20];
+        wrong.set("acc", auth::account_key(&other), raw.clone());
+        let mut writes = Changes::default();
+        let mut account: Any = decode(&raw)?;
+        account.value.clear();
+        let missing = Before(account.encode_to_vec());
+        assert!(ensure_recipient(&missing, &mut writes, &OWNER).is_err());
+        let mismatch = wrong.overlay(&missing);
+        let err = ensure_recipient(&mismatch, &mut writes, &other)
+            .err()
+            .context("accepted account with the wrong address")?;
+        assert!(err.to_string().contains("account address mismatch"));
+        assert_eq!(writes.iter().count(), 0);
         Ok(())
     }
 
