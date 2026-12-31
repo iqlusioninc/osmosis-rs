@@ -452,6 +452,114 @@ fn envelope(bytes: &[u8], height: i64) -> Result<Envelope> {
     })
 }
 
+#[cfg(feature = "localnet")]
+pub(super) fn check_localnet(
+    #[cfg(feature = "wasm")] store: &impl Store,
+    bytes: &[u8],
+    height: i64,
+) -> Result<()> {
+    let envelope = envelope(bytes, height)?;
+    ensure!(envelope.mode == DIRECT, "localnet requires direct signing");
+    #[cfg(feature = "wasm")]
+    ensure!(
+        envelope.body.extensions.is_empty(),
+        "unsupported localnet extension"
+    );
+    let [message] = envelope.body.messages.as_slice() else {
+        anyhow::bail!("localnet requires a single message");
+    };
+    check_localnet_message(
+        #[cfg(feature = "wasm")]
+        store,
+        message,
+    )?;
+    let fee = envelope.fee.context("missing fee")?;
+    ensure!(
+        matches!(fee.amount.as_slice(), [coin] if coin.denom == "uosmo"),
+        "localnet requires a native fee"
+    );
+    ensure!(fee.gas_limit > 0, "missing gas limit");
+    Ok(())
+}
+
+#[cfg(feature = "localnet")]
+fn check_localnet_message(
+    #[cfg(feature = "wasm")] store: &impl Store,
+    message: &Any,
+) -> Result<()> {
+    use celestia_proto::cosmos::staking::v1beta1::MsgDelegate;
+
+    use super::registration::{CREATE, authority, supply};
+    use super::send;
+    use super::staking::delegate::DELEGATE;
+
+    match message.type_url.as_str() {
+        send::MSG_SEND => {
+            let send: send::Send = decode(&message.value)?;
+            ensure!(
+                matches!(send.coins.as_slice(), [coin] if coin.denom == "uosmo"),
+                "localnet requires a native bank send"
+            );
+        }
+        DELEGATE => {
+            let delegate: MsgDelegate = decode(&message.value)?;
+            let coin = delegate
+                .amount
+                .context("missing localnet delegation amount")?;
+            ensure!(
+                coin.denom == "uosmo",
+                "localnet requires a native delegation"
+            );
+            ensure!(
+                amount(coin.amount.as_bytes())?.is_positive(),
+                "nonpositive delegation"
+            );
+        }
+        CREATE | authority::CHANGE | authority::SET | supply::MINT | supply::BURN => {}
+        #[cfg(feature = "wasm")]
+        super::swaps::EXACT_IN => check_localnet_swap(store, &decode(&message.value)?)?,
+        url => anyhow::bail!("unsupported localnet message {url}"),
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "localnet", feature = "wasm"))]
+fn check_localnet_swap(store: &impl Store, swap: &super::swaps::ExactIn) -> Result<()> {
+    use std::collections::BTreeSet;
+
+    use crate::{fees::validate_denom, pools};
+
+    ensure!(
+        (1..=pools::MAX_HOPS).contains(&swap.routes.len()),
+        "invalid localnet swap route length"
+    );
+    validate_denom(&swap.token_in.denom)?;
+    ensure!(
+        amount(&swap.token_in.amount)?.is_positive(),
+        "nonpositive swap input"
+    );
+    ensure!(
+        amount(&swap.minimum_output)?.is_positive(),
+        "nonpositive swap minimum"
+    );
+    let mut pool_ids = BTreeSet::new();
+    let mut input = swap.token_in.denom.as_str();
+    for hop in &swap.routes {
+        ensure!(
+            hop.pool_id > 0 && pool_ids.insert(hop.pool_id),
+            "invalid localnet swap pool ID"
+        );
+        validate_denom(&hop.denom)?;
+        ensure!(input != hop.denom, "swap must change denominations");
+        ensure!(
+            pools::protocol_type(store, hop.pool_id)? == 2,
+            "localnet swap requires native concentrated pools"
+        );
+        input = &hop.denom;
+    }
+    Ok(())
+}
+
 fn admit(
     store: &impl OrderedStore,
     header: &Header,
@@ -596,6 +704,13 @@ fn admit(
     }
     // Both classic modes use the same size and signature decorators.
     // An authenticator handles its own gas and post-handler charges.
+    // Localnet exact-input routes are prevalidated against the native
+    // concentrated keeper, so execution has the meter without a runtime.
+    #[cfg(all(feature = "wasm", feature = "localnet"))]
+    let native_local_input = header.chain_id == crate::execution::CHAIN_ID
+        && matches!(body.messages.as_slice(), [msg] if msg.type_url == super::swaps::EXACT_IN);
+    #[cfg(all(feature = "wasm", not(feature = "localnet")))]
+    let native_local_input = false;
     let metered = match payment.as_ref() {
         #[cfg(feature = "wasm")]
         _ if hooks.is_some() => None,
@@ -603,6 +718,7 @@ fn admit(
         // contracts and should not require their route proofs.
         #[cfg(feature = "wasm")]
         _ if vm.is_none()
+            && !native_local_input
             && matches!(body.messages.as_slice(),[msg] if matches!(msg.type_url.as_str(),super::contracts::EXEC | super::swaps::EXACT_IN | super::swaps::GAMM_EXACT_IN)) =>
         {
             None
@@ -733,6 +849,86 @@ mod tests {
         assert!(!meter::covers(&Unused, &fee, &messages, true)?);
         messages.swap(0, 1);
         assert!(!meter::covers(&Unused, &fee, &messages, true)?);
+        Ok(())
+    }
+
+    #[cfg(feature = "localnet")]
+    #[test]
+    fn localnet_rejects_unselected_message_types() {
+        use crate::replay::{registration, staking, swaps};
+
+        #[cfg(feature = "wasm")]
+        struct Empty;
+        #[cfg(feature = "wasm")]
+        impl Store for Empty {
+            fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+        }
+
+        for type_url in [
+            registration::supply::force::FORCE,
+            staking::delegate::REDELEGATE,
+            swaps::EXACT_OUT,
+        ] {
+            let message = Any {
+                type_url: type_url.to_owned(),
+                value: Vec::new(),
+            };
+            assert!(
+                check_localnet_message(
+                    #[cfg(feature = "wasm")]
+                    &Empty,
+                    &message,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[cfg(all(feature = "localnet", feature = "wasm"))]
+    #[test]
+    fn localnet_swap_requires_distinct_native_concentrated_hops() -> Result<()> {
+        use crate::pools::{Route, route_key};
+        use crate::replay::swaps::ExactIn;
+
+        struct Empty;
+        impl Store for Empty {
+            fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+                Ok(None)
+            }
+        }
+        let mut state = Changes::default();
+        state.set("poolmanager", route_key(1), vec![8, 2]);
+        state.set("poolmanager", route_key(2), vec![8, 2]);
+        state.set("poolmanager", route_key(3), vec![8, 3]);
+        let store = state.overlay(&Empty);
+        let mut swap = ExactIn {
+            sender: String::new(),
+            routes: vec![
+                Route {
+                    pool_id: 1,
+                    denom: "uatom".to_owned(),
+                },
+                Route {
+                    pool_id: 2,
+                    denom: "uusdc".to_owned(),
+                },
+            ],
+            token_in: Coin {
+                denom: "uosmo".to_owned(),
+                amount: b"1000000".to_vec(),
+            },
+            minimum_output: b"1".to_vec(),
+        };
+        check_localnet_swap(&store, &swap)?;
+        swap.routes[1].pool_id = 1;
+        assert!(check_localnet_swap(&store, &swap).is_err());
+        swap.routes[1].pool_id = 3;
+        assert!(check_localnet_swap(&store, &swap).is_err());
+        swap.routes[1].pool_id = 2;
+        swap.minimum_output = b"0".to_vec();
+        assert!(check_localnet_swap(&store, &swap).is_err());
         Ok(())
     }
 

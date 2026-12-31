@@ -24,6 +24,8 @@ mod governance;
 mod governance_tests;
 mod ibc;
 mod liquidity;
+#[cfg(feature = "localnet")]
+pub(crate) mod localnet;
 mod lockup;
 mod meter;
 use meter::registration;
@@ -127,7 +129,7 @@ pub fn execute(
     block: &Block,
     previous: &ctypes::ValidatorSet,
 ) -> Result<Transition> {
-    execute_inner(store, block, previous, None, None)
+    execute_inner(store, block, previous, None, None, Scope::Mainnet)
 }
 
 /// Replay a block with code read from the verified state directory.
@@ -139,7 +141,7 @@ pub fn execute_with_contracts(
     previous: &ctypes::ValidatorSet,
     dir: &std::path::Path,
 ) -> Result<Transition> {
-    execute_inner(store, block, previous, None, Some(dir))
+    execute_inner(store, block, previous, None, Some(dir), Scope::Mainnet)
 }
 
 /// Replay with the authenticated set for this height as well as the
@@ -156,28 +158,56 @@ pub fn execute_with_validators(
         current.hash() == block.header.validators_hash,
         "current validator set does not match block"
     );
-    execute_inner(store, block, previous, Some(current), dir)
+    execute_inner(store, block, previous, Some(current), dir, Scope::Mainnet)
 }
 
 fn check_block_txs(txs: &[ctypes::Tx]) -> Result<()> {
+    check_tx_sizes(txs.iter().map(|tx| tx.0.len()))
+}
+
+fn check_tx_sizes(sizes: impl ExactSizeIterator<Item = usize>) -> Result<()> {
     const MAX_TRANSACTIONS: usize = 128;
     // Keep the previous 64 x 128 KiB ceiling for transaction bytes.
     const MAX_BLOCK_TX_BYTES: usize = 8 * 1024 * 1024;
     ensure!(
-        txs.len() <= MAX_TRANSACTIONS,
+        sizes.len() <= MAX_TRANSACTIONS,
         "block exceeds the replay transaction limit"
     );
     let mut remaining = MAX_BLOCK_TX_BYTES;
-    for tx in txs {
-        ensure!(
-            tx.0.len() <= tx::MAX_TX_BYTES,
-            "oversized replay transaction"
-        );
+    for size in sizes {
+        ensure!(size <= tx::MAX_TX_BYTES, "oversized replay transaction");
         remaining = remaining
-            .checked_sub(tx.0.len())
+            .checked_sub(size)
             .context("block exceeds the replay transaction byte limit")?;
     }
     Ok(())
+}
+
+enum Scope {
+    Mainnet,
+    #[cfg(feature = "localnet")]
+    Localnet,
+}
+
+impl Scope {
+    fn has_last_commit(&self, block: &Block) -> Result<bool> {
+        let header = &block.header;
+        ensure!(header.height > 1, "cannot replay genesis");
+        match self {
+            Self::Mainnet => {
+                ensure!(header.chain_id == "osmosis-1", "expected osmosis-1");
+                Ok(true)
+            }
+            #[cfg(feature = "localnet")]
+            Self::Localnet => {
+                ensure!(
+                    header.chain_id == crate::execution::CHAIN_ID,
+                    "wrong local chain ID"
+                );
+                Ok(header.height != crate::execution::INITIAL_HEIGHT)
+            }
+        }
+    }
 }
 
 fn execute_inner(
@@ -186,11 +216,11 @@ fn execute_inner(
     previous: &ctypes::ValidatorSet,
     current: Option<&ctypes::ValidatorSet>,
     dir: Option<&std::path::Path>,
+    scope: Scope,
 ) -> Result<Transition> {
     #[cfg(not(feature = "wasm"))]
     ensure!(dir.is_none(), "contract execution requires wasm support");
-    ensure!(block.header.chain_id == "osmosis-1", "expected osmosis-1");
-    ensure!(block.header.height > 1, "cannot replay genesis");
+    let has_last_commit = scope.has_last_commit(block)?;
     check_block_txs(&block.data.txs)?;
     let mut changes = Changes::default();
     let mut context = BlockContext::new(&block.header);
@@ -203,28 +233,36 @@ fn execute_inner(
         &mut epoch,
     )?;
     let history = begin::apply(store, block, &mut changes, current)?;
-    let mut allocation = Changes::default();
-    rewards::allocate(
-        &changes.overlay(store),
-        &mut allocation,
-        block.header.height,
-        previous,
-    )?;
-    changes.extend(allocation);
-    let votes = votes::apply(
-        &changes.overlay(store),
-        block,
-        previous,
-        history.active(),
-        &mut context,
-    )?;
-    changes.extend(votes);
+    if has_last_commit {
+        let mut allocation = Changes::default();
+        rewards::allocate(
+            &changes.overlay(store),
+            &mut allocation,
+            block.header.height,
+            previous,
+        )?;
+        changes.extend(allocation);
+        let votes = votes::apply(
+            &changes.overlay(store),
+            block,
+            previous,
+            history.active(),
+            &mut context,
+        )?;
+        changes.extend(votes);
+    }
     if !block.evidence.evidence.is_empty() {
         let items = block.evidence.evidence.iter().flat_map(|item| item.abci());
         let penalties = evidence::apply(&changes.overlay(store), &mut context, items)?;
         changes.extend(penalties);
     }
     history.persist(&mut changes)?;
+    #[cfg(feature = "localnet")]
+    if matches!(scope, Scope::Localnet) {
+        let mut writes = Changes::default();
+        ibc::begin_localhost(&changes.overlay(store), &block.header, &mut writes)?;
+        changes.extend(writes);
+    }
     #[cfg(feature = "wasm")]
     let mut vm = dir
         .map(|path| crate::wasm::Runtime::new(path, &block.header))
@@ -295,7 +333,15 @@ fn execute_inner(
     }
     changes.extend(twap::prune(&changes.overlay(store))?);
     // v33 x/poolmanager.AlloyedAssetCompositionUpdateRate.
-    if block.header.height % 700 == 0 {
+    let update_alloys = block.header.height % 700 == 0;
+    #[cfg(feature = "localnet")]
+    let update_alloys = update_alloys
+        && (matches!(scope, Scope::Mainnet)
+            || changes
+                .overlay(store)
+                .first_in_range(fee_shares::STORE, &[0x0c], &[0x0d], false)?
+                .is_some());
+    if update_alloys {
         #[cfg(feature = "wasm")]
         {
             let vm = vm

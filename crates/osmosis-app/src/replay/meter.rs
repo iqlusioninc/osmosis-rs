@@ -112,6 +112,11 @@ impl std::error::Error for RecoveredBlockingHookGas {}
 pub(super) struct Meter(TransactionGas);
 
 impl Meter {
+    #[cfg(feature = "localnet")]
+    pub(super) fn consumed(&self) -> Result<i64> {
+        Ok(i64::try_from(self.0.consumed())?)
+    }
+
     #[cfg(test)]
     pub(in crate::replay) fn test_consumed(&self) -> u64 {
         self.0.consumed()
