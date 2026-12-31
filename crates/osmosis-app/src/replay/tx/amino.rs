@@ -19,10 +19,10 @@ use crate::replay::{
     swaps,
 };
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(in crate::replay) const EXECUTE: &str = "/cosmwasm.wasm.v1.MsgExecuteContract";
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 #[derive(Clone, prost::Message)]
 pub(in crate::replay) struct Execute {
     #[prost(string, tag = "1")]
@@ -37,7 +37,7 @@ pub(in crate::replay) struct Execute {
 
 // Only the inline field is decoded into a generic Go object. Preserve
 // the original contract bytes for delivery and sign the normalized copy.
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 fn sign_execute(exec: &Execute) -> Result<String> {
     let inline = cosmos_sdk_json::normalize(&exec.msg).map_err(anyhow::Error::msg)?;
     let mut text = String::from(r#"{"type":"wasm/MsgExecuteContract","value":{"contract":"#);
@@ -102,11 +102,11 @@ pub(super) fn sign_bytes(
     let mut messages = Vec::with_capacity(body.messages.len());
     for entry in &body.messages {
         let value = match entry.type_url.as_str() {
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             super::smart::register::ADD | super::smart::register::REMOVE => {
                 super::smart::register::legacy(entry)?
             }
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             EXECUTE => {
                 let exec: Execute = decode(&entry.value)?;
                 messages.push(sign_execute(&exec)?);
@@ -770,7 +770,7 @@ mod tests {
         reject(changed)
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     #[test]
     fn only_the_signed_copy_of_inline_json_is_normalized() -> Result<()> {
         let wire = br#"{ "n" : [1,1798466402152643800,9007199254740993,1.5] }"#;
@@ -784,7 +784,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     #[test]
     fn legacy_contract_sign_documents_match_osmosis_v33() -> Result<()> {
         let cases = include_str!("../../../tests/fixtures/legacy-wasm.tsv");
@@ -812,7 +812,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     #[test]
     fn signed_mainnet_execution_binds_the_inline_message() -> Result<()> {
         let before = Before {

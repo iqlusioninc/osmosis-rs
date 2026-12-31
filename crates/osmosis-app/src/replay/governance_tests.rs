@@ -42,7 +42,7 @@ fn check_vote(fixture: &str, height: i64, hash: &str, now: i64, url: &str) -> Re
         block.block(),
         0,
         &mut changes,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
     )?;
     assert_eq!(admitted.tx.messages.len(), 1);
@@ -52,9 +52,9 @@ fn check_vote(fixture: &str, height: i64, hash: &str, now: i64, url: &str) -> Re
         &mut BlockContext::new(&block.block().header),
         &admitted,
         &[],
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     assert_eq!(delivery.receipt.code, 0);
@@ -195,9 +195,9 @@ fn replacement_and_rollback_follow_the_v33_voting_index() -> Result<()> {
                 messages,
                 gas_wanted: signer.gas_wanted,
             },
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             0,
         )
     };

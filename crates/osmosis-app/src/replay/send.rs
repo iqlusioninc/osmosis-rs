@@ -97,7 +97,7 @@ pub(super) fn check_hook_for(store: &impl Store, denom: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(super) fn check_transfer_denom(store: &impl Store, denom: &str) -> Result<()> {
     ensure!(enabled_for(store, [denom])?, "bank sends disabled");
     check_hook_for(store, denom)

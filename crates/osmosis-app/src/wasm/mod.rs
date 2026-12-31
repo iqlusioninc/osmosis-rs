@@ -2,37 +2,59 @@
 //! The VM reads only checksum-matched code. Limits are client safeguards,
 //! not a simulation of the SDK's transaction gas meter.
 
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 mod bridge;
 mod calls;
 mod host;
-pub(crate) use calls::{ContractRejection, Runtime, SudoGas};
+#[cfg(feature = "safe-wasm")]
+mod safe_backend;
+pub(crate) use calls::{ContractRejection, SudoGas};
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
+pub(crate) use calls::Runtime;
+#[cfg(feature = "safe-wasm")]
+pub(crate) use safe_backend::Runtime;
 
 pub(crate) type RawCustom = Box<serde_json::value::RawValue>;
 pub(crate) type WireResponse = cosmwasm_std::Response<RawCustom>;
 
 use cosmos_sdk_store::wasmd;
+use cosmos_sdk_wasmd::{AddressApi, Verifier};
 use std::path::Path;
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use std::sync::mpsc::channel;
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use std::thread;
 
 use anyhow::{Context as _, Result, anyhow, ensure};
 use cosmwasm_std::{BlockInfo, Timestamp};
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use cosmwasm_vm::internals::instance_from_module;
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use cosmwasm_vm::{Backend, Instance, Size};
 use osmosis_state::{Local, OrderedStore, Store};
 use prost::Message;
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use wasmer::{Engine, Module};
 
 use crate::bank::address;
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use bridge::{Api, Bridge, Finished, Request};
 use host::Host;
 pub(crate) use host::TransferOutOfGas;
 
+pub(super) const HOST: AddressApi<'static> = AddressApi {
+    prefix: "osmo",
+    version: crate::MODULES.wasmd.expect("v33 requires wasmd"),
+    verifier: Verifier::Osmosis,
+};
+
 const MAX_CODE_BYTES: usize = 8 << 20;
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 const MEMORY_LIMIT: Size = Size::mebi(32);
 const VM_GAS: u64 = 140_000_000_000;
 const MAX_QUERY_BYTES: usize = 64 << 10;
 
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 type ContractInstance = Instance<Api, Bridge, Bridge>;
 
 #[derive(Clone, Message)]
@@ -94,6 +116,7 @@ fn checksum(store: &(impl Store + ?Sized), addr: &[u8]) -> Result<[u8; 32]> {
         .map_err(|_| anyhow!("invalid code checksum"))
 }
 
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 fn run<T: Send>(
     host: &mut Host<'_>,
     compiled: (Module, Engine),

@@ -31,9 +31,9 @@ fn signed_commission_follows_delegator_rewards() -> Result<()> {
         &parent,
         &block.header,
         &signed,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         1,
     )?;
     let transition = Transition {

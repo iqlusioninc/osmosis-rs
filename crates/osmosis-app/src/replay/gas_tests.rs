@@ -27,7 +27,7 @@ fn check(
         block.block(),
         0,
         &mut ante,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
     )?;
     let bank_send = admitted.tx.messages[0].type_url == send::MSG_SEND;
@@ -42,9 +42,9 @@ fn check(
         &mut crate::replay::BlockContext::new(&block.block().header),
         &admitted,
         &[],
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     assert_eq!(delivery.receipt.code, code);
@@ -223,7 +223,7 @@ fn delegation_gas_for_new_stake_and_a_slash_in_the_starting_period() -> Result<(
         block.block(),
         0,
         &mut ante,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
     )?;
     let msg: celestia_proto::cosmos::staking::v1beta1::MsgDelegate =
@@ -247,9 +247,9 @@ fn delegation_gas_for_new_stake_and_a_slash_in_the_starting_period() -> Result<(
         &mut crate::replay::BlockContext::new(&block.block().header),
         &admitted,
         &[],
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     assert_eq!(delivery.receipt.code, 0);
@@ -265,9 +265,9 @@ fn delegation_gas_for_new_stake_and_a_slash_in_the_starting_period() -> Result<(
         &mut crate::replay::BlockContext::new(&block.block().header),
         &admitted,
         &[],
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     assert_eq!(fresh.receipt.code, 0);
@@ -354,7 +354,7 @@ fn check_inactive_delegation(
         block.block(),
         0,
         &mut input,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
     )?;
     let msg: MsgDelegate = decode(&admitted.tx.messages[0].value)?;
@@ -369,9 +369,9 @@ fn check_inactive_delegation(
         &mut crate::replay::BlockContext::new(&block.block().header),
         &admitted,
         &[],
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     assert_eq!(delivery.receipt.code, 0);

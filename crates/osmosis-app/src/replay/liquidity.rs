@@ -189,7 +189,7 @@ fn cross(
 
 // crossTick emits the updated tick before the pool transfers. The keeper
 // formats spread growth as sdk.DecCoins and uptime growth as gogo text.
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(super) fn crossing_event(
     store: &impl Store,
     pool: u64,

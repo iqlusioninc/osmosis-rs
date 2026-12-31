@@ -66,7 +66,7 @@ pub(crate) fn execute(
     check_block_txs(&block.data.txs)?;
     for tx in &block.data.txs {
         tx::check_localnet(
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             store,
             &tx.0,
             block.header.height,
@@ -141,7 +141,7 @@ fn dry_run(
     let mut context = BlockContext::new(&block.header);
     for (index, tx) in block.data.txs.iter().enumerate() {
         tx::check_localnet(
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             store,
             &tx.0,
             block.header.height,
@@ -152,7 +152,7 @@ fn dry_run(
             block,
             index,
             &mut ante,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
         )?;
         let gas = admitted
@@ -166,9 +166,9 @@ fn dry_run(
             &mut context,
             &admitted,
             &[],
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             u32::try_from(index)?,
         )?;
         let outcome = result(delivery.receipt)?;

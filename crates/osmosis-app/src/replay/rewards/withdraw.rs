@@ -472,7 +472,7 @@ fn pay(
 /// The wasmd distribution query closes a period in a private cache.
 /// Only its decimal rewards escape the query. The account keeps its
 /// starting record and the next real withdrawal sees the original period.
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(crate) fn delegation_rewards(
     store: &impl OrderedStore,
     owner: &[u8],

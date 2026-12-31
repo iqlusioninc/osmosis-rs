@@ -25,7 +25,9 @@ localnet = [
     "dep:privval",
     "dep:tracing-subscriber",
 ]
-wasm = ["osmosis-app/wasm"]
+wasm-runtime = ["osmosis-app/wasm-runtime"]
+wasm = ["wasm-runtime", "osmosis-app/wasm"]
+safe-wasm = ["wasm-runtime", "osmosis-app/safe-wasm"]
 rocksdb = ["osmosis-state/rocksdb"]
 
 [dependencies]

@@ -7,11 +7,11 @@ use serde::Serialize;
 
 use crate::Store;
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 mod contract;
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(crate) mod output;
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(crate) use contract::{CosmWasmPool, stargate_estimate, stargate_liquidity, stargate_pool};
 
 mod ranking;

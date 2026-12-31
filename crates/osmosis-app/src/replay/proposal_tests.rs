@@ -28,7 +28,7 @@ fn proposal_matches_the_signed_amino_transaction_and_post_state() -> Result<()> 
         block.block(),
         0,
         &mut changes,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
     )?;
     assert_eq!(admitted.tx.messages.len(), 1);
@@ -40,9 +40,9 @@ fn proposal_matches_the_signed_amino_transaction_and_post_state() -> Result<()> 
         &mut BlockContext::new(&block.block().header),
         &admitted,
         &[],
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     assert_eq!(delivery.receipt.code, 0);
@@ -137,9 +137,9 @@ fn deliver_proposal(
             messages,
             gas_wanted: tx.gas_wanted,
         },
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )
 }

@@ -483,6 +483,7 @@ fn recorded_two_hop_stargate_quote_matches_go() -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 #[test]
 fn wasmd_accepts_uppercase_for_canonicalization_only() {
     use cosmwasm_vm::{BackendApi as _, BackendError, GasInfo};

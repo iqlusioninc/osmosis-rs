@@ -133,7 +133,7 @@ enum Command {
         exact_out: bool,
     },
     /// Run a local read-only CosmWasm smart query.
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     Smart {
         /// Osmosis contract address.
         #[arg(long)]
@@ -226,7 +226,7 @@ fn run(cli: Cli) -> Result<()> {
             println!("{result}");
             return Ok(());
         }
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         if let Command::Smart { contract, msg } = &cli.command {
             let response = osmosis_app::wasm::smart_query(&local, &path, contract, msg.as_bytes())?;
             let mut result = result;
@@ -305,7 +305,7 @@ fn run(cli: Cli) -> Result<()> {
                     current.block(),
                     current.previous_validators(),
                     follower.trusted_validators(),
-                    cfg!(feature = "wasm").then_some(database.as_path()),
+                    cfg!(feature = "wasm-runtime").then_some(database.as_path()),
                 );
                 let transition =
                     transition.with_context(|| format!("executing block {}", current.height()))?;
@@ -378,7 +378,7 @@ fn query(state: &impl View, command: Command, mut result: Value) -> Result<()> {
         Command::Follow { .. } | Command::Restore { .. } | Command::Replay { .. } => {
             anyhow::bail!("this command requires a trusted RPC checkpoint")
         }
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         Command::Smart { .. } => anyhow::bail!("smart queries require --state"),
         Command::Stores => {
             let roots = state.roots()?;

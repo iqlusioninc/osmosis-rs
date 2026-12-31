@@ -249,11 +249,11 @@ impl Split {
 
 /// Both the Sumtree v2 swap and its independent pre-swap quote
 /// reported insufficient liquidity for the same net input.
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 #[derive(Debug)]
 pub(super) struct OrderbookLiquidity;
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 impl std::fmt::Display for OrderbookLiquidity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("insufficient orderbook liquidity during exact input swap")
@@ -309,9 +309,9 @@ pub(super) enum MinimumOutput {
     Concentrated,
     Gamm,
     Split,
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     Contract,
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     UncheckedReturn,
 }
 
@@ -341,9 +341,9 @@ impl MinimumOutput {
             // poolmanager price protection errors are ordinary Go errors.
             Self::Gamm => Some(7),
             Self::Concentrated | Self::Split => Some(1),
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             Self::Contract => Some(cosmos_sdk_wasmd::errors::EXECUTE_FAILED),
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             Self::UncheckedReturn => None,
         }
     }
@@ -359,11 +359,11 @@ impl std::error::Error for MinimumOutput {}
 
 // Typed context distinguishes an exactly priced minimum failure from
 // other routes that report the same keeper error without complete gas.
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 #[derive(Debug)]
 pub(super) struct MeteredMinimum(pub i64);
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 impl std::fmt::Display for MeteredMinimum {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "minimum rejected after {} gas", self.0)
@@ -389,21 +389,21 @@ impl Activity {
     }
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(super) struct OutputPath<'a> {
     pub input: &'a str,
     pub hops: Vec<Hop>,
     pub specified: Int,
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(super) struct ContractOutput<'a> {
     pub paths: Vec<OutputPath<'a>>,
     pub maximum: Int,
     pub split: bool,
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 impl ContractOutput<'_> {
     /// A split passes nil for every path's maximum, even if only one
     /// path was specified. The aggregate includes every path's taker fee.
@@ -439,19 +439,19 @@ pub(super) struct Trade {
     address: Vec<u8>,
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(super) struct InputLeg {
     pub hop: Hop,
     pub contract: bool,
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 struct InputPath {
     legs: Vec<InputLeg>,
     specified: Int,
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(super) struct ContractInput {
     input: String,
     paths: Vec<InputPath>,
@@ -459,7 +459,7 @@ pub(super) struct ContractInput {
     split: bool,
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 impl ContractInput {
     /// RouteExactAmountIn uses one for intermediate hops. A split sends
     /// zero to each final hop and checks the signed minimum on the sum,
@@ -496,7 +496,7 @@ impl ContractInput {
 }
 
 #[cfg_attr(
-    not(feature = "wasm"),
+    not(feature = "wasm-runtime"),
     allow(
         dead_code,
         reason = "only contract events and transaction gas need the intermediate values"
@@ -543,7 +543,7 @@ impl Trade {
         })
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     pub(super) fn sender(&self) -> &str {
         &self.trade.sender
     }
@@ -563,7 +563,7 @@ impl Trade {
 
     // Split routes have an aggregate limit. Only a single route can
     // supply the signed maximum directly to the first pool.
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     pub(super) fn contract_output(&self, store: &impl Store) -> Result<Option<ContractOutput<'_>>> {
         if self.kind != Kind::ExactOut {
             return Ok(None);
@@ -598,7 +598,7 @@ impl Trade {
 
     // A mixed route must execute each hop before quoting the next one.
     // Identify the pool types up front without reading mutable reserves.
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     pub(super) fn contract_input(&self, store: &impl Store) -> Result<Option<ContractInput>> {
         if self.kind != Kind::ExactIn {
             return Ok(None);
@@ -634,7 +634,7 @@ impl Trade {
 
     // Native exact input has no contract callback. Observe the same
     // settlement used by unmetered callers, including intermediate writes.
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     pub(super) fn settle_metered_input(
         &self,
         store: &impl OrderedStore,
@@ -1169,7 +1169,7 @@ mod tests {
         assert!(failure.receipt.data.is_empty());
         assert!(failure.changes.iter().next().is_none());
         assert!(failure.touched.swaps.is_empty());
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         assert!(failure.confirm(|_| Ok(Changes::default())).is_err());
 
         let bad_read = concentrated_input_error(anyhow::anyhow!("insufficient balance"));
@@ -1361,7 +1361,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     fn confirm_failed_split(
         url: &str,
         writes: Changes,
@@ -1397,7 +1397,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     #[test]
     fn a_pool_failure_is_not_confirmation_of_a_settled_split() -> Result<()> {
         use super::super::{Delivery, tx::Authenticated};
@@ -1427,7 +1427,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     #[test]
     fn mixed_split_checks_the_total_after_settling_each_path() -> Result<()> {
         let branch = |pool_id, specified| InputPath {
@@ -1492,7 +1492,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     #[test]
     fn split_output_finds_a_contract_at_the_end_of_the_last_path() -> Result<()> {
         struct Routes;

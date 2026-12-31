@@ -27,7 +27,7 @@ pub(crate) struct Coin {
     pub(crate) amount: Vec<u8>,
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 #[derive(Clone, Message)]
 pub(crate) struct DenomAuthorityMetadata {
     // gogoproto treats this string as bytes. Query JSON escapes each invalid byte.

@@ -27,7 +27,7 @@ impl Payer {
                 grant: None,
             });
         }
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         ensure!(
             body.extensions.is_empty(),
             "vesting authenticator unsupported"
@@ -238,7 +238,7 @@ mod tests {
             .err()
             .context("accepted a mixed batch")?;
         assert_eq!(error.to_string(), "unsupported message from vesting signer");
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         {
             body.messages.truncate(1);
             body.extensions.push(Any::default());

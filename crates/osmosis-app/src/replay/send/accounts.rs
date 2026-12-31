@@ -348,9 +348,9 @@ fn direct_and_multi_sends_reject_a_blocked_receiver_before_debit() -> Result<()>
             &state,
             &header,
             &signer,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             0,
         )?;
         assert_eq!(delivery.receipt.code, 4, "{url}");

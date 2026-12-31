@@ -6,9 +6,9 @@ mod basic;
 pub(super) mod grant;
 mod vesting;
 pub(super) use vesting::{track_delegation, track_undelegation};
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(super) mod smart;
-#[cfg(all(test, feature = "wasm"))]
+#[cfg(all(test, feature = "wasm-runtime"))]
 mod smart_tests;
 
 pub(super) use auction::BID;
@@ -57,7 +57,7 @@ struct Body {
     memo: Option<String>,
     #[prost(uint64, optional, tag = "3")]
     timeout: Option<u64>,
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     #[prost(message, repeated, tag = "2047")]
     extensions: Vec<Any>,
 }
@@ -321,7 +321,7 @@ pub(super) struct Admission {
     // An empty vesting lock still requires tracking new delegations.
     pub locked: Option<cosmos_sdk_coins::vesting::Amounts>,
     pub gas: Option<super::meter::Meter>,
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     pub hooks: Option<smart::Hooks>,
 }
 
@@ -330,7 +330,7 @@ pub(super) fn authenticate_at(
     block: &ctypes::Block,
     index: usize,
     changes: &mut Changes,
-    #[cfg(feature = "wasm")] vm: Option<&mut crate::wasm::Runtime<'_>>,
+    #[cfg(feature = "wasm-runtime")] vm: Option<&mut crate::wasm::Runtime<'_>>,
 ) -> Result<Admission> {
     let raw = block.data.txs.get(index).context("missing transaction")?;
     let mut staged = Changes::default();
@@ -340,7 +340,7 @@ pub(super) fn authenticate_at(
         &raw.0,
         u32::try_from(index)?,
         &mut staged,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         vm,
     )?;
     auction::apply(store, block, index, &admission.tx, &mut staged)?;
@@ -363,7 +363,7 @@ pub(super) fn authenticate(
         bytes,
         count.checked_sub(1).context("invalid transaction count")?,
         &mut staged,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
     )?;
     changes.extend(staged);
@@ -454,13 +454,13 @@ fn envelope(bytes: &[u8], height: i64) -> Result<Envelope> {
 
 #[cfg(feature = "localnet")]
 pub(super) fn check_localnet(
-    #[cfg(feature = "wasm")] store: &impl Store,
+    #[cfg(feature = "wasm-runtime")] store: &impl Store,
     bytes: &[u8],
     height: i64,
 ) -> Result<()> {
     let envelope = envelope(bytes, height)?;
     ensure!(envelope.mode == DIRECT, "localnet requires direct signing");
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     ensure!(
         envelope.body.extensions.is_empty(),
         "unsupported localnet extension"
@@ -469,7 +469,7 @@ pub(super) fn check_localnet(
         anyhow::bail!("localnet requires a single message");
     };
     check_localnet_message(
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         store,
         message,
     )?;
@@ -484,7 +484,7 @@ pub(super) fn check_localnet(
 
 #[cfg(feature = "localnet")]
 fn check_localnet_message(
-    #[cfg(feature = "wasm")] store: &impl Store,
+    #[cfg(feature = "wasm-runtime")] store: &impl Store,
     message: &Any,
 ) -> Result<()> {
     use celestia_proto::cosmos::staking::v1beta1::MsgDelegate;
@@ -516,14 +516,14 @@ fn check_localnet_message(
             );
         }
         CREATE | authority::CHANGE | authority::SET | supply::MINT | supply::BURN => {}
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         super::swaps::EXACT_IN => check_localnet_swap(store, &decode(&message.value)?)?,
         url => anyhow::bail!("unsupported localnet message {url}"),
     }
     Ok(())
 }
 
-#[cfg(all(feature = "localnet", feature = "wasm"))]
+#[cfg(all(feature = "localnet", feature = "wasm-runtime"))]
 fn check_localnet_swap(store: &impl Store, swap: &super::swaps::ExactIn) -> Result<()> {
     use std::collections::BTreeSet;
 
@@ -566,7 +566,7 @@ fn admit(
     bytes: &[u8],
     index: u32,
     changes: &mut Changes,
-    #[cfg(feature = "wasm")] mut vm: Option<&mut crate::wasm::Runtime<'_>>,
+    #[cfg(feature = "wasm-runtime")] mut vm: Option<&mut crate::wasm::Runtime<'_>>,
 ) -> Result<Admission> {
     let Envelope {
         raw,
@@ -594,9 +594,9 @@ fn admit(
         grant,
     } = vesting::Payer::load(store, &address, &body, header.time.seconds)?;
     ensure!(account.sequence == sequence, "account sequence mismatch");
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     let selected = smart::select(store, &body, &account)?;
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     let pubkey = if let Some(authority) = &selected {
         ensure!(mode == DIRECT, "smart account requires direct signing");
         ensure!(
@@ -659,7 +659,7 @@ fn admit(
             index.checked_add(1).context("transaction count overflow")?,
         ),
     );
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     let hooks = selected
         .map(|authority| {
             authority.hooks(
@@ -672,7 +672,7 @@ fn admit(
             )
         })
         .transpose()?;
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     if let Some(hooks) = &hooks {
         hooks.authenticate(
             vm.as_deref_mut()
@@ -692,7 +692,7 @@ fn admit(
             &locked,
         )?;
     }
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     if let Some(hooks) = &hooks {
         let tracked = hooks.track(
             vm.as_deref_mut()
@@ -706,17 +706,17 @@ fn admit(
     // An authenticator handles its own gas and post-handler charges.
     // Localnet exact-input routes are prevalidated against the native
     // concentrated keeper, so execution has the meter without a runtime.
-    #[cfg(all(feature = "wasm", feature = "localnet"))]
+    #[cfg(all(feature = "wasm-runtime", feature = "localnet"))]
     let native_local_input = header.chain_id == crate::execution::CHAIN_ID
         && matches!(body.messages.as_slice(), [msg] if msg.type_url == super::swaps::EXACT_IN);
-    #[cfg(all(feature = "wasm", not(feature = "localnet")))]
+    #[cfg(all(feature = "wasm-runtime", not(feature = "localnet")))]
     let native_local_input = false;
     let metered = match payment.as_ref() {
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         _ if hooks.is_some() => None,
         // Authentication without a Wasm runtime cannot execute pool
         // contracts and should not require their route proofs.
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         _ if vm.is_none()
             && !native_local_input
             && matches!(body.messages.as_slice(),[msg] if matches!(msg.type_url.as_str(),super::contracts::EXEC | super::swaps::EXACT_IN | super::swaps::GAMM_EXACT_IN)) =>
@@ -770,7 +770,7 @@ fn admit(
         tx,
         locked,
         gas,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         hooks,
     })
 }
@@ -857,9 +857,9 @@ mod tests {
     fn localnet_rejects_unselected_message_types() {
         use crate::replay::{registration, staking, swaps};
 
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         struct Empty;
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         impl Store for Empty {
             fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
                 Ok(None)
@@ -877,7 +877,7 @@ mod tests {
             };
             assert!(
                 check_localnet_message(
-                    #[cfg(feature = "wasm")]
+                    #[cfg(feature = "wasm-runtime")]
                     &Empty,
                     &message,
                 )
@@ -886,7 +886,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "localnet", feature = "wasm"))]
+    #[cfg(all(feature = "localnet", feature = "wasm-runtime"))]
     #[test]
     fn localnet_swap_requires_distinct_native_concentrated_hops() -> Result<()> {
         use crate::pools::{Route, route_key};
@@ -932,7 +932,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     #[test]
     fn pool_meter_single_authorized_contract() -> Result<()> {
         use crate::replay::{contracts, meter, swaps};
@@ -978,7 +978,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     #[test]
     fn pool_meter_only_starts_on_a_supported_direct_input_route() -> Result<()> {
         use crate::replay::{meter, swaps};
@@ -1051,7 +1051,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     #[test]
     fn direct_transfer_meter_requires_a_supported_fee_route() -> Result<()> {
         use crate::replay::{ibc, meter};

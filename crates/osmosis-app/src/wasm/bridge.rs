@@ -5,10 +5,11 @@
 use std::sync::mpsc::{Sender, channel};
 
 use anyhow::Result;
-use cosmos_sdk_wasmd::{AddressApi, GAS_MULTIPLIER as MULTIPLIER, Verifier};
+use cosmos_sdk_wasmd::GAS_MULTIPLIER as MULTIPLIER;
 use cosmwasm_std::{Binary, ContractResult, Order, Record, SystemResult};
 use cosmwasm_vm::{BackendApi, BackendError, BackendResult, GasInfo, Querier, Storage};
 
+use super::HOST;
 use super::host::Host;
 
 // The SDK settles storage and query costs during each callback. Report
@@ -112,12 +113,6 @@ impl Querier for Bridge {
 
 #[derive(Clone, Copy)]
 pub(super) struct Api;
-
-pub(super) const HOST: AddressApi<'static> = AddressApi {
-    prefix: "osmo",
-    version: crate::MODULES.wasmd.expect("v33 requires wasmd"),
-    verifier: Verifier::Osmosis,
-};
 
 fn host_result<T>((result, gas): cosmos_sdk_wasmd::Call<T>) -> BackendResult<T> {
     (

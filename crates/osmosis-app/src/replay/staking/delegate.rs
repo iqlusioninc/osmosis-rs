@@ -167,7 +167,7 @@ pub(in crate::replay) fn apply(
     delegate(store, height, sender.into(), &msg, changes)
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(in crate::replay) fn authorized(
     store: &impl OrderedStore,
     height: i64,

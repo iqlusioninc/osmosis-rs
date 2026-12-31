@@ -86,9 +86,9 @@ fn deliver(store: &impl OrderedStore, tx: &tx::Authenticated) -> Result<Delivery
         store,
         &header(),
         tx,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )
 }

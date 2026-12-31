@@ -102,7 +102,7 @@ fn signed_amino_factory_create_binds_the_subdenom() -> Result<()> {
         &block,
         0,
         &mut writes,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
     );
     let error = result
@@ -152,7 +152,7 @@ fn check(raw: &str, cases: usize, priced: usize) -> Result<()> {
             &block,
             index,
             &mut writes,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
         );
         let force_rejection = match case.name.split_once('/') {
@@ -232,9 +232,9 @@ fn check(raw: &str, cases: usize, priced: usize) -> Result<()> {
             &mut BlockContext::new(&block.header),
             &signed,
             &[],
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             u32::try_from(index)?,
         )
         .with_context(|| case.name.clone())?;
@@ -328,7 +328,7 @@ fn invalid_vesting_signature_leaves_fees_and_account_untouched() -> Result<()> {
         &block,
         0,
         &mut writes,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
     )
     .err()

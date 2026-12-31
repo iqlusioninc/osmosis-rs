@@ -826,10 +826,10 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "wasm"))]
+#[cfg(all(test, feature = "wasm-runtime"))]
 mod axelar_tests;
 
-#[cfg(all(test, feature = "wasm"))]
+#[cfg(all(test, feature = "wasm-runtime"))]
 mod callback_tests;
 
 #[cfg(test)]

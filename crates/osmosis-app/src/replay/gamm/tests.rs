@@ -78,9 +78,9 @@ fn check_pool_change(
         &ante.overlay(&parent),
         header,
         &tx,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     assert!(delivery.touched.swaps.is_empty());

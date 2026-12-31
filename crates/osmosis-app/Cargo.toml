@@ -13,7 +13,9 @@ workspace = true
 
 [features]
 localnet = ["dep:iavl", "dep:kvdb", "dep:multistore"]
-wasm = ["dep:cosmos-sdk-capability", "dep:cosmos-sdk-proofs", "dep:cosmos-sdk-wasmd", "dep:cosmwasm-std", "dep:cosmwasm-vm", "dep:wasmer"]
+wasm-runtime = ["dep:cosmos-sdk-capability", "dep:cosmos-sdk-proofs", "dep:cosmos-sdk-wasmd", "dep:cosmwasm-std"]
+wasm = ["wasm-runtime", "dep:cosmwasm-vm", "dep:wasmer"]
+safe-wasm = ["wasm-runtime", "dep:safe-cosmwasm"]
 
 [dependencies]
 cosmos-sdk-ibc = { workspace = true, features = ["sdk-math"] }
@@ -30,6 +32,7 @@ cosmos-sdk-slashing = { workspace = true, features = ["params"] }
 cosmos-sdk-store.workspace = true
 cosmwasm-std = { workspace = true, optional = true }
 cosmwasm-vm = { workspace = true, optional = true }
+safe-cosmwasm = { git = "https://github.com/iqlusioninc/safe_cosmwasm.git", rev = "e203d98c4615fd34c7baf464c793ba59fd6f7f7b", optional = true }
 wasmer = { workspace = true, optional = true }
 anyhow.workspace = true
 base64.workspace = true

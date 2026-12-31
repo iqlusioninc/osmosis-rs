@@ -156,9 +156,9 @@ fn replay(
         &ante.overlay(&parent),
         header,
         &tx,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     let mut transition = Transition {

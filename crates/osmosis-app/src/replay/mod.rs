@@ -3,13 +3,13 @@
 //! A computed write set is a candidate. Only the next signed app hash can
 //! authenticate it as complete. This is not an ABCI proposal validator.
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 mod alloy;
 mod authz;
 #[cfg(test)]
 mod bank_batch;
 mod begin;
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 mod contracts;
 #[cfg(test)]
 mod deposit_tests;
@@ -42,9 +42,9 @@ mod send;
 pub(crate) mod staking;
 mod swaps;
 mod twap;
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(crate) use rewards::withdraw::delegation_rewards;
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(crate) use twap::arithmetic_to_now;
 mod tx;
 #[cfg(test)]
@@ -134,7 +134,7 @@ pub fn execute(
 
 /// Replay a block with code read from the verified state directory.
 /// Unrecognized calls and unsupported submessages fail the whole candidate.
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub fn execute_with_contracts(
     store: &impl OrderedStore,
     block: &Block,
@@ -218,7 +218,7 @@ fn execute_inner(
     dir: Option<&std::path::Path>,
     scope: Scope,
 ) -> Result<Transition> {
-    #[cfg(not(feature = "wasm"))]
+    #[cfg(not(feature = "wasm-runtime"))]
     ensure!(dir.is_none(), "contract execution requires wasm support");
     let has_last_commit = scope.has_last_commit(block)?;
     check_block_txs(&block.data.txs)?;
@@ -263,7 +263,7 @@ fn execute_inner(
         ibc::begin_localhost(&changes.overlay(store), &block.header, &mut writes)?;
         changes.extend(writes);
     }
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     let mut vm = dir
         .map(|path| crate::wasm::Runtime::new(path, &block.header))
         .transpose()?;
@@ -276,7 +276,7 @@ fn execute_inner(
             block,
             index,
             &mut ante,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             vm.as_mut(),
         )?;
         changes.extend(ante);
@@ -285,12 +285,12 @@ fn execute_inner(
             &mut context,
             &admission,
             &epoch.swaps,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             vm.as_mut(),
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             u32::try_from(index)?,
         )?;
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         let delivered = if let Some(hooks) = admission.hooks {
             delivered.confirm(|messages| {
                 hooks.confirm(
@@ -342,7 +342,7 @@ fn execute_inner(
                 .first_in_range(fee_shares::STORE, &[0x0c], &[0x0d], false)?
                 .is_some());
     if update_alloys {
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         {
             let vm = vm
                 .as_mut()
@@ -350,7 +350,7 @@ fn execute_inner(
             let updates = alloy::update(&changes.overlay(store), vm)?;
             changes.extend(updates);
         }
-        #[cfg(not(feature = "wasm"))]
+        #[cfg(not(feature = "wasm-runtime"))]
         anyhow::bail!("alloy pool updates require local Wasm");
     }
     Ok(Transition { changes, receipts })
@@ -362,7 +362,7 @@ fn execute_inner(
 struct Delivery {
     // A failed handler may have partial writes visible to the post
     // handler. Only confirm when we know the exact message cache.
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     failed_cache: Option<Changes>,
     changes: Changes,
     touched: swaps::Activity,
@@ -370,7 +370,7 @@ struct Delivery {
 }
 
 impl Delivery {
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     fn confirm(mut self, run: impl FnOnce(&Changes) -> Result<Changes>) -> Result<Self> {
         if self.receipt.code == 0 {
             self.changes.extend(run(&self.changes)?);
@@ -391,7 +391,7 @@ impl Delivery {
         writes: Changes,
         error: anyhow::Error,
     ) -> Result<Self> {
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         if matches!(tx.messages.as_slice(), [msg] if matches!(msg.type_url.as_str(), swaps::EXACT_IN | swaps::GAMM_EXACT_IN))
             && let Some(exhausted) = error.downcast_ref::<meter::pool::PoolOutOfGas>()
         {
@@ -416,7 +416,7 @@ impl Delivery {
         {
             return Ok(Self::failed(tx, 1));
         }
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         if let [message] = tx.messages.as_slice()
             && matches!(
                 message.type_url.as_str(),
@@ -441,7 +441,7 @@ impl Delivery {
         // Poolmanager checks a split limit only after all paths have
         // settled. The post handler sees those writes even on failure.
         // Earlier per-pool and per-path checks cannot use this cache.
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         if let [message] = tx.messages.as_slice() {
             let settled = match message.type_url.as_str() {
                 swaps::SPLIT_IN => error.downcast_ref() == Some(&swaps::MinimumOutput::Split),
@@ -461,7 +461,7 @@ impl Delivery {
                 swaps::EXACT_IN | swaps::GAMM_EXACT_IN
             )
         {
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             if let Some(&swaps::MeteredMinimum(gas)) = error.downcast_ref() {
                 let mut failed = Self::failed_swap(tx, error)?;
                 failed.receipt.gas_used = Some(gas);
@@ -486,7 +486,7 @@ impl Delivery {
                 return Self::failed_swap(tx, error);
             };
             return Ok(Self {
-                #[cfg(feature = "wasm")]
+                #[cfg(feature = "wasm-runtime")]
                 failed_cache: Some(writes),
                 ..Self::failed(tx, code)
             });
@@ -494,7 +494,7 @@ impl Delivery {
         Self::failed_swap(tx, error)
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     fn failed_execution(tx: &tx::Authenticated, error: anyhow::Error) -> Result<Self> {
         if let [message] = tx.messages.as_slice()
             && message.type_url == tx::amino::EXECUTE
@@ -530,7 +530,7 @@ impl Delivery {
     }
 
     fn failed_swap(tx: &tx::Authenticated, error: anyhow::Error) -> Result<Self> {
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         if error.is::<swaps::OrderbookLiquidity>() {
             return Ok(Self::failed(tx, cosmos_sdk_wasmd::errors::EXECUTE_FAILED));
         }
@@ -550,7 +550,7 @@ impl Delivery {
 
     fn failed(tx: &tx::Authenticated, code: u32) -> Self {
         Self {
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             failed_cache: None,
             changes: Changes::default(),
             touched: swaps::Activity::default(),
@@ -585,8 +585,8 @@ fn run_admitted(
     context: &mut BlockContext<'_>,
     admitted: &tx::Admission,
     epoch: &[protocol::Swap],
-    #[cfg(feature = "wasm")] vm: Option<&mut crate::wasm::Runtime<'_>>,
-    #[cfg(feature = "wasm")] index: u32,
+    #[cfg(feature = "wasm-runtime")] vm: Option<&mut crate::wasm::Runtime<'_>>,
+    #[cfg(feature = "wasm-runtime")] index: u32,
 ) -> Result<Delivery> {
     let mut gas = admitted.gas.clone();
     let delivery = run_messages_after_epoch(
@@ -598,14 +598,14 @@ fn run_admitted(
             gas: gas.as_mut(),
             locked: admitted.locked.as_deref(),
         },
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         vm,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         index,
     )?;
     // These keepers carry the meter across contract calls. They record
     // the total only on fully metered paths, including a proven overrun.
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     if matches!(admitted.tx.messages.as_slice(), [msg] if matches!(msg.type_url.as_str(), ibc::TRANSFER | swaps::EXACT_IN | swaps::GAMM_EXACT_IN | contracts::EXEC))
     {
         return Ok(delivery);
@@ -621,8 +621,8 @@ fn run_messages(
     store: &impl OrderedStore,
     header: &ctypes::Header,
     tx: &tx::Authenticated,
-    #[cfg(feature = "wasm")] vm: Option<&mut crate::wasm::Runtime<'_>>,
-    #[cfg(feature = "wasm")] index: u32,
+    #[cfg(feature = "wasm-runtime")] vm: Option<&mut crate::wasm::Runtime<'_>>,
+    #[cfg(feature = "wasm-runtime")] index: u32,
 ) -> Result<Delivery> {
     run_messages_after_epoch(
         store,
@@ -630,9 +630,9 @@ fn run_messages(
         tx,
         &[],
         TxContext::default(),
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         vm,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         index,
     )
 }
@@ -650,17 +650,17 @@ fn run_messages_after_epoch(
     tx: &tx::Authenticated,
     epoch: &[protocol::Swap],
     TxContext { mut gas, locked }: TxContext<'_>,
-    #[cfg(feature = "wasm")] mut vm: Option<&mut crate::wasm::Runtime<'_>>,
-    #[cfg(feature = "wasm")] index: u32,
+    #[cfg(feature = "wasm-runtime")] mut vm: Option<&mut crate::wasm::Runtime<'_>>,
+    #[cfg(feature = "wasm-runtime")] index: u32,
 ) -> Result<Delivery> {
     let header = context.header;
     let mut locks = locked.map(std::borrow::Cow::Borrowed);
     let mut changes = Changes::default();
     let mut touched = swaps::Activity::default();
     let mut responses = Vec::with_capacity(tx.messages.len());
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     let mut gas_used = None;
-    #[cfg(not(feature = "wasm"))]
+    #[cfg(not(feature = "wasm-runtime"))]
     let gas_used = None;
     for message in &tx.messages {
         let mut writes = Changes::default();
@@ -925,7 +925,7 @@ fn run_messages_after_epoch(
                         }
                     }
                 }
-                #[cfg(feature = "wasm")]
+                #[cfg(feature = "wasm-runtime")]
                 tx::smart::register::ADD | tx::smart::register::REMOVE => {
                     writes = tx::smart::register::apply(
                         &parent,
@@ -938,7 +938,7 @@ fn run_messages_after_epoch(
                     // Both responses encode success as bool field 1.
                     true.encode_to_vec()
                 }
-                #[cfg(feature = "wasm")]
+                #[cfg(feature = "wasm-runtime")]
                 tx::amino::EXECUTE
                 | ibc::TRANSFER
                 | ibc::relay::RECV
@@ -1058,7 +1058,7 @@ fn run_messages_after_epoch(
                 | swaps::SPLIT_OUT => {
                     let trade =
                         swaps::Trade::decode(&tx.sender, &message.type_url, &message.value)?;
-                    #[cfg(feature = "wasm")]
+                    #[cfg(feature = "wasm-runtime")]
                     let outcome = if matches!(
                         message.type_url.as_str(),
                         swaps::EXACT_OUT | swaps::GAMM_EXACT_OUT | swaps::SPLIT_OUT
@@ -1126,7 +1126,7 @@ fn run_messages_after_epoch(
                     } else {
                         trade.settle(&parent, &mut writes, header.time, &mut touched)
                     };
-                    #[cfg(not(feature = "wasm"))]
+                    #[cfg(not(feature = "wasm-runtime"))]
                     let outcome = trade.settle(&parent, &mut writes, header.time, &mut touched);
                     match outcome {
                         Ok(data) => data,
@@ -1155,7 +1155,7 @@ fn run_messages_after_epoch(
     }
     // Each response keeps the message's type URL prefix and wire order.
     Ok(Delivery {
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         failed_cache: None,
         changes,
         touched,
@@ -1234,7 +1234,7 @@ mod tests {
             block.block(),
             0,
             &mut ante,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
         )?;
         let deliver = |proofs: &Recording, writes: &Changes| {
@@ -1243,9 +1243,9 @@ mod tests {
                 &mut BlockContext::new(header),
                 &admitted,
                 &[],
-                #[cfg(feature = "wasm")]
+                #[cfg(feature = "wasm-runtime")]
                 None,
-                #[cfg(feature = "wasm")]
+                #[cfg(feature = "wasm-runtime")]
                 0,
             )
         };
@@ -1422,7 +1422,7 @@ mod tests {
             assert!(reverted.receipt.data.is_empty());
             assert!(reverted.changes.iter().next().is_none());
             assert!(reverted.touched.swaps.is_empty());
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             assert!(reverted.confirm(|_| Ok(Changes::default())).is_err());
             let failure = debit()?;
             let mut multiple = tx;
@@ -1474,7 +1474,7 @@ mod tests {
             assert!(failed.receipt.data.is_empty());
             assert_eq!(failed.changes.iter().count(), 0);
             assert!(failed.touched.swaps.is_empty());
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             {
                 let mut called = false;
                 let final_tx = failed.confirm(|messages| {
@@ -1515,7 +1515,7 @@ mod tests {
         earlier.set("bank", vec![7], vec![1]);
         let failure = attempt(None).err().context("expected a failed debit")?;
         assert!(Delivery::failed_direct_swap(&tx, earlier, failure).is_err());
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         assert!(
             Delivery::failed(&tx, 5)
                 .confirm(|_| Ok(Changes::default()))
@@ -1533,7 +1533,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     #[test]
     fn reverted_voucher_keeps_the_settled_gas_charge() -> Result<()> {
         use crate::wasm::TransferOutOfGas;
@@ -1561,7 +1561,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     #[test]
     fn rejected_execution_is_distinct_from_a_local_wasm_failure() -> Result<()> {
         use crate::wasm::ContractRejection;
@@ -1613,7 +1613,7 @@ mod tests {
             (MinimumOutput::Concentrated, 1),
             (MinimumOutput::Gamm, 7),
             (MinimumOutput::Split, 1),
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             (MinimumOutput::Contract, 5),
         ] {
             let reverted = Delivery::failed_swap(&tx, error.into())?;
@@ -1623,7 +1623,7 @@ mod tests {
             assert_eq!(reverted.changes.iter().count(), 0);
         }
         assert!(Delivery::failed_swap(&tx, anyhow::anyhow!("minimum output not met")).is_err());
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         assert!(Delivery::failed_swap(&tx, MinimumOutput::UncheckedReturn.into()).is_err());
         tx.messages.push(tx.messages[0].clone());
         let reverted = Delivery::failed_swap(&tx, MinimumOutput::Concentrated.into())?;

@@ -163,7 +163,7 @@ impl RouteFees {
         Ok(agreements)
     }
 
-    #[cfg(any(feature = "wasm", test))]
+    #[cfg(any(feature = "wasm-runtime", test))]
     pub(super) fn accrue(
         self,
         store: &impl OrderedStore,

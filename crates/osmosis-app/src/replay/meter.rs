@@ -2,10 +2,10 @@
 //! A state proof can supply several keeper reads. Each still costs gas.
 
 mod delegation;
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 mod outgoing;
 mod payment;
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(super) mod pool;
 pub(super) mod registration;
 mod unjail;
@@ -72,14 +72,14 @@ pub(super) fn covers(
         UNJAIL | edit::EDIT | create::CREATE => {
             return Ok(had_key && fee.pool.is_none());
         }
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         super::ibc::TRANSFER => super::ibc::decode_transfer(&msg.value)?.token.is_some(),
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         // Both v33 message servers call the same pool manager router.
         super::swaps::EXACT_IN | super::swaps::GAMM_EXACT_IN => {
             pool::supported(store, &decode(&msg.value)?)?
         }
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         super::contracts::EXEC => {
             let exec: celestia_proto::cosmos::authz::v1beta1::MsgExec = decode(&msg.value)?;
             matches!(exec.msgs.as_slice(), [child] if child.type_url == tx::amino::EXECUTE)
@@ -122,7 +122,7 @@ impl Meter {
         self.0.consumed()
     }
 
-    #[cfg(all(test, feature = "wasm"))]
+    #[cfg(all(test, feature = "wasm-runtime"))]
     pub(in crate::replay) fn test_charge(&mut self, units: u64) -> Result<()> {
         self.0
             .consume(units, "test parent gas")
@@ -351,7 +351,7 @@ impl Meter {
 
     // After the transfer, both IBC and the token factory check the
     // burner module twice, debit it, then reduce the total supply.
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     pub(super) fn module_burn(
         &mut self,
         credited: &impl Store,

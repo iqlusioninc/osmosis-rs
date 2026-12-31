@@ -314,9 +314,9 @@ fn proposal_cancellation_preserves_rounding_and_discards_failed_payments() -> Re
             &base.overlay(&Empty),
             &header,
             &auth,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             0,
         )
     };

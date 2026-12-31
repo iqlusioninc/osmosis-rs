@@ -53,7 +53,7 @@ pub(in crate::replay) fn validate(message: &Any) -> Result<()> {
 }
 
 impl Create {
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     pub(in crate::replay) fn new(sender: &str, subdenom: String) -> Self {
         Self {
             sender: sender.to_owned(),
@@ -144,7 +144,7 @@ fn fee_coins(raw: &[u8]) -> Result<Option<Vec<Coin>>> {
     }))
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(in crate::replay) fn creation_fee(store: &impl Store) -> Result<Option<Vec<Coin>>> {
     fee_coins(&read(store, "params", CREATION_FEE)?)
 }

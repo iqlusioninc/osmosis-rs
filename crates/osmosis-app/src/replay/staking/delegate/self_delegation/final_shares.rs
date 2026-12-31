@@ -96,9 +96,9 @@ fn deliver(store: &impl OrderedStore, tx: &tx::Authenticated) -> Result<crate::r
         store,
         &header(),
         tx,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )
 }

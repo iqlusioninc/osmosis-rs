@@ -54,7 +54,7 @@ pub(crate) struct Charge {
     pub liquidity: LegacyDec,
     pub spread: LegacyDec,
     pub crossed: Option<i64>,
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     pub tick_bytes: usize,
 }
 
@@ -213,7 +213,7 @@ impl Swap {
                 liquidity: decimal(&self.liquidity)?,
                 spread: decimal(&step.spread)?,
                 crossed: (step.price == boundary).then_some(next.index),
-                #[cfg(feature = "wasm")]
+                #[cfg(feature = "wasm-runtime")]
                 tick_bytes: next.value_bytes,
             });
             self.spread += step.spread;

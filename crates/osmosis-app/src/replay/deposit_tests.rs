@@ -24,7 +24,7 @@ fn deposit_activates_proposal_and_moves_the_deadline() -> Result<()> {
         block.block(),
         0,
         &mut ante,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
     )?;
     assert_eq!(admitted.tx.messages.len(), 1);
@@ -37,9 +37,9 @@ fn deposit_activates_proposal_and_moves_the_deadline() -> Result<()> {
         &mut BlockContext::new(&block.block().header),
         &admitted,
         &[],
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     assert_eq!(delivery.receipt.code, 0);
@@ -119,9 +119,9 @@ fn deposits_see_prior_payments_and_roll_back_on_a_later_rejection() -> Result<()
                 messages,
                 gas_wanted: signer.gas_wanted,
             },
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             0,
         )
     };

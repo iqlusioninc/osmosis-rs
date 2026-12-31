@@ -46,9 +46,9 @@ fn signed_bank_batch_debits_each_denom_in_order() -> Result<()> {
         &state,
         &block.header,
         &signed,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     let transition = Transition {
@@ -99,7 +99,7 @@ fn failed_send_keeps_the_alternative_fee_and_sequence() -> Result<()> {
         block,
         0,
         &mut ante,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
     )?;
     let pending = ante.overlay(&before);
@@ -109,9 +109,9 @@ fn failed_send_keeps_the_alternative_fee_and_sequence() -> Result<()> {
         &mut crate::replay::BlockContext::new(&block.header),
         &admitted,
         &[],
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     assert_eq!(delivery.receipt.gas_used, Some(98_224));
@@ -141,9 +141,9 @@ fn failed_send_keeps_the_alternative_fee_and_sequence() -> Result<()> {
             &broken.overlay(&state),
             &block.header,
             &admitted.tx,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             0,
         )
         .is_err()
@@ -159,9 +159,9 @@ fn failed_send_keeps_the_alternative_fee_and_sequence() -> Result<()> {
             &state,
             &block.header,
             tx,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             0,
         )
     };

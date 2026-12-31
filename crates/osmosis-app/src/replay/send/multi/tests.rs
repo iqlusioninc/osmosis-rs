@@ -40,9 +40,9 @@ fn signed_multi_send_pays_seven_existing_accounts() -> Result<()> {
         &state,
         header,
         &tx,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     let transition = Transition {

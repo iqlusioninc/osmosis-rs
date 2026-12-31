@@ -30,9 +30,9 @@ fn check(fixture: &str, height: i64, anchor: &str, index: usize, balances: usize
         &ante.overlay(&parent),
         header,
         &tx,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         u32::try_from(index)?,
     )?;
     let transition = Transition {

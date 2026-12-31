@@ -47,7 +47,7 @@ fn rounded_gamm_hop_charges_fee_before_reverting() -> Result<()> {
     assert!(failed.receipt.data.is_empty());
     assert_eq!(failed.changes.iter().count(), 0);
     assert!(failed.touched.swaps.is_empty());
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     {
         let confirmed = failed.confirm(|cache| {
             assert_eq!(cache.get(&Empty, "gamm", &[3])?, Some(vec![4]));

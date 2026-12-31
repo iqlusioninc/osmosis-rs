@@ -125,7 +125,7 @@ pub fn supply(store: &(impl Store + ?Sized), denom: &str) -> Result<Int> {
 
 /// Stargate follows the release's bank query. Mint, burn and native
 /// Wasm still read the raw supply directly.
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(crate) fn supply_of(
     denom: &str,
     mut read: impl FnMut(&[u8]) -> Result<Option<Vec<u8>>>,
@@ -434,7 +434,7 @@ mod tests {
         burn(&Empty, &mut changes, &owner, "ucoin", &amount(b"3")?)?;
         let view = changes.overlay(&Empty);
         assert_eq!(supply(&view, "ucoin")?, amount(b"4")?);
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         assert_eq!(
             supply_of("ucoin", |key| view.get("bank", key))?,
             amount(b"2")?

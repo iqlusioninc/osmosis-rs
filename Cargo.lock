@@ -1460,6 +1460,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "cw-admission"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/safe_cosmwasm.git?rev=e203d98c4615fd34c7baf464c793ba59fd6f7f7b#e203d98c4615fd34c7baf464c793ba59fd6f7f7b"
+dependencies = [
+ "sha2 0.10.9",
+ "wasm-encoder 0.264.0",
+ "wasmparser 0.263.0",
+]
+
+[[package]]
+name = "cw-launcher"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/safe_cosmwasm.git?rev=e203d98c4615fd34c7baf464c793ba59fd6f7f7b#e203d98c4615fd34c7baf464c793ba59fd6f7f7b"
+dependencies = [
+ "cw-admission",
+ "nix",
+ "sha2 0.10.9",
+ "wasmparser 0.263.0",
+]
+
+[[package]]
 name = "darling"
 version = "0.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2789,6 +2810,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
+]
+
+[[package]]
 name = "mempool"
 version = "0.0.1"
 source = "git+https://github.com/celestiaorg/celestia-rs?rev=72a72f81466eddf1e15832c422040ae2e82bb297#72a72f81466eddf1e15832c422040ae2e82bb297"
@@ -2931,6 +2961,7 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+ "memoffset",
 ]
 
 [[package]]
@@ -3112,6 +3143,7 @@ dependencies = [
  "prost 0.13.5",
  "prost-types",
  "ripemd",
+ "safe-cosmwasm",
  "secp256k1",
  "serde",
  "serde_json",
@@ -4085,6 +4117,15 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
+name = "safe-cosmwasm"
+version = "0.1.0"
+source = "git+https://github.com/iqlusioninc/safe_cosmwasm.git?rev=e203d98c4615fd34c7baf464c793ba59fd6f7f7b#e203d98c4615fd34c7baf464c793ba59fd6f7f7b"
+dependencies = [
+ "cw-admission",
+ "cw-launcher",
+]
 
 [[package]]
 name = "schemars"
@@ -5220,6 +5261,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f5fa0a054ae153606df820eb0a84213e28cda41bbe04ba2628e71b6ba100fcb"
 dependencies = [
  "bitflags",
+ "indexmap",
 ]
 
 [[package]]

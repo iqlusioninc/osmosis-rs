@@ -3,9 +3,11 @@
 
 mod bank_query;
 mod custom_query;
+#[cfg(any(test, all(feature = "wasm", not(feature = "safe-wasm"))))]
 mod scan;
 mod staking;
 
+#[cfg(any(test, all(feature = "wasm", not(feature = "safe-wasm"))))]
 use scan::Cursor;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -57,6 +59,7 @@ pub(super) struct Host<'a> {
     pub(super) shared_bytes: Option<std::rc::Rc<std::cell::Cell<usize>>>,
     base: &'a dyn OrderedStore,
     prefix: Vec<u8>,
+    #[cfg(any(test, all(feature = "wasm", not(feature = "safe-wasm"))))]
     cursors: Vec<Cursor>,
     remaining_calls: usize,
     remaining_bytes: usize,
@@ -76,6 +79,7 @@ impl<'a> Host<'a> {
             smart: None,
             shared_bytes: None,
             prefix: wasmd::storage_prefix(contract),
+            #[cfg(any(test, all(feature = "wasm", not(feature = "safe-wasm"))))]
             cursors: Vec::new(),
             remaining_calls: MAX_OPERATIONS,
             remaining_bytes: MAX_HOST_BYTES,
@@ -116,6 +120,27 @@ impl<'a> Host<'a> {
         [self.prefix.as_slice(), key].concat()
     }
 
+    #[cfg(feature = "safe-wasm")]
+    pub(super) fn raw_get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        self.base.get(wasmd::STORE, &self.key(key))
+    }
+
+    #[cfg(feature = "safe-wasm")]
+    pub(super) fn raw_first_in_range(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+    ) -> Result<Option<osmosis_state::Leaf>> {
+        self.base.first_in_range(wasmd::STORE, start, end, reverse)
+    }
+
+    #[cfg(feature = "safe-wasm")]
+    pub(super) fn replace_changes(&mut self, changes: Changes) -> Changes {
+        std::mem::replace(&mut self.changes, changes)
+    }
+
+    #[cfg_attr(feature = "safe-wasm", allow(dead_code))]
     pub(super) fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
         let full = self.key(key);
         let lookup = || self.changes.get(self.base, wasmd::STORE, &full);
@@ -128,6 +153,7 @@ impl<'a> Host<'a> {
         Ok(value)
     }
 
+    #[cfg_attr(feature = "safe-wasm", allow(dead_code))]
     pub(super) fn set(&mut self, key: &[u8], value: Option<Vec<u8>>) -> Result<()> {
         ensure!(self.writable, "write during a read-only contract query");
         ensure!(!key.is_empty(), "empty contract key");

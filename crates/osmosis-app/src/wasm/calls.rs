@@ -1,29 +1,44 @@
 //! Per-block Wasm instances. Only compiled code is shared. Each call
 //! borrows a fresh overlay and returns the writes it produced.
 
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use std::rc::Rc;
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use cosmos_sdk_wasmd::{ModuleCache, runtime};
+use anyhow::{Context as _, Result, bail, ensure};
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
+use anyhow::anyhow;
+use cosmos_sdk_wasmd::runtime;
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
+use cosmos_sdk_wasmd::ModuleCache;
+use cosmwasm_std::{ContractResult, Response};
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use cosmwasm_std::{
-    Addr, Binary, BlockInfo, ContractInfo, ContractResult, Env, MessageInfo, Response, Timestamp,
-    TransactionInfo,
+    Addr, Binary, BlockInfo, ContractInfo, Env, MessageInfo, Timestamp, TransactionInfo,
 };
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use cosmwasm_vm::call_query;
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use cosmwasm_vm::internals::compile_module;
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use ctypes::Header;
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use osmosis_state::{Changes, OrderedStore};
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use wasmer::{Engine, Module};
 
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 use super::{ContractInstance, Host, MAX_QUERY_BYTES, address, checksum, run};
 use cosmos_sdk_gas::TransactionGas;
 
 // Each nested query suspends a VM and its worker until the answer
 // arrives. Limit live instances independently of the cumulative budget.
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 const MAX_QUERY_DEPTH: usize = 4;
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 const MAX_RESIDENT_CODES: usize = 8;
 const MAX_COMPILATIONS: usize = 32;
 const MAX_COMPILE_BYTES: usize = 64 << 20;
@@ -33,6 +48,7 @@ const MAX_END_BLOCK_CALLS: usize = 32;
 // Preserve the previous worst case of 32 full VM executions per block.
 // This is a local replay bound, separate from SDK transaction gas.
 const BLOCK_GAS: u64 = 32 * super::VM_GAS;
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 const MAX_HOST_BYTES: usize = 64 << 20;
 
 /// A completed call that returned an explicit contract error. Host
@@ -85,7 +101,7 @@ impl ContractRejection {
     }
 }
 
-struct CallBudget {
+pub(super) struct CallBudget {
     remaining: usize,
     compilations: usize,
     code_bytes: usize,
@@ -95,7 +111,7 @@ struct CallBudget {
 }
 
 impl CallBudget {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             remaining: MAX_BLOCK_CALLS,
             compilations: MAX_COMPILATIONS,
@@ -107,7 +123,7 @@ impl CallBudget {
 
     // Reloads after eviction count too. Bound the read by the remaining
     // byte budget before allocating the input buffer.
-    fn compile(&mut self, dir: &Path, digest: [u8; 32]) -> Result<(Module, Engine)> {
+    pub(super) fn read_code(&mut self, dir: &Path, digest: [u8; 32]) -> Result<Vec<u8>> {
         self.compilations = self
             .compilations
             .checked_sub(1)
@@ -118,6 +134,12 @@ impl CallBudget {
             .code_bytes
             .checked_sub(code.len())
             .context("block exceeds VM bytecode limit")?;
+        Ok(code)
+    }
+
+    #[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
+    fn compile(&mut self, dir: &Path, digest: [u8; 32]) -> Result<(Module, Engine)> {
+        let code = self.read_code(dir, digest)?;
         compile_module(&code, Some(super::MEMORY_LIMIT))
             .map_err(|err| anyhow!("compiling Wasm code: {err}"))
     }
@@ -126,7 +148,7 @@ impl CallBudget {
     // them a second reservation from the same block budget. The sum
     // bounds execution up front, including nested calls. A completed
     // instance must still fit the original internal gas limit.
-    fn reserve_call(&mut self, index: Option<u32>, metered: bool) -> Result<u64> {
+    pub(super) fn reserve_call(&mut self, index: Option<u32>, metered: bool) -> Result<u64> {
         let base = self.reserve(index)?;
         let extra = if metered {
             self.gas.min(super::VM_GAS)
@@ -137,7 +159,7 @@ impl CallBudget {
         Ok(base + extra)
     }
 
-    fn finish_call(&mut self, reserved: u64, unused: u64, internal: u64) -> Result<()> {
+    pub(super) fn finish_call(&mut self, reserved: u64, unused: u64, internal: u64) -> Result<()> {
         ensure!(
             internal <= super::VM_GAS,
             "call exceeds local VM instruction budget"
@@ -171,6 +193,7 @@ impl CallBudget {
     }
 }
 
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 pub(crate) struct Runtime<'a> {
     dir: &'a Path,
     block: BlockInfo,
@@ -194,13 +217,13 @@ impl SudoGas {
         }
     }
 
-    fn total(&self) -> Option<u64> {
+    pub(super) fn total(&self) -> Option<u64> {
         self.complete.then(|| self.meter.consumed())
     }
 
     // wasmd charges raw attributes before normalizing them or adding
     // the contract address. These charges also apply without reply events.
-    fn charge_events<T>(&mut self, response: &Response<T>) -> Result<()> {
+    pub(super) fn charge_events<T>(&mut self, response: &Response<T>) -> Result<()> {
         fn fields(attrs: &[cosmwasm_std::Attribute]) -> impl Iterator<Item = (&str, &str)> {
             attrs.iter().map(|a| (a.key.as_str(), a.value.as_str()))
         }
@@ -222,6 +245,7 @@ impl SudoGas {
     }
 }
 
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 enum Access<'a> {
     Query(usize, Option<&'a mut SudoGas>),
     Write(Option<&'a mut SudoGas>),
@@ -229,7 +253,7 @@ enum Access<'a> {
 
 // The keeper charges VM instructions and deserialization after host
 // calls. External gas is already charged by the storage and query adapters.
-fn settle(
+pub(super) fn settle(
     meter: &mut TransactionGas,
     vm_limit: u64,
     internal: u64,
@@ -251,6 +275,7 @@ fn settle(
     Ok(())
 }
 
+#[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
 impl<'a> Runtime<'a> {
     pub(crate) fn new(dir: &'a Path, header: &Header) -> Result<Self> {
         Ok(Self::at_block(
@@ -309,7 +334,7 @@ impl<'a> Runtime<'a> {
             .as_ref()
             .map(|gas| {
                 runtime::budget(
-                    super::bridge::HOST.version,
+                    super::HOST.version,
                     gas.meter.limit(),
                     gas.meter.consumed(),
                 )
@@ -645,6 +670,7 @@ mod tests {
     use super::*;
     use crate::wasm::VM_GAS;
 
+    #[cfg(all(feature = "wasm", not(feature = "safe-wasm")))]
     #[test]
     fn reloading_a_module_must_fit_the_remaining_byte_budget() -> Result<()> {
         use sha2::{Digest as _, Sha256};

@@ -69,7 +69,7 @@ fn validate_metadata(record: &Metadata) -> Result<&str> {
     Ok(&record.base)
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 impl Set {
     pub(in crate::replay) fn metadata_text(&self) -> String {
         let (record, units) = bank_record(&self.metadata);
@@ -90,7 +90,7 @@ pub(in crate::replay) enum Update {
 }
 
 impl Update {
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     pub(in crate::replay) fn change(sender: &str, denom: String, new_admin: String) -> Self {
         Self::Change(Change {
             sender: sender.to_owned(),

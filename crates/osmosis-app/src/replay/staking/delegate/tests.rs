@@ -98,9 +98,9 @@ fn settles_old_shares_and_updates_the_next_validator_set() -> Result<()> {
         &ante.overlay(&parent),
         header,
         &tx,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         2,
     )?;
     let mut transition = Transition {
@@ -236,9 +236,9 @@ fn check_redelegation_case(
             &changes.overlay(base),
             header,
             &tx,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             0,
         )
     };
@@ -512,9 +512,9 @@ fn undelegating_the_last_share_moves_the_payout_into_the_queue() -> Result<()> {
         &changes.overlay(&parent),
         header,
         &tx,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     changes.extend(delivery.changes);
@@ -753,9 +753,9 @@ fn cancel_unbonding_rebonds_only_the_remaining_balance() -> Result<()> {
             &prior.overlay(&parent),
             header,
             tx,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             0,
         )
     };

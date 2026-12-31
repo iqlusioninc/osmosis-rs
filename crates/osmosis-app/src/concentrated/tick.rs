@@ -16,7 +16,7 @@ struct TickInfo {
 
 pub(super) struct Tick {
     pub index: i64,
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "wasm-runtime")]
     pub value_bytes: usize,
     net: BigInt,
 }
@@ -70,7 +70,7 @@ impl Tick {
         );
         Ok(Some(Self {
             index,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             value_bytes: neighbor.value.len(),
             net: net.as_scaled().clone(),
         }))
@@ -115,7 +115,7 @@ mod tests {
         let before = BigUint::from(800u64);
         let tick = || Tick {
             index: 100,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             value_bytes: 0,
             net: BigInt::from(-200),
         };

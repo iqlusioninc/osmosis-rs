@@ -12,7 +12,7 @@ pub mod pools;
 pub mod protorev;
 pub mod replay;
 mod vesting;
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub mod wasm;
 
 pub use osmosis_state::{MODULES, SDK_VERSION, Store};

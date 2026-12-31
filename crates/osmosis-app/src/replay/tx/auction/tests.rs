@@ -26,7 +26,7 @@ fn charges_the_escrow_in_ante_and_preserves_the_bundle() -> Result<()> {
         block,
         0,
         &mut ante,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
     )?
     .tx;
@@ -34,9 +34,9 @@ fn charges_the_escrow_in_ante_and_preserves_the_bundle() -> Result<()> {
         &ante.overlay(&parent),
         &block.header,
         &tx,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     assert_eq!(delivery.changes.iter().count(), 0);
@@ -96,7 +96,7 @@ fn a_winning_bundle_can_end_with_multiple_bidder_transactions() -> Result<()> {
         block,
         0,
         &mut ante,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
     )?
     .tx;
@@ -104,9 +104,9 @@ fn a_winning_bundle_can_end_with_multiple_bidder_transactions() -> Result<()> {
         &ante.overlay(&parent),
         &block.header,
         &tx,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     assert_eq!(delivery.changes.iter().count(), 0);

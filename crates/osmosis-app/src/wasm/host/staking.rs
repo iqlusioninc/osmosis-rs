@@ -10,7 +10,7 @@ use cosmos_sdk_store::{address_key, length_prefixed, prefix_end, staking as keys
 use cosmos_sdk_wasmd::staking::{self, DelegationKeeper, Error};
 use osmosis_state::{Neighbors, OrderedStore, Store};
 
-use super::super::bridge::HOST;
+use super::super::HOST;
 use super::Host;
 use crate::replay::staking::operator;
 use crate::{bank, codec};

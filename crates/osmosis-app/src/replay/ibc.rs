@@ -2,13 +2,13 @@
 //! height, then advance the client, fill a gap in its history or confirm an
 //! identical update. Misbehaviour handling is outside this subset.
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(super) mod alias;
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(super) mod limiter;
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(super) mod relay;
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(super) mod transfer;
 
 mod recovery;
@@ -122,7 +122,7 @@ fn wire_height(h: &Height) -> WireHeight {
     WireHeight::new(h.revision_number, h.revision_height)
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 fn validate_packet(packet: &celestia_proto::ibc::core::channel::v1::Packet) -> Result<()> {
     use cosmos_sdk_ibc::packet;
 
@@ -147,7 +147,7 @@ fn validate_packet(packet: &celestia_proto::ibc::core::channel::v1::Packet) -> R
         })
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 fn packet_commitment(p: &celestia_proto::ibc::core::channel::v1::Packet) -> [u8; 32] {
     cosmos_sdk_ibc::packet::commit_packet(
         p.timeout_timestamp,

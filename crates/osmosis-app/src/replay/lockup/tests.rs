@@ -29,9 +29,9 @@ fn signed_addition_to_period_lock() -> Result<()> {
         &parent,
         &block.header,
         &signed,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     let transition = Transition {
@@ -121,9 +121,9 @@ fn signed_unlock_moves_duration_and_time_indexes() -> Result<()> {
         &ante.overlay(&before),
         &block.header,
         &signed,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     let transition = Transition {

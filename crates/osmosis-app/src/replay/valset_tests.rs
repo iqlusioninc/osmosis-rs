@@ -22,7 +22,7 @@ fn replacement_and_delegation_in_one_transaction() -> Result<()> {
         block.block(),
         0,
         &mut ante,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
     )?;
     assert_eq!(admitted.tx.messages.len(), 2);
@@ -31,9 +31,9 @@ fn replacement_and_delegation_in_one_transaction() -> Result<()> {
         &mut BlockContext::new(&block.block().header),
         &admitted,
         &[],
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         None,
-        #[cfg(feature = "wasm")]
+        #[cfg(feature = "wasm-runtime")]
         0,
     )?;
     assert_eq!(delivery.receipt.code, 0);

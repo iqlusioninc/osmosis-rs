@@ -64,9 +64,9 @@ fn compare(raw: &str, n: usize) -> Result<()> {
             &store,
             &header,
             &signer,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             None,
-            #[cfg(feature = "wasm")]
+            #[cfg(feature = "wasm-runtime")]
             0,
         )
         .with_context(|| case.name.clone())?;

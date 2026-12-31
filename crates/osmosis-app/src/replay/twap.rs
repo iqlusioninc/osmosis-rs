@@ -290,9 +290,9 @@ fn update_pair(
     Ok(())
 }
 
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 mod query;
-#[cfg(feature = "wasm")]
+#[cfg(feature = "wasm-runtime")]
 pub(crate) use query::arithmetic_to_now;
 
 #[cfg(test)]
