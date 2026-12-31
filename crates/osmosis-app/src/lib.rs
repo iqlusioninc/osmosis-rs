@@ -4,6 +4,8 @@ pub mod bank;
 mod clock;
 mod codec;
 pub mod concentrated;
+#[cfg(feature = "localnet")]
+pub mod execution;
 pub mod fees;
 mod fixed;
 pub mod pools;

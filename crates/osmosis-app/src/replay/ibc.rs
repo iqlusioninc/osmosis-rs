@@ -56,6 +56,42 @@ fn block_height(header: &Header) -> Result<WireHeight> {
     Ok(WireHeight::new(revision, u64::try_from(header.height)?))
 }
 
+/// Update the optional localhost client at BeginBlock (ibc-go v8).
+#[cfg(feature = "localnet")]
+pub(super) fn begin_localhost(
+    store: &impl Store,
+    header: &Header,
+    changes: &mut Changes,
+) -> Result<()> {
+    use celestia_proto::ibc::core::client::v1::Params;
+    use celestia_proto::ibc::lightclients::localhost::v2::ClientState;
+    use cosmos_sdk_ibc::client::{LOCALHOST_CLIENT_ID, PARAMS_KEY, is_allowed_client};
+    use prost::Name as _;
+
+    let key = host::full_client_state_key(LOCALHOST_CLIENT_ID);
+    let Some(previous) = store.get(STORE, &key)? else {
+        return Ok(());
+    };
+    let mut wrapped: Any = decode(&previous)?;
+    ensure!(
+        wrapped.type_url == ClientState::type_url(),
+        "invalid localhost client type"
+    );
+    let mut state: ClientState = decode(&wrapped.value)?;
+    let params: Params = decode(&read(store, STORE, PARAMS_KEY)?)?;
+    if !is_allowed_client(&params.allowed_clients, LOCALHOST_CLIENT_ID) {
+        return Ok(());
+    }
+    let height = block_height(header)?;
+    state.latest_height = Some(Height {
+        revision_number: height.revision_number,
+        revision_height: height.revision_height,
+    });
+    wrapped.value = state.encode_to_vec();
+    changes.set(STORE, key, wrapped.encode_to_vec());
+    Ok(())
+}
+
 fn update_height(header: &Header, trusted_revision: u64) -> Result<Height> {
     let height = block_height(header)?;
     ensure!(
@@ -627,6 +663,63 @@ mod tests {
         let keys = |h| tm_store::ConsensusKeys::new("test", wire_height(h));
         assert!(keys(&a).iteration() < keys(&b).iteration());
         assert_eq!(keys(&b).state(), b"clients/test/consensusStates/1-1");
+        Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "localnet"))]
+mod localhost_tests {
+    use celestia_proto::ibc::core::client::v1::Params;
+    use cosmos_sdk_ibc::client::{LOCALHOST_CLIENT_ID, PARAMS_KEY};
+
+    use super::*;
+
+    struct Empty;
+
+    impl Store for Empty {
+        fn get(&self, _: &str, _: &[u8]) -> Result<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn begin_block_updates_only_the_active_localhost_client() -> Result<()> {
+        let key = host::full_client_state_key(LOCALHOST_CLIENT_ID);
+        let header = Header {
+            chain_id: crate::execution::CHAIN_ID.to_owned(),
+            height: crate::execution::INITIAL_HEIGHT,
+            ..Header::default()
+        };
+        let mut writes = Changes::default();
+        begin_localhost(&Empty, &header, &mut writes)?;
+        assert_eq!(writes.iter().count(), 0);
+
+        // SDK v0.50 with ibc-go v8.8.0, exported at Go localnet heights one and two.
+        let go_seed = hex::decode(concat!(
+            "0A2A2F6962632E6C69676874636C69656E74732E6C6F63616C686F73742E76322E436C69656E",
+            "74537461746512060A0408011001",
+        ))?;
+        let go_next = hex::decode(concat!(
+            "0A2A2F6962632E6C69676874636C69656E74732E6C6F63616C686F73742E76322E436C69656E",
+            "74537461746512060A0408011002",
+        ))?;
+        let mut state = Changes::default();
+        state.set(STORE, key.clone(), go_seed);
+        state.set(
+            STORE,
+            PARAMS_KEY.to_vec(),
+            Params::default().encode_to_vec(),
+        );
+        begin_localhost(&state.overlay(&Empty), &header, &mut writes)?;
+        assert_eq!(writes.iter().count(), 0);
+
+        let params = Params {
+            allowed_clients: vec!["*".to_owned()],
+        };
+        state.set(STORE, PARAMS_KEY.to_vec(), params.encode_to_vec());
+        begin_localhost(&state.overlay(&Empty), &header, &mut writes)?;
+        assert_eq!(writes.iter().count(), 1);
+        assert_eq!(writes.get(&Empty, STORE, &key)?, Some(go_next));
         Ok(())
     }
 }

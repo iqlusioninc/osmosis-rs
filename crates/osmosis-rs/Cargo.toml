@@ -1,5 +1,6 @@
 [package]
 name = "osmosis-rs"
+default-run = "osmosis-rs"
 description = "Read and verify Osmosis blocks and pool state."
 version.workspace = true
 edition.workspace = true
@@ -12,10 +13,31 @@ publish.workspace = true
 workspace = true
 
 [features]
+localnet = [
+    "osmosis-app/localnet",
+    "dep:consensus",
+    "dep:ctypes",
+    "dep:cosmos-sdk-comet-consensus",
+    "dep:cosmos-sdk-comet-execution",
+    "dep:cosmos-sdk-comet-network",
+    "dep:cosmos-sdk-comet-rpc",
+    "dep:nodestore",
+    "dep:privval",
+    "dep:tracing-subscriber",
+]
 wasm = ["osmosis-app/wasm"]
 rocksdb = ["osmosis-state/rocksdb"]
 
 [dependencies]
+consensus = { workspace = true, optional = true }
+ctypes = { workspace = true, optional = true }
+cosmos-sdk-comet-consensus = { workspace = true, optional = true }
+cosmos-sdk-comet-execution = { workspace = true, optional = true }
+cosmos-sdk-comet-network = { workspace = true, optional = true }
+cosmos-sdk-comet-rpc = { workspace = true, optional = true }
+nodestore = { workspace = true, optional = true }
+privval = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
 osmosis-state.workspace = true
 anyhow.workspace = true
 clap.workspace = true
@@ -23,3 +45,7 @@ hex.workspace = true
 osmosis-app.workspace = true
 osmosis-verify.workspace = true
 serde_json.workspace = true
+
+[[bin]]
+name = "mixed-validator"
+required-features = ["localnet"]

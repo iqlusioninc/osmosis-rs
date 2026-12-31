@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [features]
+localnet = ["dep:iavl", "dep:kvdb", "dep:multistore"]
 wasm = ["dep:cosmos-sdk-capability", "dep:cosmos-sdk-proofs", "dep:cosmos-sdk-wasmd", "dep:cosmwasm-std", "dep:cosmwasm-vm", "dep:wasmer"]
 
 [dependencies]
@@ -36,7 +37,10 @@ bech32.workspace = true
 celestia-proto.workspace = true
 ctypes.workspace = true
 hex.workspace = true
+iavl = { workspace = true, optional = true }
+kvdb = { workspace = true, optional = true }
 light.workspace = true
+multistore = { workspace = true, optional = true }
 num-bigint.workspace = true
 num-integer.workspace = true
 num-traits.workspace = true
@@ -53,6 +57,7 @@ sha2.workspace = true
 cosmos-sdk-query.workspace = true
 iavl.workspace = true
 kvdb.workspace = true
+multistore.workspace = true
 osmosis-verify.workspace = true
 tempfile.workspace = true
 wat.workspace = true

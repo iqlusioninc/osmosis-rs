@@ -4,8 +4,13 @@ An experimental Rust port of [Osmosis v33.0.0](https://github.com/osmosis-labs/o
 It follows `osmosis-1` from a trusted header, verifies state proofs, restores
 snapshots, and quotes swaps in all three native pool models. It can replay a limited
 set of finalized blocks and compare its computed app hash with the next
-signed header. It cannot validate proposals, sign transactions, participate
-in P2P consensus or operate as a validator.
+signed header. The default binary is a verifier and replay tool.
+
+A separate [mixed testnet](docs/mixed-testnet.md) runs two Rust validators
+and two Go Osmosis v33 validators on loopback. It uses the shared SDK's CometBFT
+consensus, networking, execution and RPC crates with Osmosis state and
+transaction handlers. This experiment uses disposable keys and a fixed
+validator set. Keep production keys and funds off it.
 
 `osmosis_state::MODULES` selects the Osmosis SDK fork at `v0.50.14-v30-osmo`,
 upstream ibc-go `v8.8.0`, wasmd `v0.54.12` and the token factory bundled
